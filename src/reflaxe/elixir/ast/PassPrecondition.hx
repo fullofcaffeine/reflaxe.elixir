@@ -86,7 +86,7 @@ enum PassNameFeature {
 	 */
 	HasUppercase;
 
-	/** The name ends with an ASCII digit, for example `value2`. */
+	/** The name ends with an ASCII digit, for example `item2`. */
 	EndsWithDigit;
 }
 #end

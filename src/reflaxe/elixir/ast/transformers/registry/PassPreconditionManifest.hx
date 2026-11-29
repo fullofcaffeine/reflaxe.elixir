@@ -74,7 +74,7 @@ class PassPreconditionManifest {
 		declare(preconditions, "HeexCollapseOverEscapedQuotes_Final", HasNode("ESigil"));
 
 		// Binder hygiene: each pass renames or drops only binders with the named shape.
-		// Names ending in a digit (`value2`), renamed to their base.
+		// Names ending in a digit (`item2`), renamed to their base.
 		declare(preconditions, "NumericSuffixVarNormalize", numericSuffix);
 		declare(preconditions, "DropUnusedSimpleAliasToUnderscore", numericSuffix);
 		// Names starting with `_` or ending in a digit, aligned with their base.
