@@ -41,11 +41,20 @@ UPDATE_TIMEOUT_SECS := $(patsubst %s,%,$(UPDATE_TIMEOUT))
 
 # Pipeline Selection
 # By default uses AST pipeline. Set USE_LEGACY=1 to use old string pipeline for comparison
+# Snapshot builds also prove every precondition skip by default (VERIFY_PASS_PRECONDITIONS=1):
+# each skipped pass runs anyway and the build fails if it would have changed the tree
+# (see PassPreconditionManifest). Set VERIFY_PASS_PRECONDITIONS=0 to run in shipped mode.
+VERIFY_PASS_PRECONDITIONS ?= 1
+ifeq ($(VERIFY_PASS_PRECONDITIONS),1)
+PRECONDITION_VERIFY_FLAG := -D reflaxe_elixir_verify_pass_preconditions
+else
+PRECONDITION_VERIFY_FLAG :=
+endif
 ifdef USE_LEGACY
-HAXE_FLAGS := -D use_legacy_string_pipeline -D reflaxe_elixir_validate_results
+HAXE_FLAGS := $(strip -D use_legacy_string_pipeline -D reflaxe_elixir_validate_results $(PRECONDITION_VERIFY_FLAG))
 PIPELINE_MODE := (Legacy String Pipeline)
 else
-HAXE_FLAGS := -D reflaxe_elixir_validate_results
+HAXE_FLAGS := $(strip -D reflaxe_elixir_validate_results $(PRECONDITION_VERIFY_FLAG))
 PIPELINE_MODE := (AST Pipeline)
 endif
 

@@ -113,9 +113,10 @@ npm run profile:passes:baseline
 
 Each scenario uses the default transparent-group path, selects one module, and records only executed
 passes plus one summary. The summary also records skipped and total registry counts, and the guard
-requires `executed + skipped = 578` with stable registry indexes. Current representative counts are
-407 executed passes for core and stdlib,
-570 for Phoenix, 574 for LiveView, 454 for Ecto, 469 for HXX, 410 for ExUnit, and 408 for Mix. Checked-in
+requires that executed plus skipped equals the registry count (559 today) with stable registry
+indexes. A pass skipped by scope or by precondition (see below) counts as skipped. Current
+representative counts are 392 executed passes for core, 366 for stdlib, 503 for Phoenix, 541 for
+LiveView, 414 for Ecto, 408 for HXX, 397 for ExUnit, and 365 for Mix. Checked-in
 milliseconds are reference observations, not performance thresholds; compare them directionally on
 the same machine. Counts and report shape are the stable contract.
 
@@ -297,6 +298,82 @@ After the explicit flag in `HeexStringReturnToSigilTransforms`, the same paired 
 
 The fresh todo-app output tree is byte-identical before and after (125 files, `_GeneratedFiles.json`
 included).
+
+### Skipping passes that cannot apply
+
+Scopes skip whole framework families, but inside one module most of the remaining passes still find
+nothing to do. A pass may declare a **precondition**: a structural fact that the module must contain
+before the pass can change it. When the fact is absent, the runner skips the pass and its walk.
+
+- `WebJsonSecondArgRewrite_Ultimate` only rewrites `Phoenix.Controller.json(conn, data)`. Its
+  precondition is `CallTo("Phoenix.Controller", "json")` plus a variable named `data` or `json`.
+  A LiveView without that call skips it.
+- `NumericSuffixVarNormalize` only renames binders such as `value2`. A module without a name that ends
+  in a digit skips it.
+
+Where things live:
+
+- `PassPrecondition` (`src/reflaxe/elixir/ast/`) is the small vocabulary: a node constructor
+  (`HasNode`), a module call (`CallTo`), a call name (`CallNamed`), a variable or binder name property
+  (`HasName`), and `AnyOf`/`AllOf`.
+- `PassFeatureScan` reads those facts from a tree in one walk with `ASTUtils.walk`, the engine that
+  `transformNode` uses. It records binder names from every pattern position. It does not read
+  metadata, `ERaw` text, or the compilation context, so a precondition cannot depend on them.
+- `PassPreconditionManifest` (`registry/`) maps exact pass IDs to preconditions, like
+  `PassScopeManifest` does for scopes. `RegistryOrderDoc` rejects an ID that is not an effective pass,
+  and a misspelled constructor name fails the build.
+
+**Why a skip cannot use an old scan.** The scan describes one tree object. Before a skip, the runner
+checks that the scan is of the current tree object; if a pass has returned a different tree since the
+scan, it scans again. A scan of an older tree is used only in the safe direction: when it says the fact
+is present, the pass runs, which is what would happen without preconditions. So a fact that any pass
+adds is always seen before the next skip, whether or not that pass declares anything. This relies on
+the existing convention that a pass returns new nodes instead of changing the `def` arrays of its input
+in place.
+
+**What a wrong precondition can do.** A precondition must be *necessary*: if the pass can change a tree
+that lacks the fact, the skip changes generated code. Three checks guard this:
+
+1. Each entry names the match arm that needs the fact. Declare a pass only after reading every arm that
+   can return a different node, and only when the pass reads nothing but the tree and writes nothing
+   but its result (for example, `UsageAnalysis` reads the compilation context and stamps metadata in
+   place, so it has no precondition).
+2. `-D reflaxe_elixir_verify_pass_preconditions` runs every skipped pass anyway and stops the build if
+   the result differs from its input in structure, metadata, or positions
+   (`ElixirASTStructuralDigest.equivalent`), or if a skipped pass or an earlier same-root pass mutated
+   the scanned `def` tree in place (`ElixirASTStructuralDigest.digest`). The snapshot Makefile turns it
+   on by default (`VERIFY_PASS_PRECONDITIONS=1`; set `VERIFY_PASS_PRECONDITIONS=0` to run fixtures in
+   shipped mode). A metadata-only in-place mutation that returns the same root is still outside this
+   check, which is why rule 1 excludes passes that write in place.
+3. `npm run test:pass-scope-parity` compares the normal build with a build that sets
+   `-D reflaxe_elixir_disable_pass_preconditions` and `-D reflaxe_elixir_disable_pass_scopes`, byte
+   for byte.
+
+A pass without a precondition always runs, so a missing declaration is always safe.
+
+**Measured.** 51 passes have a precondition, chosen from the passes with the most no-op cost on
+the todo-app and the snapshot suite. Re-measured on 2026-11-29 on top of the faster traversal engine
+above (196 todo-app modules compiled to fresh output directories with preconditions off vs on;
+load ~8 on 12 cores). Allocation counts are exact `eval.vm.Gc.quick_stat().minor_words` across the
+pass loop; CPU times are indicative, and the generated output trees are byte-identical:
+
+| Measurement | Off | On |
+| --- | ---: | ---: |
+| All 196 todo-app modules, allocation | 2,023.6 M words | 1,855.2 M words (-8.3%) |
+| All 196 todo-app modules, CPU (indicative) | 6.14 s | 5.71 s |
+| All 196 todo-app modules, skips / scans | 0 / 0 | 6,885 skips / 1,932 scans (3.56 skips/scan) |
+| `TodoAppWeb.UserController`, allocation | 158.6 M words | 119.8 M words (-24.5%) |
+| `TodoAppWeb.OrganizationLive`, allocation | 204.2 M words | 189.8 M words (-7.1%) |
+| `TodoAppWeb.TodoLive`, allocation | 529.8 M words | 517.0 M words (-2.4%) |
+
+Across the 196 modules, the top six savers are five call/shape rewrites (`WebJsonSecondArgRewrite_Ultimate`,
+`ControllerJsonDataArgToBinder_Final`, `UndefinedRefInlineDiscardedMapGet_Final`,
+`FPHelperDoubleToI64FieldAccessRewrite`, `StructUpdateTransform`) plus `NumericSuffixVarNormalize`,
+accounting for over half of gross skipped-pass allocation (`237.5 M` gross skipped vs `53.0 M` spent in
+scans). A feature-rich LiveView gains less: `TodoLive` contains names such as `_params`, `this1`, and
+`socket`, and calls such as `put_flash`, so most declared facts are present and those passes run; they
+find nothing to do only after their own usage analysis. On `TodoLive`, the scan runs only before a
+possible skip (7 scans and 6 skips across 555 passes, 403 returning the same root).
 
 ### Why grouped, granular, and all-pass builds do not drift
 
