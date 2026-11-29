@@ -6,6 +6,8 @@ import reflaxe.elixir.ast.ElixirAST;
 import reflaxe.elixir.ast.ElixirAST.makeAST;
 import reflaxe.elixir.ast.ElixirAST.makeASTWithMeta;
 import reflaxe.elixir.ast.ElixirASTTransformer;
+import reflaxe.elixir.ast.analyzers.ElixirCodeVarRefTokenizer;
+import reflaxe.elixir.ast.analyzers.VarUseAnalyzer;
 
 /**
  * JoinArgBlockScopedFixTransforms
@@ -59,6 +61,7 @@ class JoinArgBlockScopedFixTransforms {
 
 	static function fixBlock(stmts:Array<ElixirAST>, original:ElixirAST):ElixirAST {
 		var emitted:Array<{origIndex:Int, stmt:ElixirAST}> = [];
+		var consumed = new Map<Int, Bool>();
 		var changed = false;
 		var i = 0;
 		while (i < stmts.length) {
@@ -77,9 +80,7 @@ class JoinArgBlockScopedFixTransforms {
 				return switch (m.def) {
 					case ERemoteCall({def: EVar("Enum")}, "join", joinArgs) if (joinArgs != null && joinArgs.length == 2 && matchedWindow == null):
 						var accVarName = extractVarName(joinArgs[0]);
-						var win = (accVarName != null) ? findBuilderWindow(stmts, i, accVarName) : null;
-						if (win == null)
-							win = findBuilderWindow(stmts, i, null);
+						var win = (accVarName != null) ? findBuilderWindow(stmts, i, accVarName, consumed) : null;
 						if (win != null) {
 							matchedWindow = win;
 							var mapExpr = buildEnumMap(win.listExpr, win.binderName, win.valueExpr);
@@ -94,6 +95,8 @@ class JoinArgBlockScopedFixTransforms {
 				if (matchedWindow.isContiguous && !isVarReferencedOutsideWindow(stmts, i, repairedCurrent, matchedWindow.accName)) {
 					var startIdx = matchedWindow.startIndex;
 					var endIdx = matchedWindow.endIndex;
+					for (k in startIdx...(endIdx + 1))
+						consumed.set(k, true);
 					emitted = emitted.filter(function(entry) {
 						return entry.origIndex < startIdx || entry.origIndex > endIdx;
 					});
@@ -111,29 +114,37 @@ class JoinArgBlockScopedFixTransforms {
 	}
 
 	static function isVarReferencedOutsideWindow(stmts:Array<ElixirAST>, joinIndex:Int, repairedCurrent:ElixirAST, accName:Null<String>):Bool {
-		if (accName == null)
-			return false;
-		var referenced = false;
-		function checkNode(node:ElixirAST):Void {
-			if (referenced || node == null)
-				return;
+		if (accName == null || accName.length == 0)
+			return true;
+		function nodeUsesAcc(node:ElixirAST):Bool {
+			if (node == null)
+				return false;
+			if (VarUseAnalyzer.usesFreeVarExact(node, accName) || VarUseAnalyzer.stmtUsesVarExact(node, accName))
+				return true;
+			var foundInSigil = false;
 			ASTUtils.walk(node, function(n:ElixirAST):Void {
-				if (referenced || n == null || n.def == null)
+				if (foundInSigil || n == null || n.def == null)
 					return;
 				switch (n.def) {
-					case EVar(v) if (v == accName):
-						referenced = true;
+					case ESigil(_, content, _) if (content != null && content.indexOf(accName) != -1):
+						var names = new Map<String, Bool>();
+						ElixirCodeVarRefTokenizer.collectFromElixirCode(content, names);
+						if (names.exists(accName))
+							foundInSigil = true;
 					default:
 				}
 			});
+			return foundInSigil;
 		}
-		checkNode(repairedCurrent);
+		if (nodeUsesAcc(repairedCurrent))
+			return true;
 		var j = joinIndex + 1;
-		while (!referenced && j < stmts.length) {
-			checkNode(stmts[j]);
+		while (j < stmts.length) {
+			if (nodeUsesAcc(stmts[j]))
+				return true;
 			j++;
 		}
-		return referenced;
+		return false;
 	}
 
 	static function extractVarName(ast:ElixirAST):Null<String> {
@@ -149,7 +160,7 @@ class JoinArgBlockScopedFixTransforms {
 		return makeAST(ERemoteCall(makeAST(EVar("Enum")), "map", [listExpr, fnNode]));
 	}
 
-	private static function findBuilderWindow(stmts:Array<ElixirAST>, joinIndex:Int, accName:Null<String>):Null<{
+	private static function findBuilderWindow(stmts:Array<ElixirAST>, joinIndex:Int, accName:String, consumed:Map<Int, Bool>):Null<{
 		startIndex:Int,
 		endIndex:Int,
 		listExpr:ElixirAST,
@@ -169,7 +180,9 @@ class JoinArgBlockScopedFixTransforms {
 
 		// Search backwards up to three statements preceding join
 		var startScan = Std.int(Math.max(0, joinIndex - 3));
-		for (idx in startScan...joinIndex)
+		for (idx in startScan...joinIndex) {
+			if (consumed.exists(idx))
+				continue;
 			switch (stmts[idx].def) {
 				case EBinary(Match, {def: EVar(v)}, {def: EList([])}):
 					if (accDetected == null || v == accDetected) {
@@ -225,8 +238,11 @@ class JoinArgBlockScopedFixTransforms {
 					returnIndex = idx;
 				default:
 			}
+		}
 
-		if (initIndex == -1 || eachIndex == -1)
+		if (initIndex == -1 || eachIndex == -1 || initIndex >= eachIndex)
+			return null;
+		if (returnIndex != -1 && returnIndex <= eachIndex)
 			return null;
 		if (listExpr == null || valueExpr == null)
 			return null;
