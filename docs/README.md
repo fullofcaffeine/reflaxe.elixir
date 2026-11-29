@@ -117,7 +117,7 @@ This index helps you find the right docs quickly, whether you're building apps w
 - [Troubleshooting](06-guides/TROUBLESHOOTING.md) - Common issues and solutions
 - [Known Limitations](06-guides/KNOWN_LIMITATIONS.md) - Sharp edges and experimental surfaces
 - [Support Matrix](06-guides/SUPPORT_MATRIX.md) - CI-tested toolchain versions
-- [Licensing & Distribution](06-guides/LICENSING_AND_DISTRIBUTION.md) - GPL notes (not legal advice)
+- [Licensing & Distribution](06-guides/LICENSING_AND_DISTRIBUTION.md) - MIT license, generated output, and third-party notices (not legal advice)
 
 Legacy guides (kept for link stability):
 - [Getting Started (Legacy)](06-guides/GETTING_STARTED.md)

@@ -70,7 +70,7 @@ One surface can remain conditional or blocked even while another surface is gree
 | Shared browser/server logic | **Conditional** | [`16-portable-chat-domain`](../../examples/16-portable-chat-domain/) runs selected domain logic on Elixir and JavaScript | Only a deliberately portable classpath is demonstrated; arbitrary cross-target parity is not claimed. |
 | Source checkout vs release package | **Ready** | Reflaxe `_std` staging contract, package smoke, installed-package codegen parity, deterministic artifacts | Consumers should use a release ZIP. Contributors must use the scoped source-checkout HXML, not bare global `haxelib dev`. |
 | Release integrity and rollback | **Ready** | Same-CI-commit publication, protected tags, reproducible package builds, checksums and hosted attestations | Host controls remain part of the trust boundary and must be audited at approval time. |
-| Licensing and distribution | **Blocked** | GPL-3.0 repository license and current informational guide | A qualified decision must cover generated source and shipped runtime/support code before broad commercial positioning. Tracked by `haxe.elixir.codex-0yn.4`. |
+| Licensing and distribution | **Conditional** | MIT repository license across compiler, `std/`, and Mix tooling; release verifier checks root and vendored Reflaxe MIT notices | Project-owned code is MIT; final counsel sign-off on 1.0 notice/distribution text remains tracked by `haxe.elixir.codex-0yn.4`. |
 | Toolchains and operating systems | **Conditional** | Ubuntu CI, Elixir 1.14/OTP 25 minimum smoke, macOS smoke, Haxe 4.3.7 | Windows is out of scope. Haxe 5 is preview-only. Untested Haxe 4.x versions are not implied. |
 | Security and supply chain | **Conditional** | Gitleaks archive checksum verification with a tamper test, full-SHA Action guard, npm/Hex advisory gates, monthly manual dependency review, JS/TS CodeQL, release verification | No formal response time is promised; CodeQL does not cover Haxe/Elixir; upstream builds, GitHub infrastructure, advisory-database delay, and a small maintainer base remain part of the risk. |
 | Exact 1.0 support list | **Blocked** | Versioning tiers, API docs, feature and stdlib matrices | There is not yet one complete list connecting every 1.0 promise to its tests. The Haxe stdlib part must reach zero unsupported, partial, unknown, or untested runtime APIs; framework and version bounds may remain explicit. Tracked by `haxe.elixir.codex-0yn.5` after `.10`. |
@@ -135,12 +135,12 @@ Compile-time and other-target-only declarations still belong in the inventory, b
 not-applicable classification when their source conditions prove that they are not Elixir runtime
 APIs. See [Standard Libraries And Packages](../08-roadmap/stdlib-and-package-ecosystem.md).
 
-### 2. Decide Licensing And Distribution
+### 2. Complete 1.0 Licensing And Distribution Review
 
-`haxe.elixir.codex-0yn.4` requires qualified review of the GPL-3.0 compiler, externs, generated
-source, and support/runtime modules that may ship in an application. The result may keep the current
-license, add an exception, separate runtime licensing, or adopt another lawful model. Engineering
-documentation must not improvise the legal answer.
+Project-owned code (`src/`, `std/`, `lib/`, `priv/`) is licensed under the MIT License while preserving
+vendored Reflaxe and Haxe Standard Library MIT notices. `haxe.elixir.codex-0yn.4` still tracks final
+qualified legal review of the 1.0 notice and distribution text before `1.0.0` approval. Engineering
+documentation remains informational and is not legal advice.
 
 ### 3. Publish One Exact 1.0 Support List
 
@@ -195,7 +195,7 @@ stdlib complete while leaving an applicable public runtime API unsupported.
 
 Use the compiler in a production pilot only when all of these conditions are acceptable:
 
-1. Pin an immutable release tag, verify its checksum, and review GPL distribution implications.
+1. Pin an immutable release tag, verify its checksum, and confirm MIT notice retention for your distribution model.
 2. Pin a tested toolchain from the [Support Matrix](SUPPORT_MATRIX.md).
 3. Choose an isolated or in-place generated root deliberately; retain `_GeneratedFiles.json`, and
    treat any unowned collision or modified-owned error as a source-of-truth decision rather than

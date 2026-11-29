@@ -52,10 +52,10 @@ The product has two natural entry points:
 Both paths use the same compiler and generated Elixir contract. Neither requires a second production
 runtime or an all-at-once rewrite.
 
-The project is GPL-3.0, and generated applications can include support code from this repository.
-Commercial distribution therefore needs an explicit licensing review; see
-[Licensing & Distribution](../06-guides/LICENSING_AND_DISTRIBUTION.md). This is a product constraint,
-not a footnote to discover after adoption.
+The project is MIT-licensed across the compiler, target standard library, and Mix integration, with
+vendored Reflaxe and Haxe Standard Library MIT notices preserved; see
+[Licensing & Distribution](../06-guides/LICENSING_AND_DISTRIBUTION.md) for package boundaries and
+distribution notes.
 
 ## What "Elixir Underneath" Means
 
@@ -159,7 +159,7 @@ language. Reflaxe.Elixir is still pre-1.0.
 | Cross-target story | Haxe has many targets; this project proves selected Elixir/JavaScript sharing | Erlang and JavaScript are first-class Gleam targets | Haxe offers broader reach; Gleam offers a narrower and more uniform language contract. |
 | Native ecosystem access | Typed externs plus generated Elixir wrappers/DSLs | Typed externals to BEAM/JS code; external implementations are outside Gleam's analysis | Both need accurate boundary declarations and runtime tests. |
 | Metaprogramming | Haxe build/expression macros and metadata | Deliberately no language macro system today | Haxe can build richer typed project DSLs, with corresponding complexity and compile-time risk. |
-| Maturity and community | Pre-1.0, smaller maintainer/adopter base, GPL-3.0 | Stable language, established package/tooling ecosystem | Gleam is the lower organizational-risk choice today. |
+| Maturity and community | Pre-1.0, smaller maintainer/adopter base, MIT | Stable language, established package/tooling ecosystem | Gleam is the lower organizational-risk choice today. |
 
 ### Choose Reflaxe.Elixir When
 
@@ -207,8 +207,8 @@ modules are expected to coexist.
   and Gleam's communities.
 - **Portability boundaries:** Phoenix/Ecto/OTP code is intentionally target-specific. Only a separated
   portable classpath should be shared with JavaScript or other Haxe targets.
-- **License:** the compiler is GPL-3.0; review the
-  [Licensing and Distribution guide](../06-guides/LICENSING_AND_DISTRIBUTION.md) for project policy.
+- **License:** the project is MIT-licensed; review the
+  [Licensing and Distribution guide](../06-guides/LICENSING_AND_DISTRIBUTION.md) for package notices.
 
 ## How To Evaluate It
 

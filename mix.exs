@@ -55,7 +55,7 @@ defmodule ReflaxeElixir.MixProject do
 
   defp package do
     [
-      licenses: ["GPL-3.0"],
+      licenses: ["MIT"],
       links: %{"GitHub" => "https://github.com/fullofcaffeine/reflaxe.elixir"},
       files: ~w(lib priv mix.exs README* LICENSE*)
     ]

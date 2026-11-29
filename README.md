@@ -14,7 +14,7 @@
   <a href="https://github.com/fullofcaffeine/reflaxe.elixir/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/fullofcaffeine/reflaxe.elixir/actions/workflows/ci.yml/badge.svg" /></a>
   <a href="https://haxe.org"><img alt="Haxe 4.3.7" src="https://img.shields.io/badge/Haxe-4.3.7-orange" /></a>
   <a href="https://elixir-lang.org"><img alt="Elixir 1.14+" src="https://img.shields.io/badge/Elixir-1.14%2B-purple" /></a>
-  <a href="LICENSE"><img alt="GPL-3.0 license" src="https://img.shields.io/badge/license-GPL--3.0-2563eb" /></a>
+  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-2563eb" /></a>
 </p>
 
 <p align="center">
@@ -422,5 +422,5 @@ examples, and browser QA. See [Testing Infrastructure](docs/03-compiler-developm
 
 ## License
 
-[GPL-3.0](LICENSE). Generated applications can include support code from this repository; review
-[Licensing & Distribution](docs/06-guides/LICENSING_AND_DISTRIBUTION.md) before commercial distribution.
+[MIT](LICENSE). Vendored Reflaxe and Haxe Standard Library notices remain MIT; see
+[Licensing & Distribution](docs/06-guides/LICENSING_AND_DISTRIBUTION.md) for package boundaries and notices.
