@@ -10,7 +10,9 @@ import reflaxe.elixir.ast.ElixirASTPrinter;
 import reflaxe.elixir.ast.ElixirASTTransformer;
 import reflaxe.elixir.ast.transformers.BareLiteralDropTransforms;
 import reflaxe.elixir.ast.transformers.BinderTransforms;
+import reflaxe.elixir.ast.transformers.JoinArgBlockScopedFixTransforms;
 import reflaxe.elixir.ast.transformers.LocalAssignUnusedUnderscoreScopedTransforms;
+import reflaxe.elixir.ast.transformers.LocalCamelToSnakeDeclTransforms;
 import reflaxe.elixir.ast.transformers.FinalUnderscoreRepairTransforms;
 import reflaxe.elixir.ast.transformers.ShadowedInitAssignPruneTransforms;
 import reflaxe.elixir.ast.transformers.IfConstSimplifyTransforms;
@@ -54,6 +56,9 @@ class TestStdlibWarningTransforms {
 		testTupleMatchForgetsKnownNil();
 		testBranchAssignmentForgetsKnownNil();
 		testDiscardedIfRemovesSignedBranchTail();
+		testLocalCamelToSnakeKeepsMatchRhs();
+		testJoinArgBlockScopedFixRemovesBuilderOnce();
+		testSimplifyProvableIsNilHandlesNullTryClauses();
 
 		Sys.println("Stdlib warning transform contracts passed");
 		return macro null;
@@ -952,6 +957,168 @@ class TestStdlibWarningTransforms {
 				}
 			default:
 				fail("discarded-if test block changed shape");
+		}
+	}
+
+	static function testLocalCamelToSnakeKeepsMatchRhs():Void {
+		var camelMatch = makeAST(EMatch(PVar("myVal"), makeAST(EInteger(1))));
+		var snakeMatch = makeAST(EMatch(PVar("keep"), makeAST(EInteger(2))));
+		var ref = makeAST(EVar("myVal"));
+		var functionNode = makeAST(EDef("sample", [], null, makeAST(EBlock([camelMatch, snakeMatch, ref]))));
+
+		var result = LocalCamelToSnakeDeclTransforms.transformPass(functionNode);
+
+		switch (result.def) {
+			case EDef("sample", _, _, {def: EBlock([first, second, third])}):
+				switch (first.def) {
+					case EMatch(PVar("my_val"), {def: EInteger(1)}):
+					default:
+						fail("EMatch camelCase rename must keep the original rhs instead of nesting the match node");
+				}
+				switch (second.def) {
+					case EMatch(PVar("keep"), {def: EInteger(2)}):
+					default:
+						fail("EMatch without camelCase binders must keep its original rhs");
+				}
+				assertNode(third, EVar("my_val"), "camelCase local reference must be renamed to snake_case");
+			default:
+				fail("camel-to-snake function changed shape");
+		}
+	}
+
+	static function testJoinArgBlockScopedFixRemovesBuilderOnce():Void {
+		var prefix = makeAST(ECall(null, "log_step", [makeAST(EInteger(1))]));
+		var initAcc = makeAST(EBinary(Match, makeAST(EVar("acc")), makeAST(EList([]))));
+		var appendStmt = makeAST(EBinary(Match, makeAST(EVar("acc")),
+			makeAST(ERemoteCall(makeAST(EVar("Enum")), "concat", [makeAST(EVar("acc")), makeAST(EList([makeAST(EVar("item"))]))]))));
+		var eachCall = makeAST(ERemoteCall(makeAST(EVar("Enum")), "each", [
+			makeAST(EVar("xs")),
+			makeAST(EFn([{args: [PVar("item")], guard: null, body: appendStmt}]))
+		]));
+		var joinCall = makeAST(ERemoteCall(makeAST(EVar("Enum")), "join", [makeAST(EVar("acc")), makeAST(EString(","))]));
+
+		// Contiguous builder window after a leading statement: prefix must appear once and builder statements must be removed.
+		var contiguousBlock = makeAST(EBlock([prefix, initAcc, eachCall, joinCall]));
+		var contiguousResult = JoinArgBlockScopedFixTransforms.pass(contiguousBlock);
+		switch (contiguousResult.def) {
+			case EBlock([keptPrefix, rewrittenJoin]):
+				assertNode(keptPrefix, prefix.def, "leading statement before contiguous builder must be kept once");
+				switch (rewrittenJoin.def) {
+					case ERemoteCall({def: EVar("Enum")}, "join", [{def: ERemoteCall({def: EVar("Enum")}, "map", _)}, {def: EString(",")}]):
+					default:
+						fail("contiguous Enum.join was not rewritten to Enum.map");
+				}
+			default:
+				fail("contiguous JoinArgBlockScopedFix must remove only the builder window and keep leading statements once");
+		}
+
+		// Non-contiguous builder window (a statement sits between Enum.each and Enum.join): keep original statements conservatively.
+		var between = makeAST(ECall(null, "keep_side_effect", [makeAST(EVar("acc"))]));
+		var nonContiguousBlock = makeAST(EBlock([prefix, initAcc, eachCall, between, joinCall]));
+		var nonContiguousResult = JoinArgBlockScopedFixTransforms.pass(nonContiguousBlock);
+		switch (nonContiguousResult.def) {
+			case EBlock(stmts) if (stmts.length == 5):
+				assertNode(stmts[0], prefix.def, "non-contiguous block must keep leading statement");
+				assertNode(stmts[3], between.def, "non-contiguous block must keep intervening statement");
+				switch (stmts[4].def) {
+					case ERemoteCall({def: EVar("Enum")}, "join", [{def: ERemoteCall({def: EVar("Enum")}, "map", _)}, {def: EString(",")}]):
+					default:
+						fail("non-contiguous Enum.join was not rewritten to Enum.map");
+				}
+			default:
+				fail("non-contiguous JoinArgBlockScopedFix must preserve all 5 statements conservatively");
+		}
+
+		// Contiguous builder whose accumulator is still read after the join: keep the builder so the later read stays valid.
+		var trailingRead = makeAST(EVar("acc"));
+		var liveAccBlock = makeAST(EBlock([initAcc, eachCall, joinCall, trailingRead]));
+		var liveAccResult = JoinArgBlockScopedFixTransforms.pass(liveAccBlock);
+		switch (liveAccResult.def) {
+			case EBlock(stmts) if (stmts.length == 4):
+				assertNode(stmts[3], trailingRead.def, "trailing accumulator read must remain");
+			default:
+				fail("JoinArgBlockScopedFix must keep builder statements when the accumulator is still read later");
+		}
+
+		// Contiguous builder followed by an interpolated ERaw/EString/ESigil or pinned pattern read must keep the builder.
+		var rawInterpRead = makeAST(ERaw("\"acc=#{acc}\""));
+		var rawLiveBlock = makeAST(EBlock([initAcc, eachCall, joinCall, rawInterpRead]));
+		var rawLiveResult = JoinArgBlockScopedFixTransforms.pass(rawLiveBlock);
+		switch (rawLiveResult.def) {
+			case EBlock(stmts) if (stmts.length == 4):
+				assertNode(stmts[3], rawInterpRead.def, "trailing ERaw interpolation must remain");
+			default:
+				fail("JoinArgBlockScopedFix must keep builder statements when the accumulator is read in ERaw interpolation");
+		}
+
+		var pinRead = makeAST(EMatch(PPin(PVar("acc")), makeAST(EVar("other"))));
+		var pinLiveBlock = makeAST(EBlock([initAcc, eachCall, joinCall, pinRead]));
+		var pinLiveResult = JoinArgBlockScopedFixTransforms.pass(pinLiveBlock);
+		switch (pinLiveResult.def) {
+			case EBlock(stmts) if (stmts.length == 4):
+			default:
+				fail("JoinArgBlockScopedFix must keep builder statements when the accumulator is read via PPin");
+		}
+
+		var sigilRead = makeAST(ESigil("s", "acc=#{acc}", ""));
+		var sigilLiveBlock = makeAST(EBlock([initAcc, eachCall, joinCall, sigilRead]));
+		var sigilLiveResult = JoinArgBlockScopedFixTransforms.pass(sigilLiveBlock);
+		switch (sigilLiveResult.def) {
+			case EBlock(stmts) if (stmts.length == 4):
+			default:
+				fail("JoinArgBlockScopedFix must keep builder statements when the accumulator is read in ESigil");
+		}
+
+		// Unrelated Enum.join(other_list, ",") after an acc builder must not hijack the acc builder or delete it.
+		var otherJoinCall = makeAST(ERemoteCall(makeAST(EVar("Enum")), "join", [makeAST(EVar("other_list")), makeAST(EString("-"))]));
+		var unrelatedJoinBlock = makeAST(EBlock([initAcc, eachCall, otherJoinCall]));
+		var unrelatedJoinResult = JoinArgBlockScopedFixTransforms.pass(unrelatedJoinBlock);
+		switch (unrelatedJoinResult.def) {
+			case EBlock(stmts) if (stmts.length == 3):
+				switch (stmts[2].def) {
+					case ERemoteCall({def: EVar("Enum")}, "join", [{def: EVar("other_list")}, {def: EString("-")}]):
+					default:
+						fail("JoinArgBlockScopedFix must not rewrite Enum.join on an unrelated variable");
+				}
+			default:
+				fail("JoinArgBlockScopedFix must not delete an unrelated builder window");
+		}
+
+		// Multi-statement block: a second Enum.join(other_list, "-") after a consumed acc builder must remain untouched.
+		var multiWindowBlock = makeAST(EBlock([initAcc, eachCall, joinCall, otherJoinCall]));
+		var multiWindowResult = JoinArgBlockScopedFixTransforms.pass(multiWindowBlock);
+		switch (multiWindowResult.def) {
+			case EBlock([rewrittenFirst, untouchedSecond]):
+				switch (rewrittenFirst.def) {
+					case ERemoteCall({def: EVar("Enum")}, "join", [{def: ERemoteCall({def: EVar("Enum")}, "map", _)}, {def: EString(",")}]):
+					default:
+						fail("first Enum.join(acc, \",\") must still rewrite to Enum.map");
+				}
+				switch (untouchedSecond.def) {
+					case ERemoteCall({def: EVar("Enum")}, "join", [{def: EVar("other_list")}, {def: EString("-")}]):
+					default:
+						fail("second Enum.join(other_list, \"-\") must remain untouched after acc builder is consumed");
+				}
+			default:
+				fail("multi-statement block with consumed builder and unrelated join changed shape unexpectedly");
+		}
+	}
+
+	static function testSimplifyProvableIsNilHandlesNullTryClauses():Void {
+		var assignValue = makeAST(EMatch(PVar("value"), makeAST(EString("set"))));
+		var nilCheck = makeAST(ERemoteCall(makeAST(EVar("Kernel")), "is_nil", [makeAST(EVar("value"))]));
+		var tryNode = makeAST(ETry(nilCheck, null, null, null, null));
+		var functionNode = makeAST(EDef("guarded_try", [], null, makeAST(EBlock([assignValue, tryNode]))));
+
+		var result = BinderTransforms.simplifyProvableIsNilFalsePass(functionNode);
+
+		switch (result.def) {
+			case EDef("guarded_try", _, _, {def: EBlock([_, {def: ETry(body, rescueClauses, catchClauses, null, null)}])}):
+				assertNode(body, EBoolean(false), "known non-nil check inside ETry body must still fold to false");
+				if (rescueClauses != null || catchClauses != null)
+					fail("null ETry rescue/catch lists must stay null");
+			default:
+				fail("ETry with null rescue/catch lists changed shape");
 		}
 	}
 

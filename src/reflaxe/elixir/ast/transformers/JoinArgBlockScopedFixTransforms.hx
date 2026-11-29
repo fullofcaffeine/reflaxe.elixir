@@ -1,10 +1,13 @@
 package reflaxe.elixir.ast.transformers;
 
 #if (macro || reflaxe_runtime)
+import reflaxe.elixir.ast.ASTUtils;
 import reflaxe.elixir.ast.ElixirAST;
 import reflaxe.elixir.ast.ElixirAST.makeAST;
 import reflaxe.elixir.ast.ElixirAST.makeASTWithMeta;
 import reflaxe.elixir.ast.ElixirASTTransformer;
+import reflaxe.elixir.ast.analyzers.ElixirCodeVarRefTokenizer;
+import reflaxe.elixir.ast.analyzers.VarUseAnalyzer;
 
 /**
  * JoinArgBlockScopedFixTransforms
@@ -57,11 +60,12 @@ class JoinArgBlockScopedFixTransforms {
 	}
 
 	static function fixBlock(stmts:Array<ElixirAST>, original:ElixirAST):ElixirAST {
-		var updated:Array<ElixirAST> = [];
+		var emitted:Array<{origIndex:Int, stmt:ElixirAST}> = [];
+		var consumed = new Map<Int, Bool>();
+		var changed = false;
 		var i = 0;
 		while (i < stmts.length) {
 			var current = stmts[i];
-			var handled = false;
 			// Try to repair a join call nested anywhere inside this statement
 			var matchedWindow:Null<{
 				startIndex:Int,
@@ -69,19 +73,16 @@ class JoinArgBlockScopedFixTransforms {
 				listExpr:ElixirAST,
 				binderName:String,
 				valueExpr:ElixirAST,
+				accName:Null<String>,
 				isContiguous:Bool
 			}> = null;
-			var sepArg:Null<ElixirAST> = null;
 			var repairedCurrent = ElixirASTTransformer.transformNode(current, function(m:ElixirAST):ElixirAST {
 				return switch (m.def) {
 					case ERemoteCall({def: EVar("Enum")}, "join", joinArgs) if (joinArgs != null && joinArgs.length == 2 && matchedWindow == null):
 						var accVarName = extractVarName(joinArgs[0]);
-						var win = (accVarName != null) ? findBuilderWindow(stmts, i, accVarName) : null;
-						if (win == null)
-							win = findBuilderWindow(stmts, i, null);
+						var win = (accVarName != null) ? findBuilderWindow(stmts, i, accVarName, consumed) : null;
 						if (win != null) {
 							matchedWindow = win;
-							sepArg = joinArgs[1];
 							var mapExpr = buildEnumMap(win.listExpr, win.binderName, win.valueExpr);
 							makeAST(ERemoteCall(makeAST(EVar("Enum")), "join", [mapExpr, joinArgs[1]]));
 						} else m;
@@ -90,27 +91,60 @@ class JoinArgBlockScopedFixTransforms {
 				}
 			});
 			if (matchedWindow != null) {
-				var didRemove = false;
-				if (matchedWindow.isContiguous) {
-					for (k in 0...matchedWindow.startIndex)
-						updated.push(stmts[k]);
-					updated.push(repairedCurrent);
-					i = matchedWindow.endIndex + 1;
-					handled = true;
-					didRemove = true;
+				changed = true;
+				if (matchedWindow.isContiguous && !isVarReferencedOutsideWindow(stmts, i, repairedCurrent, matchedWindow.accName)) {
+					var startIdx = matchedWindow.startIndex;
+					var endIdx = matchedWindow.endIndex;
+					for (k in startIdx...(endIdx + 1))
+						consumed.set(k, true);
+					emitted = emitted.filter(function(entry) {
+						return entry.origIndex < startIdx || entry.origIndex > endIdx;
+					});
 				}
-				if (!didRemove) {
-					updated.push(repairedCurrent);
-					i++;
-					handled = true;
-				}
+				emitted.push({origIndex: i, stmt: repairedCurrent});
+			} else {
+				emitted.push({origIndex: i, stmt: current});
 			}
-			if (!handled) {
-				updated.push(current);
-				i++;
-			}
+			i++;
 		}
+		if (!changed)
+			return original;
+		var updated:Array<ElixirAST> = [for (entry in emitted) entry.stmt];
 		return makeASTWithMeta(EBlock(updated), original.metadata, original.pos);
+	}
+
+	static function isVarReferencedOutsideWindow(stmts:Array<ElixirAST>, joinIndex:Int, repairedCurrent:ElixirAST, accName:Null<String>):Bool {
+		if (accName == null || accName.length == 0)
+			return true;
+		function nodeUsesAcc(node:ElixirAST):Bool {
+			if (node == null)
+				return false;
+			if (VarUseAnalyzer.usesFreeVarExact(node, accName) || VarUseAnalyzer.stmtUsesVarExact(node, accName))
+				return true;
+			var foundInSigil = false;
+			ASTUtils.walk(node, function(n:ElixirAST):Void {
+				if (foundInSigil || n == null || n.def == null)
+					return;
+				switch (n.def) {
+					case ESigil(_, content, _) if (content != null && content.indexOf(accName) != -1):
+						var names = new Map<String, Bool>();
+						ElixirCodeVarRefTokenizer.collectFromElixirCode(content, names);
+						if (names.exists(accName))
+							foundInSigil = true;
+					default:
+				}
+			});
+			return foundInSigil;
+		}
+		if (nodeUsesAcc(repairedCurrent))
+			return true;
+		var j = joinIndex + 1;
+		while (j < stmts.length) {
+			if (nodeUsesAcc(stmts[j]))
+				return true;
+			j++;
+		}
+		return false;
 	}
 
 	static function extractVarName(ast:ElixirAST):Null<String> {
@@ -126,12 +160,13 @@ class JoinArgBlockScopedFixTransforms {
 		return makeAST(ERemoteCall(makeAST(EVar("Enum")), "map", [listExpr, fnNode]));
 	}
 
-	private static function findBuilderWindow(stmts:Array<ElixirAST>, joinIndex:Int, accName:Null<String>):Null<{
+	private static function findBuilderWindow(stmts:Array<ElixirAST>, joinIndex:Int, accName:String, consumed:Map<Int, Bool>):Null<{
 		startIndex:Int,
 		endIndex:Int,
 		listExpr:ElixirAST,
 		binderName:String,
 		valueExpr:ElixirAST,
+		accName:Null<String>,
 		isContiguous:Bool
 	}> {
 		// Expect a sequence: [initAcc], [Enum.each(list, fn binder -> acc = Enum.concat(acc, [value]) end)], [acc]
@@ -145,7 +180,9 @@ class JoinArgBlockScopedFixTransforms {
 
 		// Search backwards up to three statements preceding join
 		var startScan = Std.int(Math.max(0, joinIndex - 3));
-		for (idx in startScan...joinIndex)
+		for (idx in startScan...joinIndex) {
+			if (consumed.exists(idx))
+				continue;
 			switch (stmts[idx].def) {
 				case EBinary(Match, {def: EVar(v)}, {def: EList([])}):
 					if (accDetected == null || v == accDetected) {
@@ -201,21 +238,27 @@ class JoinArgBlockScopedFixTransforms {
 					returnIndex = idx;
 				default:
 			}
+		}
 
-		if (initIndex == -1 || eachIndex == -1)
+		if (initIndex == -1 || eachIndex == -1 || initIndex >= eachIndex)
+			return null;
+		if (returnIndex != -1 && returnIndex <= eachIndex)
 			return null;
 		if (listExpr == null || valueExpr == null)
 			return null;
 
 		var startIndex = initIndex;
 		var endIndex = returnIndex != -1 ? returnIndex : eachIndex;
-		var isContiguous = (startIndex + 1 == eachIndex) && (returnIndex == -1 || eachIndex + 1 == returnIndex) && (endIndex < joinIndex);
+		var isContiguous = (startIndex + 1 == eachIndex)
+			&& (returnIndex == -1 || eachIndex + 1 == returnIndex)
+			&& (endIndex + 1 == joinIndex);
 		return {
 			startIndex: startIndex,
 			endIndex: endIndex,
 			listExpr: listExpr,
 			binderName: binderName,
 			valueExpr: valueExpr,
+			accName: accDetected,
 			isContiguous: isContiguous
 		};
 	}
