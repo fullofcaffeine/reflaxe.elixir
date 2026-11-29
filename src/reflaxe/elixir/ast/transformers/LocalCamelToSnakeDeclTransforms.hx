@@ -33,11 +33,11 @@ class LocalCamelToSnakeDeclTransforms {
 				case EDef(name, args, guards, body):
 					var rename = collectLocalDeclRenames(body);
 					var newBody = applyRenames(body, rename);
-					makeASTWithMeta(EDef(name, args, guards, newBody), n.metadata, n.pos);
+					newBody == body ? n : makeASTWithMeta(EDef(name, args, guards, newBody), n.metadata, n.pos);
 				case EDefp(name, args, guards, body):
 					var rename2 = collectLocalDeclRenames(body);
 					var newBody2 = applyRenames(body, rename2);
-					makeASTWithMeta(EDefp(name, args, guards, newBody2), n.metadata, n.pos);
+					newBody2 == body ? n : makeASTWithMeta(EDefp(name, args, guards, newBody2), n.metadata, n.pos);
 				default:
 					n;
 			}
@@ -110,27 +110,75 @@ class LocalCamelToSnakeDeclTransforms {
 	static function applyRenames(body:ElixirAST, renames:Map<String, String>):ElixirAST {
 		if (renames == null || !renames.iterator().hasNext())
 			return body;
-		function rwPattern(p:EPattern):EPattern {
+		function rwPattern(p:EPattern):{pattern:EPattern, changed:Bool} {
 			return switch (p) {
-				case PVar(n) if (renames.exists(n)): PVar(renames.get(n));
-				case PTuple(es): PTuple([for (e in es) rwPattern(e)]);
-				case PList(es): PList([for (e in es) rwPattern(e)]);
-				case PCons(h, t): PCons(rwPattern(h), rwPattern(t));
-				case PMap(kvs): PMap([for (kv in kvs) {key: kv.key, value: rwPattern(kv.value)}]);
-				case PStruct(m, fs): PStruct(m, [for (f in fs) {key: f.key, value: rwPattern(f.value)}]);
-				case PPin(inner): PPin(rwPattern(inner));
-				default: p;
+				case PVar(n) if (renames.exists(n)):
+					{pattern: PVar(renames.get(n)), changed: true};
+				case PTuple(es):
+					var changed = false;
+					var out = [
+						for (e in es) {
+							var r = rwPattern(e);
+							if (r.changed) changed = true;
+							r.pattern;
+						}
+					];
+					{pattern: changed ? PTuple(out) : p, changed: changed};
+				case PList(es):
+					var changed = false;
+					var out = [
+						for (e in es) {
+							var r = rwPattern(e);
+							if (r.changed) changed = true;
+							r.pattern;
+						}
+					];
+					{pattern: changed ? PList(out) : p, changed: changed};
+				case PCons(h, t):
+					var rh = rwPattern(h);
+					var rt = rwPattern(t);
+					var changed = rh.changed || rt.changed;
+					{pattern: changed ? PCons(rh.pattern, rt.pattern) : p, changed: changed};
+				case PMap(kvs):
+					var changed = false;
+					var out = [
+						for (kv in kvs) {
+							var r = rwPattern(kv.value);
+							if (r.changed) changed = true;
+							{key: kv.key, value: r.pattern};
+						}
+					];
+					{pattern: changed ? PMap(out) : p, changed: changed};
+				case PStruct(m, fs):
+					var changed = false;
+					var out = [
+						for (f in fs) {
+							var r = rwPattern(f.value);
+							if (r.changed) changed = true;
+							{key: f.key, value: r.pattern};
+						}
+					];
+					{pattern: changed ? PStruct(m, out) : p, changed: changed};
+				case PPin(inner):
+					var r = rwPattern(inner);
+					{pattern: r.changed ? PPin(r.pattern) : p, changed: r.changed};
+				default:
+					{pattern: p, changed: false};
 			}
 		}
 		return ElixirASTTransformer.transformNode(body, function(x:ElixirAST):ElixirAST {
 			return switch (x.def) {
-				case EMatch(p, rhs): makeASTWithMeta(EMatch(rwPattern(p), x), x.metadata, x.pos);
+				case EMatch(p, rhs):
+					var rewritten = rwPattern(p);
+					rewritten.changed ? makeASTWithMeta(EMatch(rewritten.pattern, rhs), x.metadata, x.pos) : x;
 				case EBinary(Match, l, rhs):
-					var nl = switch (l.def) {
-						case EVar(n) if (renames.exists(n)): makeASTWithMeta(EVar(renames.get(n)), l.metadata, l.pos);
-						default: l;
-					};
-					makeASTWithMeta(EBinary(Match, nl, rhs), x.metadata, x.pos);
+					switch (l.def) {
+						case EVar(n) if (renames.exists(n)):
+							var nl = makeASTWithMeta(EVar(renames.get(n)), l.metadata, l.pos);
+							makeASTWithMeta(EBinary(Match, nl, rhs), x.metadata, x.pos);
+						default:
+							x;
+					}
 				case EVar(v) if (renames.exists(v)):
 					makeASTWithMeta(EVar(renames.get(v)), x.metadata, x.pos);
 				default:

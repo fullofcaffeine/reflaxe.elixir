@@ -6,6 +6,7 @@ import reflaxe.elixir.ast.ElixirAST;
 import reflaxe.elixir.ast.ElixirAST.makeAST;
 import reflaxe.elixir.ast.ElixirAST.makeASTWithMeta;
 import reflaxe.elixir.ast.ElixirASTStructuralDigest;
+import reflaxe.elixir.ast.ElixirASTTransformer;
 import reflaxe.elixir.ast.PassFeatureScan;
 import reflaxe.elixir.ast.PassPrecondition;
 import reflaxe.elixir.ast.transformers.registry.ElixirASTPassRegistry;
@@ -27,6 +28,9 @@ class TestPassPreconditions {
 		testInvalidDeclarationsFail();
 		testManifestReachesRegistry();
 		testVerificationEquality();
+		#if reflaxe_elixir_verify_pass_preconditions
+		testInPlaceMutationVerification();
+		#end
 		Sys.println("Pass precondition contract passed");
 		return macro null;
 	}
@@ -52,6 +56,7 @@ class TestPassPreconditions {
 				body, null)),
 			makeAST(ETry(body, [{pattern: PVar("rescue_pattern"), varName: "rescue_var", body: body}],
 				[{kind: Throw, pattern: PPin(PVar("catch_pin")), body: body}], null, null)),
+			makeAST(ETry(body, null, null, null, null)),
 			makeAST(EFor([{pattern: PVar("for_item"), expr: body}], [], body, null, false)),
 			makeAST(EFn([{args: [PVar("fn_arg")], body: body}]))
 		]));
@@ -160,6 +165,49 @@ class TestPassPreconditions {
 		assertFalse(ElixirASTStructuralDigest.equivalent(plain, flagged), "equivalence sees a metadata-only change");
 		assertTrue(ElixirASTStructuralDigest.equivalent(plain, makeASTWithMeta(EVar("value"), {}, leaf.pos)), "equal empty metadata records match");
 	}
+
+	#if reflaxe_elixir_verify_pass_preconditions
+	static function testInPlaceMutationVerification():Void {
+		var stmts = [makeAST(EVar("first"))];
+		var tree = makeAST(EBlock(stmts));
+		var beforeDigest = ElixirASTStructuralDigest.digest(tree);
+
+		var noopPass:PassConfig = {
+			name: "NoopTestPass",
+			description: "test no-op pass",
+			enabled: true,
+			pass: ast -> ast
+		};
+		ElixirASTTransformer.verifySkippedPass(noopPass, tree, null, "TestModule", beforeDigest);
+		ElixirASTTransformer.verifyScanTreeUnmutated("NoopTestPass", "TestModule", tree, beforeDigest);
+
+		var rewritingPass:PassConfig = {
+			name: "RewritingTestPass",
+			description: "test rewriting pass",
+			enabled: true,
+			pass: _ -> makeAST(EVar("rewritten"))
+		};
+		assertThrows(() -> ElixirASTTransformer.verifySkippedPass(rewritingPass, tree, null, "TestModule", beforeDigest),
+			"verifySkippedPass catches a skipped pass that rewrites the tree");
+
+		var mutatingPass:PassConfig = {
+			name: "InPlaceMutatingTestPass",
+			description: "test in-place mutation pass",
+			enabled: true,
+			pass: ast -> {
+				stmts.push(makeAST(EVar("injected")));
+				ast;
+			}
+		};
+		assertThrows(() -> ElixirASTTransformer.verifySkippedPass(mutatingPass, tree, null, "TestModule", beforeDigest),
+			"verifySkippedPass catches an in-place def array mutation returning the same root");
+
+		assertThrows(() -> ElixirASTTransformer.verifyScanTreeUnmutated("InPlaceMutatingTestPass", "TestModule", tree, beforeDigest),
+			"verifyScanTreeUnmutated catches an in-place def array mutation under a cached scan");
+		assertThrows(() -> ElixirASTTransformer.verifySkippedPass(noopPass, tree, null, "TestModule", beforeDigest),
+			"verifySkippedPass catches an earlier in-place mutation before running the skipped pass");
+	}
+	#end
 
 	static function assertThrows(action:() -> Void, label:String):Void {
 		var threw = false;

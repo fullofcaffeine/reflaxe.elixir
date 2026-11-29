@@ -1622,7 +1622,7 @@ class BinderTransforms {
 						into == null ? null : rewriteInScope(into, incomingNonNil, incomingNil), uniq),
 						node.metadata, node.pos);
 				case ETry(body, rescueClauses, catchClauses, afterBlock, elseBlock):
-					var rewrittenRescue = [
+					var rewrittenRescue = rescueClauses == null ? null : [
 						for (clause in rescueClauses) {
 							var scope = clauseScope(clause.pattern, incomingNonNil, incomingNil);
 							if (clause.varName != null) {
@@ -1632,7 +1632,7 @@ class BinderTransforms {
 							{pattern: clause.pattern, varName: clause.varName, body: rewriteInScope(clause.body, scope.nonNil, scope.knownNil)};
 						}
 					];
-					var rewrittenCatch = [
+					var rewrittenCatch = catchClauses == null ? null : [
 						for (clause in catchClauses) {
 							var scope = clauseScope(clause.pattern, incomingNonNil, incomingNil);
 							{kind: clause.kind, pattern: clause.pattern, body: rewriteInScope(clause.body, scope.nonNil, scope.knownNil)};

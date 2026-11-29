@@ -146,24 +146,30 @@ class PassFeatureScan {
 			case EMatch(pattern, _):
 				recordPattern(pattern);
 			case ECase(_, clauses) | EReceive(clauses, _):
-				for (clause in clauses)
-					recordPattern(clause.pattern);
+				if (clauses != null)
+					for (clause in clauses)
+						recordPattern(clause.pattern);
 			case EWith(clauses, _, _):
-				for (clause in clauses)
-					recordPattern(clause.pattern);
+				if (clauses != null)
+					for (clause in clauses)
+						recordPattern(clause.pattern);
 			case ETry(_, rescueClauses, catchClauses, _, _):
-				for (clause in rescueClauses) {
-					recordPattern(clause.pattern);
-					recordName(clause.varName);
-				}
-				for (clause in catchClauses)
-					recordPattern(clause.pattern);
+				if (rescueClauses != null)
+					for (clause in rescueClauses) {
+						recordPattern(clause.pattern);
+						recordName(clause.varName);
+					}
+				if (catchClauses != null)
+					for (clause in catchClauses)
+						recordPattern(clause.pattern);
 			case EFor(generators, _, _, _, _):
-				for (generator in generators)
-					recordPattern(generator.pattern);
+				if (generators != null)
+					for (generator in generators)
+						recordPattern(generator.pattern);
 			case EFn(clauses):
-				for (clause in clauses)
-					recordPatterns(clause.args);
+				if (clauses != null)
+					for (clause in clauses)
+						recordPatterns(clause.args);
 			default:
 		}
 	}

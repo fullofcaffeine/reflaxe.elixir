@@ -82,8 +82,7 @@ enum PassNameFeature {
 	UnderscoredBinder;
 
 	/**
-	 * The name contains an upper-case letter: a character that `toLowerCase` changes,
-	 * for example `userId`. This covers ASCII `A` to `Z` and other cased letters.
+	 * The name contains an ASCII upper-case letter (`A` to `Z`), for example `userId`.
 	 */
 	HasUppercase;
 
