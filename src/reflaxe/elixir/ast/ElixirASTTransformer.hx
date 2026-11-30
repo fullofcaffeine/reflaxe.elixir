@@ -11,9 +11,11 @@ import reflaxe.elixir.ast.ElixirAST.VarOrigin;
 import reflaxe.elixir.ast.ElixirAST.makeAST;
 import reflaxe.elixir.ast.ElixirAST;
 import reflaxe.elixir.ast.ElixirASTBuilder;
+import reflaxe.elixir.ast.ElixirPatternChildren;
 import reflaxe.elixir.ast.PassApplicability;
 import reflaxe.elixir.ast.PassApplicability.PassScope;
 import reflaxe.elixir.ast.PassContext.PassOutcome;
+import reflaxe.elixir.ast.analyzers.ElixirCodeVarRefTokenizer;
 import reflaxe.elixir.ast.naming.ElixirAtom;
 import reflaxe.elixir.ast.transformers.GuardConditionFlattener;
 import reflaxe.elixir.ast.transformers.LoopVariableRestorer;
@@ -5286,6 +5288,16 @@ class ElixirASTTransformer {
 			return makeASTWithMeta(EMatch(PVar(baseVar), pipeline), metaFrom.metadata, metaFrom.pos);
 		}
 
+		function opReferencesVar(op:{func:String, args:Array<ElixirAST>, target:Null<ElixirAST>}, varName:String):Bool {
+			if (exprMayReferenceVar(op.target, varName))
+				return true;
+			for (arg in op.args) {
+				if (exprMayReferenceVar(arg, varName))
+					return true;
+			}
+			return false;
+		}
+
 		var index = 0;
 		while (index < expressions.length) {
 			var expr = expressions[index];
@@ -5304,7 +5316,10 @@ class ElixirASTTransformer {
 			var lastExprInChain = expr;
 			while (scanIndex < expressions.length) {
 				var next = parsePipelineAssign(expressions[scanIndex]);
-				if (next == null || next.varName != baseVar)
+				// In a fused pipeline `x = x |> f(...) |> g(...)`, `x` is not rebound until
+				// the whole pipeline finishes. Never fuse a subsequent step whose target or
+				// non-piped arguments still read `x`, or it would observe the pre-pipeline value.
+				if (next == null || next.varName != baseVar || opReferencesVar(next, baseVar))
 					break;
 				ops.push({func: next.func, args: next.args, target: next.target});
 				lastExprInChain = expressions[scanIndex];
@@ -5385,6 +5400,97 @@ class ElixirASTTransformer {
 					return node;
 			}
 		});
+	}
+
+	/**
+	 * Conservatively reports whether an AST subtree may reference `varName`.
+	 *
+	 * WHAT
+	 * - Walks the full AST with `visitPreorder` and checks `EVar` (including dotted
+	 *   field spellings such as `rec.count`), interpolated `EString` / `ESigil` text,
+	 *   `ERaw` snippets, and pinned pattern variables (`^varName`).
+	 *
+	 * WHY
+	 * - Sequential rebinding transforms (such as pipe fusion and map-builder collapse)
+	 *   must not merge statements when a later expression still reads the variable
+	 *   being updated; missing any expression form silently drops earlier updates.
+	 */
+	public static function exprMayReferenceVar(ast:Null<ElixirAST>, varName:String):Bool {
+		if (ast == null || ast.def == null || varName == null || varName.length == 0)
+			return false;
+
+		var found = false;
+		var dottedPrefix = varName + ".";
+
+		function checkPatternPins(pattern:Null<EPattern>):Void {
+			if (found || pattern == null)
+				return;
+			ElixirPatternChildren.walk(pattern, _ -> {}, p -> {
+				if (found)
+					return;
+				switch (p) {
+					case PPin(inner):
+						ElixirPatternChildren.walk(inner, _ -> {}, ip -> {
+							if (!found) {
+								switch (ip) {
+									case PVar(name) if (name == varName):
+										found = true;
+									default:
+								}
+							}
+						});
+					default:
+				}
+			});
+		}
+
+		visitPreorder(ast, node -> {
+			if (found || node == null || node.def == null)
+				return;
+			switch (node.def) {
+				case EVar(name):
+					if (name == varName || StringTools.startsWith(name, dottedPrefix)) found = true;
+				case EString(text):
+					var refs = new Map<String, Bool>();
+					ElixirCodeVarRefTokenizer.collectFromInterpolatedStringText(text, refs);
+					if (refs.exists(varName)) found = true;
+				case ESigil(_, content, _):
+					var refs = new Map<String, Bool>();
+					ElixirCodeVarRefTokenizer.collectFromElixirCode(content, refs);
+					if (refs.exists(varName)) found = true;
+				case ERaw(code):
+					var refs = new Map<String, Bool>();
+					ElixirCodeVarRefTokenizer.collectFromElixirCode(code, refs);
+					if (refs.exists(varName)) found = true;
+				case EMatch(pattern, _):
+					checkPatternPins(pattern);
+				case ECase(_, clauses):
+					for (cl in clauses)
+						checkPatternPins(cl.pattern);
+				case EReceive(clauses, _):
+					for (cl in clauses)
+						checkPatternPins(cl.pattern);
+				case EWith(clauses, _, _):
+					for (cl in clauses)
+						checkPatternPins(cl.pattern);
+				case EFor(gens, _, _, _, _):
+					for (g in gens)
+						checkPatternPins(g.pattern);
+				case EFn(clauses):
+					for (cl in clauses)
+						for (arg in cl.args)
+							checkPatternPins(arg);
+				case ETry(_, rescueClauses, catchClauses, _, _):
+					if (rescueClauses != null)
+						for (rc in rescueClauses)
+							checkPatternPins(rc.pattern);
+					if (catchClauses != null) for (cc in catchClauses)
+						checkPatternPins(cc.pattern);
+				default:
+			}
+		});
+
+		return found;
 	}
 
 	/**

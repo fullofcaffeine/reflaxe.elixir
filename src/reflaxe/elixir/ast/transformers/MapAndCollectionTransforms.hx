@@ -2062,6 +2062,11 @@ class MapAndCollectionTransforms {
 									return null;
 							}
 
+							if (ElixirASTTransformer.exprMayReferenceVar(args[1], tempName)
+								|| ElixirASTTransformer.exprMayReferenceVar(args[2], tempName)) {
+								return null;
+							}
+
 							pairs.push({key: args[1], value: args[2]});
 							#if debug_map_literal
 							#end

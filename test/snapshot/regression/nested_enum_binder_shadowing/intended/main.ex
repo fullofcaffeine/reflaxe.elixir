@@ -251,7 +251,8 @@ defmodule Main do
         (case right do
           {:wrap_rec, inner} ->
             if (payload_value.count == inner.count) do
-              payload_value = payload_value |> Map.put(:count, payload_value.count + 10) |> Map.put(:label, "#{payload_value.label}!")
+              payload_value = Map.put(payload_value, :count, payload_value.count + 10)
+              payload_value = Map.put(payload_value, :label, "#{payload_value.label}!")
               "eq:#{payload_value.label}:#{Reflaxe.Elixir.HaxeFloat.to_string(payload_value.count)}"
             else
               value = inner

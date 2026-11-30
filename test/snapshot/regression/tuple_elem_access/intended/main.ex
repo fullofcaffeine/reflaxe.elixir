@@ -24,7 +24,8 @@ defmodule Main do
       raise Reflaxe.Elixir.HaxeThrow, [value: "nested tuple access failed"]
     end
     mutable = mutable_tuple()
-    mutable = mutable |> put_elem(1, 9) |> put_elem(0, elem(mutable, 0) + 4)
+    mutable = put_elem(mutable, 1, 9)
+    mutable = put_elem(mutable, 0, elem(mutable, 0) + 4)
     if (elem(mutable, 0) != 5 or elem(mutable, 1) != 9) do
       raise Reflaxe.Elixir.HaxeThrow, [value: "one-based tuple update failed"]
     end
