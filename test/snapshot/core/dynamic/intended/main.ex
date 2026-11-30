@@ -64,7 +64,8 @@ defmodule Main do
   end
   def dynamic_method_calls() do
     obj = %{}
-    obj = obj |> Map.put(:value, 10) |> Map.put(:increment, fn ->
+    obj = Map.put(obj, :value, 10)
+    obj = Map.put(obj, :increment, fn ->
       Reflaxe.Elixir.HaxeFloat.add(((case obj do
         dyn_obj ->
           (case Map.fetch(dyn_obj, "value") do
@@ -73,7 +74,8 @@ defmodule Main do
               Map.get(dyn_obj, :value)
           end)
       end)), 1)
-    end) |> Map.put(:get_value, fn ->
+    end)
+    obj = Map.put(obj, :get_value, fn ->
       (case obj do
         dyn_obj ->
           (case Map.fetch(dyn_obj, "value") do

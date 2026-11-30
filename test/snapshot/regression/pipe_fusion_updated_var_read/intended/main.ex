@@ -20,16 +20,29 @@ defmodule Main do
     rec = rec |> Map.put(:doubled, rec.count + 1) |> Map.put(:tag, "done")
     "#{Reflaxe.Elixir.HaxeFloat.to_string(rec.count)}:#{Reflaxe.Elixir.HaxeFloat.to_string(rec.doubled)}:#{rec.tag}"
   end
-  defp closure_reading_updated_var(rec) do
-    rec = Map.put(rec, :count, 5)
-    compute = fn -> rec.count + 10 end
-    rec = Map.put(rec, :doubled, compute.())
+  defp invoke_int(fn_param) do
+    fn_param.()
+  end
+  defp contiguous_closure_arg_reading_updated_var(rec) do
+    rec = Map.put(rec, :count, 6)
+    rec = Map.put(rec, :doubled, invoke_int(fn -> rec.count + 10 end))
     rec.doubled
   end
-  defp inline_closure_arg_reading_updated_var(rec) do
-    rec = Map.put(rec, :count, 6)
-    rec = Map.put(rec, :doubled, rec.count + 10)
-    rec.doubled
+  defp raw_range_reading_updated_var(rec) do
+    rec = Map.put(rec, :count, 3)
+    rec = Map.put(rec, :tag, Enum.join(0..rec.count, ","))
+    rec.tag
+  end
+  defp raw_comment_apostrophe_reading_updated_var(rec) do
+    rec = Map.put(rec, :count, 10)
+    rec = Map.put(rec, :count, (# don't touch
+    rec.count + 5))
+    rec.count
+  end
+  defp escaped_brace_interpolation_reading_updated_var(rec) do
+    rec = Map.put(rec, :tag, "ok")
+    rec = Map.put(rec, :summary, "#{StringTools.replace("a" <> "}" <> "b", "}", rec.tag)}")
+    rec.summary
   end
   defp assert_eq(label, actual, expected) do
     if (actual != expected) do
@@ -46,8 +59,12 @@ defmodule Main do
     r4 = %{count: 0, doubled: 0, tag: "before", summary: ""}
     assert_eq("trailingSafeChainAfterDependent", trailing_safe_chain_after_dependent(r4), "10:11:done")
     r5 = %{count: 0, doubled: 0, tag: "", summary: ""}
-    assert_eq("closureReadingUpdatedVar", Reflaxe.Elixir.HaxeFloat.to_string(closure_reading_updated_var(r5)), "15")
+    assert_eq("contiguousClosureArgReadingUpdatedVar", Reflaxe.Elixir.HaxeFloat.to_string(contiguous_closure_arg_reading_updated_var(r5)), "16")
     r6 = %{count: 0, doubled: 0, tag: "", summary: ""}
-    assert_eq("inlineClosureArgReadingUpdatedVar", Reflaxe.Elixir.HaxeFloat.to_string(inline_closure_arg_reading_updated_var(r6)), "16")
+    assert_eq("rawRangeReadingUpdatedVar", raw_range_reading_updated_var(r6), "0,1,2,3")
+    r7 = %{count: 0, doubled: 0, tag: "", summary: ""}
+    assert_eq("rawCommentApostropheReadingUpdatedVar", Reflaxe.Elixir.HaxeFloat.to_string(raw_comment_apostrophe_reading_updated_var(r7)), "15")
+    r8 = %{count: 0, doubled: 0, tag: "before", summary: ""}
+    assert_eq("escapedBraceInterpolationReadingUpdatedVar", escaped_brace_interpolation_reading_updated_var(r8), "aokb")
   end
 end

@@ -33,17 +33,36 @@ class Main {
 		return '${rec.count}:${rec.doubled}:${rec.tag}';
 	}
 
-	static function closureReadingUpdatedVar(rec:CounterRecord):Int {
-		rec.count = 5;
-		var compute = function() return rec.count + 10;
-		rec.doubled = compute();
+	static function invokeInt(fn:Void->Int):Int {
+		return fn();
+	}
+
+	static function contiguousClosureArgReadingUpdatedVar(rec:CounterRecord):Int {
+		rec.count = 6;
+		rec.doubled = invokeInt(() -> rec.count + 10);
 		return rec.doubled;
 	}
 
-	static function inlineClosureArgReadingUpdatedVar(rec:CounterRecord):Int {
-		rec.count = 6;
-		rec.doubled = (function() return rec.count + 10)();
-		return rec.doubled;
+	static function rawRangeReadingUpdatedVar(rec:CounterRecord):String {
+		rec.count = 3;
+		rec.tag = untyped __elixir__("Enum.join(0..rec.count, \",\")");
+		return rec.tag;
+	}
+
+	static function rawCommentApostropheReadingUpdatedVar(rec:CounterRecord):Int {
+		rec.count = 10;
+		rec.count = untyped __elixir__("# don't touch\nrec.count + 5");
+		return rec.count;
+	}
+
+	static inline function closeBrace():String {
+		return "}";
+	}
+
+	static function escapedBraceInterpolationReadingUpdatedVar(rec:CounterRecord):String {
+		rec.tag = "ok";
+		rec.summary = '${StringTools.replace("a" + closeBrace() + "b", closeBrace(), rec.tag)}';
+		return rec.summary;
 	}
 
 	static function assertEq(label:String, actual:String, expected:String):Void {
@@ -91,7 +110,7 @@ class Main {
 			tag: "",
 			summary: ""
 		};
-		assertEq("closureReadingUpdatedVar", Std.string(closureReadingUpdatedVar(r5)), "15");
+		assertEq("contiguousClosureArgReadingUpdatedVar", Std.string(contiguousClosureArgReadingUpdatedVar(r5)), "16");
 
 		var r6:CounterRecord = {
 			count: 0,
@@ -99,6 +118,22 @@ class Main {
 			tag: "",
 			summary: ""
 		};
-		assertEq("inlineClosureArgReadingUpdatedVar", Std.string(inlineClosureArgReadingUpdatedVar(r6)), "16");
+		assertEq("rawRangeReadingUpdatedVar", rawRangeReadingUpdatedVar(r6), "0,1,2,3");
+
+		var r7:CounterRecord = {
+			count: 0,
+			doubled: 0,
+			tag: "",
+			summary: ""
+		};
+		assertEq("rawCommentApostropheReadingUpdatedVar", Std.string(rawCommentApostropheReadingUpdatedVar(r7)), "15");
+
+		var r8:CounterRecord = {
+			count: 0,
+			doubled: 0,
+			tag: "before",
+			summary: ""
+		};
+		assertEq("escapedBraceInterpolationReadingUpdatedVar", escapedBraceInterpolationReadingUpdatedVar(r8), "aokb");
 	}
 }
