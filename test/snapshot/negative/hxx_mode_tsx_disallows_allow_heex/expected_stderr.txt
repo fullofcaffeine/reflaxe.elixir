@@ -1,0 +1,2 @@
+Main.hx:11:
+HXX: @:allow_heex is not permitted when @:hxx_mode("tsx") is active.

@@ -2496,9 +2496,11 @@ class ElixirCompiler extends GenericCompiler<reflaxe.elixir.ast.ElixirAST, // Co
 			var previousAnonymousTempVarCounter = context.anonymousTempVarCounter;
 			context.anonymousTempVarCounter = 0;
 
-			// Track current function for method-level metadata checks (e.g. HXX escape hatches).
+			// Track current function and source position for method-level diagnostics (e.g. HXX/TSX).
 			var previousCurrentFunction = context.currentFunction;
+			var previousCurrentPosition = context.getCurrentPosition();
 			context.currentFunction = funcData.field;
+			context.setCurrentPosition(funcData.field.pos);
 
 			try {
 				// Preprocess the function body to eliminate infrastructure variables
@@ -2758,7 +2760,8 @@ class ElixirCompiler extends GenericCompiler<reflaxe.elixir.ast.ElixirAST, // Co
 						#end
 						reflaxe.elixir.ast.ElixirASTBuilder.buildFromTypedExpr(expr, context);
 				};
-				phaseTimings.finish("function_body_ast_construction", funcBodyStarted);
+				if (phaseTimings.enabled)
+					phaseTimings.finish("function_body_ast_construction", funcBodyStarted);
 
 				// Preserve source-level optional/default arguments for public target APIs.
 				//
@@ -3143,6 +3146,7 @@ class ElixirCompiler extends GenericCompiler<reflaxe.elixir.ast.ElixirAST, // Co
 				context.loopControlStateStack = previousLoopControlStateStack;
 				context.anonymousTempVarCounter = previousAnonymousTempVarCounter;
 				context.currentFunction = previousCurrentFunction;
+				context.setCurrentPosition(previousCurrentPosition);
 				throw e;
 			}
 
@@ -3154,6 +3158,7 @@ class ElixirCompiler extends GenericCompiler<reflaxe.elixir.ast.ElixirAST, // Co
 			context.loopControlStateStack = previousLoopControlStateStack;
 			context.anonymousTempVarCounter = previousAnonymousTempVarCounter;
 			context.currentFunction = previousCurrentFunction;
+			context.setCurrentPosition(previousCurrentPosition);
 		}
 
 		// Prepare metadata for special module types BEFORE building the module
