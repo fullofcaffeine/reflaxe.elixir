@@ -651,7 +651,7 @@ compiler, Phoenix runtime, and browser QA.
 
 ## 📝 License
 
-GPL-3.0 - See LICENSE file in project root
+MIT - See LICENSE file in project root
 
 ---
 

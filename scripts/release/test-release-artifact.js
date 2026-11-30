@@ -31,6 +31,7 @@ function packageFixture(root, options = {}) {
     `${JSON.stringify(
       {
         name: 'reflaxe.elixir',
+        license: 'MIT',
         version: '0.0.0',
         releasenote: 'Development checkout',
         classPath: 'src',
@@ -41,7 +42,8 @@ function packageFixture(root, options = {}) {
   )
   for (const [name, content] of Object.entries({
     'README.md': '# fixture\n',
-    LICENSE: 'fixture license\n',
+    LICENSE:
+      'MIT License\nCopyright (c) 2025-2026 Marcelo Serpa\nPermission is hereby granted\n',
     'extraParams.hxml': '# fixture\n',
     'mix.exs':
       'defmodule Fixture.MixProject do\n  use Mix.Project\n  def project, do: [app: :reflaxe_elixir, version: "0.0.0-development"]\nend\n',
@@ -254,6 +256,34 @@ function main() {
     const missingZip = path.join(temp, 'missing.zip')
     zipApi.createDeterministicZip(missing, missingZip)
     assert.throws(() => verify(missingZip), /required archive entry is missing/)
+
+    const incompleteRootNotice = path.join(temp, 'incomplete-root-notice')
+    packageFixture(incompleteRootNotice)
+    write(incompleteRootNotice, 'LICENSE', 'MIT License\n')
+    const incompleteRootNoticeZip = path.join(temp, 'incomplete-root-notice.zip')
+    zipApi.createDeterministicZip(incompleteRootNotice, incompleteRootNoticeZip)
+    assert.throws(
+      () => verify(incompleteRootNoticeZip),
+      /root MIT LICENSE notice is incomplete/
+    )
+
+    const wrongLicense = path.join(temp, 'wrong-license')
+    packageFixture(wrongLicense)
+    const wrongLicenseHaxelib = JSON.parse(
+      fs.readFileSync(path.join(wrongLicense, 'haxelib.json'), 'utf8')
+    )
+    wrongLicenseHaxelib.license = 'GPL-3.0'
+    write(
+      wrongLicense,
+      'haxelib.json',
+      `${JSON.stringify(wrongLicenseHaxelib, null, 2)}\n`
+    )
+    const wrongLicenseZip = path.join(temp, 'wrong-license.zip')
+    zipApi.createDeterministicZip(wrongLicense, wrongLicenseZip)
+    assert.throws(
+      () => verify(wrongLicenseZip),
+      /packaged haxelib license GPL-3\.0 must be MIT/
+    )
 
     const incompleteNotice = path.join(temp, 'incomplete-notice')
     packageFixture(incompleteNotice)

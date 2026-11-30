@@ -201,6 +201,16 @@ function verifyReleaseArtifact({ zipPath, version, tag, sourceCommit }) {
   if (!bytes.equals(createDeterministicZipBytes(files))) {
     throw new Error('release artifact is not in canonical ZIP representation')
   }
+  const rootLicense = strFromU8(files.LICENSE)
+  for (const requiredText of [
+    'MIT License',
+    'Marcelo Serpa',
+    'Permission is hereby granted',
+  ]) {
+    if (!rootLicense.includes(requiredText)) {
+      throw new Error('root MIT LICENSE notice is incomplete')
+    }
+  }
   const reflaxeLicense = strFromU8(files[REFLAXE_LICENSE_ENTRY])
   for (const requiredText of [
     'MIT License',
@@ -212,6 +222,11 @@ function verifyReleaseArtifact({ zipPath, version, tag, sourceCommit }) {
     }
   }
   const haxelib = parseJsonEntry(files, 'haxelib.json')
+  if (haxelib.license !== 'MIT') {
+    throw new Error(
+      `packaged haxelib license ${String(haxelib.license)} must be MIT`
+    )
+  }
   if (haxelib.version !== version) {
     throw new Error(
       `packaged haxelib version ${String(haxelib.version)} does not match ${version}`

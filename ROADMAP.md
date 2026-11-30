@@ -63,7 +63,7 @@ stdlib review. OTP scope is `haxe.elixir.codex-0yn.3`.
 
 ### 5. Decide Distribution Policy
 
-- Obtain qualified review of GPL-3.0 compiler use, generated source, and shipped runtime/support code.
+- Complete qualified review of MIT licensing, generated source, and shipped runtime/support notice obligations before 1.0 approval.
 - Make the resulting policy visible near installation, package metadata, and commercial positioning.
 - Keep engineering docs informational; do not improvise legal conclusions.
 

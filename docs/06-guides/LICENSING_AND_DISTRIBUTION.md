@@ -1,85 +1,49 @@
-# Licensing & Distribution (GPL‑3.0)
+# Licensing & Distribution (MIT)
 
-> This page is informational and **not legal advice**. If you are building a commercial product or distributing binaries, consult qualified counsel.
+> This page is informational and **not legal advice**. If you are building a commercial product or distributing software, confirm your obligations with qualified counsel.
 
-Reflaxe.Elixir is licensed under **GPL‑3.0** (see [`LICENSE`](../../LICENSE)). The 1.0 product policy
-for generated source and shipped runtime/support code is still an explicit decision tracked by
-`haxe.elixir.codex-0yn.4`; no future exception or alternative license should be assumed.
+Reflaxe.Elixir is licensed under the **MIT License** (see [`LICENSE`](../../LICENSE)). Earlier releases through `v0.42.33` were licensed under GPL-3.0; on 2026-11-29 the sole copyright holder (Marcelo Serpa) relicensed project-owned code to MIT so generated applications and shipped runtime helpers can be used under permissive terms without a GPL runtime boundary.
 
-## What’s covered by GPL‑3.0 in this repo
+## What is covered by MIT in this repo
 
-Everything in this repository is GPL‑3.0 unless explicitly stated otherwise, including:
+All project-owned code in this repository is licensed under the MIT License, including:
 
 - The compiler (`src/`)
-- The standard library / framework externs and abstractions (`std/`)
-- Mix integration code (`lib/`)
+- The target standard library, framework externs, and runtime helpers (`std/`)
+- Mix integration and project tooling (`lib/`, `priv/`)
 - Examples and documentation
 
-The vendored Reflaxe framework keeps its MIT license in
-`vendor/reflaxe/LICENSE`. Some target standard-library files also keep the Haxe
-Standard Library MIT notice in their source headers. The release package must
-preserve these notices.
+## Third-party notices and boundaries
 
-The package manifests currently use `GPL-3.0`. SPDX now marks that short name
-as deprecated. A qualified reviewer must confirm whether the intended policy is
-`GPL-3.0-only` or `GPL-3.0-or-later` before the manifests change.
+The repository and its release package also include or build on third-party permissive components whose notices remain intact:
 
-## Using Reflaxe.Elixir in your build
+- **Vendored Reflaxe framework:** MIT License in [`vendor/reflaxe/LICENSE`](../../vendor/reflaxe/LICENSE) (Copyright (c) 2022 SomeRanDev). The release archive verifier checks that both root `LICENSE` and `vendor/reflaxe/LICENSE` are present with their MIT notices.
+- **Haxe Standard Library:** Selected target standard-library overrides retain the Haxe Standard Library MIT notice in their source headers.
+- **External dependencies:** Haxe itself (`GPL-2.0-or-later` compiler with `MIT` standard library), Elixir/Phoenix/Ecto (typically `Apache-2.0` or `MIT`), and npm/Hex packages carry their own licenses.
 
-Many teams use GPL software as **build‑time tooling**. However, the key question for your distribution obligations is usually whether your shipped artifact includes GPL‑licensed code or is otherwise a derivative work.
+## Generated applications and shipped runtime modules
 
-In the context of Reflaxe.Elixir, pay attention to:
+The compiler translates application-owned Haxe source into `.ex` source files compiled by Mix. Generated applications can include:
 
-- Whether your application includes compiled output originating from this repo’s `std/` (or other runtime shims) in the distributed release.
-- Whether you vendor or redistribute this repository (or a modified version of it) as part of your product.
+- Application-owned code translated from your Haxe modules.
+- Project-owned runtime or support modules originating from `std/` (MIT).
+- Haxe Standard Library code under the MIT License.
+- Small compiler-emitted support forms from `src/` (MIT).
 
-If you are unsure, treat the licensing implications as an explicit decision point early in adoption.
+Because project-owned compiler, `std/`, and Mix integration code are all licensed under MIT, shipping generated `.ex` modules or compiled BEAM releases in proprietary or open-source software only requires preserving applicable MIT copyright and permission notices (together with the licenses of your own dependencies such as Elixir, Phoenix, Ecto, and Hex packages).
 
-In particular, do not rely on the slogan “Haxe is only a build-time dependency” as a licensing
-conclusion. The deployed node may not need the compiler, but the distributed application can still
-contain generated or compiled support code originating in this repository. A qualified reviewer must
-evaluate the actual artifact and distribution model.
+## Ownership and 1.0 readiness record
 
-## What the compiler can put in generated output
+- **Relicensing authority:** Git history shows Marcelo Serpa as the sole human copyright holder of project-owned commits prior to relicensing from GPL-3.0 to MIT.
+- **Manifest consistency:** `LICENSE`, `haxelib.json`, `package.json`, `package-lock.json`, and `mix.exs` all declare `MIT`, and `scripts/release/verify-release-artifact.js` checks both root `LICENSE` (`MIT`) and `vendor/reflaxe/LICENSE` (`MIT`) plus `haxelib.json` `"license": "MIT"` on every release ZIP.
+- **1.0 formal review:** `haxe.elixir.codex-0yn.4` tracks any final legal-counsel review of the 1.0 distribution and notice obligations before stable `1.0.0` approval.
 
-The compiler translates application-owned Haxe source into Elixir. Generated
-output does not become GPL-covered only because a GPL compiler produced it.
+Primary reference sources:
 
-However, one generated application can also contain code from these sources:
-
-- Project-owned runtime or support modules from `std/`.
-- Haxe Standard Library code under the MIT license.
-- Small compiler-emitted support forms that need a source and license review.
-
-For this reason, review the generated release artifact, not only the authored
-Haxe files. Do not assume that all generated files have one license.
-
-## 1.0 decision that still needs qualified review
-
-The repository owner and qualified reviewer must make these decisions:
-
-1. Select `GPL-3.0-only` or `GPL-3.0-or-later` for project-owned code.
-2. Decide whether translated application code needs an explicit output exception.
-3. Decide whether shipped runtime and support modules keep GPL terms or use a separate license.
-4. Decide whether extern declarations need a separate permissive license.
-5. Confirm the rights needed for any exception, relicensing, or dual license.
-6. Define the notice and source-offer duties for source and binary releases.
-
-The review must cover the compiler, Mix integration, externs, generated source,
-runtime modules, and vendored dependencies. Record the approved wording before
-the project changes any license or claims commercial compatibility.
-
-Primary review sources:
-
-- [GNU GPL output guidance](https://www.gnu.org/licenses/gpl-faq.en.html#WhatCaseIsOutputGPL)
-- [GNU GCC Runtime Library Exception](https://www.gnu.org/licenses/gcc-exception.html)
-- [SPDX GPL-3.0-only record](https://spdx.org/licenses/GPL-3.0-only.html)
+- [SPDX MIT License record](https://spdx.org/licenses/MIT.html)
 - [Haxe 4.3.7 license](https://github.com/HaxeFoundation/haxe/blob/e0b355c6be312c1b17382603f018cf52522ec651/LICENSE)
 - [Vendored Reflaxe baseline license](https://github.com/SomeRanDev/reflaxe/blob/430b4187a6bf4813cf618fc3a73ccf494a2ab9f5/LICENSE)
 
 ## Contributing
 
-Contributions currently use the repository license. The project has no tracked
-contributor license agreement or copyright assignment. A qualified reviewer
-must confirm relicensing authority before the project adds an exception,
-separate license, or dual license.
+Contributions to this repository are accepted under the repository's MIT License (`LICENSE`).

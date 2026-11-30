@@ -1,7 +1,7 @@
 {
   "name": "reflaxe.elixir",
   "url": "https://github.com/fullofcaffeine/reflaxe.elixir",
-  "license": "GPL-3.0",
+  "license": "MIT",
   "tags": [
     "cross",
     "elixir",

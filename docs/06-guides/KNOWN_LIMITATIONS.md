@@ -187,12 +187,13 @@ hot upgrades remain experimental or outside 1.0. Successful compilation alone is
 evidence. See the [OTP Support Contract](../04-api-reference/OTP_SUPPORT_CONTRACT.md) for the exact
 operations, generated Elixir, tests, and exclusions.
 
-## Licensing decision
+## Licensing and notices
 
-The repository is GPL-3.0, and generated applications may include support/runtime code originating
-here. The implications depend on how software is built and distributed. Review
-[Licensing & Distribution](LICENSING_AND_DISTRIBUTION.md) and obtain qualified advice; the 1.0 product
-policy is still tracked by `haxe.elixir.codex-0yn.4`.
+Project-owned code in this repository is licensed under the MIT License (relicensed from GPL-3.0 on
+2026-11-29; releases through `v0.42.33` used GPL-3.0), while vendored Reflaxe and Haxe Standard
+Library MIT notices remain intact. Review [Licensing & Distribution](LICENSING_AND_DISTRIBUTION.md)
+for package boundaries and notice duties; formal 1.0 legal review remains tracked by
+`haxe.elixir.codex-0yn.4`.
 
 ## Escape hatches (and where they belong)
 
