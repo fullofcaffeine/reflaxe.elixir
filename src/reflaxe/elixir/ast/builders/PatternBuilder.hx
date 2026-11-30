@@ -528,18 +528,25 @@ class PatternBuilder {
 	public static function extractPattern(expr:TypedExpr, ?context:BuildContext):EPattern {
 		return switch (expr.expr) {
 			case TLocal(v):
-				// Prefer CompilationContext tempVarRenameMap when available so assignments inside
-				// remapped contexts (e.g., loop reducers) bind the correct accumulator names.
+				// Prefer ClauseContext bindings (matching ElixirASTBuilder TLocal Priority 0),
+				// then CompilationContext tempVarRenameMap, so reassignments to redirected
+				// pattern binders or loop accumulators rebind the exact Elixir variable.
 				var resolved = ElixirASTHelpers.toElixirVarName(v.name);
 				if (v.name == "__" || resolved == "__")
 					resolved = "_";
 				var compilationCtx:Null<CompilationContext> = Std.isOfType(context, CompilationContext) ? cast context : null;
-				if (compilationCtx != null && compilationCtx.tempVarRenameMap != null) {
-					var idKey = Std.string(v.id);
-					if (compilationCtx.tempVarRenameMap.exists(idKey)) {
-						resolved = compilationCtx.tempVarRenameMap.get(idKey);
-					} else if (compilationCtx.tempVarRenameMap.exists(v.name)) {
-						resolved = compilationCtx.tempVarRenameMap.get(v.name);
+				if (compilationCtx != null) {
+					var clauseCtx = compilationCtx.getCurrentClauseContext();
+					var clauseName = clauseCtx != null ? clauseCtx.lookupVariable(v.id) : null;
+					if (clauseName != null && clauseName.length > 0 && clauseName != "_") {
+						resolved = clauseName;
+					} else if (compilationCtx.tempVarRenameMap != null) {
+						var idKey = Std.string(v.id);
+						if (compilationCtx.tempVarRenameMap.exists(idKey)) {
+							resolved = compilationCtx.tempVarRenameMap.get(idKey);
+						} else if (compilationCtx.tempVarRenameMap.exists(v.name)) {
+							resolved = compilationCtx.tempVarRenameMap.get(v.name);
+						}
 					}
 				}
 				PVar(resolved);

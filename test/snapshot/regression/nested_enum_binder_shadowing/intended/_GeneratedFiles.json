@@ -7,6 +7,7 @@
 		"reflaxe/elixir/haxe_throw.ex",
 		"reflaxe/elixir/haxe_int.ex",
 		"reflaxe/elixir/haxe_float.ex",
+		"rec_box.ex",
 		"outcome.ex",
 		"main.ex",
 		"haxe/iterators/array_key_value_iterator.ex",
@@ -57,11 +58,15 @@
 		},
 		{
 			"path": "main.ex",
-			"sha256": "cc5ef896149ed412cafa972762bb737cc252f50a0c531bc5de0ce2782a702ab3"
+			"sha256": "7e632cdb72376c2744e4e4b9b052f5e8cbaa02211a749ec665b3660595d3da9b"
 		},
 		{
 			"path": "outcome.ex",
 			"sha256": "0834b9a0459d314cde2502796f288d12831872b43f21fe23206acabd2278c18c"
+		},
+		{
+			"path": "rec_box.ex",
+			"sha256": "bb45f1bd1c7c0a8bdb308da841b1ebe0cef739d985af789a5b0910e6f168a657"
 		},
 		{
 			"path": "reflaxe/elixir/haxe_float.ex",
@@ -92,5 +97,5 @@
 			"sha256": "f22be67658279e2d3fad70baec6f4cf243f50aaaf8897acc4347b724a396e513"
 		}
 	],
-	"generation": "80cec3cd085124fae4e2f70455bd795e990246132ad1bdad6c797ca717e58fc4"
+	"generation": "804177004965050201d91db0b46d2f5ed6fab13dd2998f1afe983e0cde6ca45c"
 }

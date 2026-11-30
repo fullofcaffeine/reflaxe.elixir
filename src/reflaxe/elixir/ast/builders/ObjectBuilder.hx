@@ -405,8 +405,14 @@ class ObjectBuilder {
 				return ifExpr;
 
 			case TLocal(v):
-				// Check if the variable has been renamed
+				// Check ClauseContext first (matching ElixirASTBuilder TLocal Priority 0),
+				// then tempVarRenameMap for renamed variables.
 				var idKey = Std.string(v.id);
+				var clauseCtx = context.getCurrentClauseContext();
+				var clauseName = clauseCtx != null ? clauseCtx.lookupVariable(v.id) : null;
+				if (clauseName != null && clauseName.length > 0 && clauseName != "_") {
+					return makeAST(EVar(clauseName));
+				}
 
 				#if debug_ast_builder
 				if (context.tempVarRenameMap != null) {}

@@ -17,6 +17,12 @@ enum TriBox {
 	ClosedSlot;
 }
 
+/** Record-bearing enum for testing field updates on redirected pattern binders. */
+enum RecBox {
+	WrapRec(value:{count:Int, label:String});
+	EmptyRec;
+}
+
 /**
  * Regression for haxe.elixir.codex-e1do: nested switches on the same enum
  * constructor must not reuse an enclosing clause's Elixir binder name.
@@ -54,6 +60,14 @@ class Main {
 		Sys.println("closure_cf_payload=" + closureShadowsControlFlow(Ok("outer-cf"), Ok("second-cf")));
 		Sys.println("unused_inner_outer_value=" + unusedInnerWithOuterValue(Hold("ignored"), "outer-param"));
 		Sys.println("unused_inner_outer_empty=" + unusedInnerWithOuterValue(EmptySlot, "outer-param"));
+		Sys.println("mutate_cf_eq=" + mutateBoxesGuard(Wrap("same"), Wrap("same"), true));
+		Sys.println("mutate_cf_eq_noflag=" + mutateBoxesGuard(Wrap("same"), Wrap("same"), false));
+		Sys.println("mutate_cf_diff=" + mutateBoxesGuard(Wrap("outer-m"), Wrap("inner-m"), true));
+		Sys.println("mutate_switch_eq=" + mutateSwitchTriBox(Hold("same"), Hold("same")));
+		Sys.println("mutate_switch_diff=" + mutateSwitchTriBox(Hold("outer-s"), Hold("inner-s")));
+		Sys.println("mutate_rec_eq=" + mutateRecordFieldGuard(WrapRec({count: 2, label: "a"}), WrapRec({count: 2, label: "b"})));
+		Sys.println("mutate_rec_diff=" + mutateRecordFieldGuard(WrapRec({count: 3, label: "x"}), WrapRec({count: 7, label: "y"})));
+		Sys.println("mutate_rec_compound=" + mutateRecordCompoundGuard(WrapRec({count: 4, label: "c"}), WrapRec({count: 4, label: "d"})));
 	}
 
 	/** Tuple switch with guard comparing two outer `Ok` payloads against each other. */
@@ -144,6 +158,62 @@ class Main {
 		return switch (box) {
 			case Hold(_): "hold:" + value;
 			case _: "other:" + value;
+		};
+	}
+
+	/** Reassigning and compound-assigning a redirected `ControlFlowBuilder` binder must rebind it. */
+	public static function mutateBoxesGuard(left:Box, right:Box, addQuery:Bool):String {
+		return switch [left, right] {
+			case [Wrap(value), Wrap(inner)] if (value == inner):
+				value = value + "!";
+				value += "#";
+				if (addQuery) {
+					value = value + "?";
+				}
+				"eq:" + value;
+			case [Wrap(same), Wrap(value)]:
+				value = value + "~";
+				same + "/" + value;
+			case _: "none";
+		};
+	}
+
+	/** Reassigning a redirected `SwitchBuilder` binder on an exhaustive switch must rebind it. */
+	public static function mutateSwitchTriBox(left:TriBox, right:TriBox):String {
+		return switch [left, right] {
+			case [Hold(value), Hold(inner)] if (value == inner):
+				value = value + "!";
+				value += "@";
+				"eq:" + value;
+			case [Hold(same), Hold(value)]:
+				same + "/" + value;
+			case [EmptySlot, _] | [_, EmptySlot]: "empty";
+			case [ClosedSlot, _] | [_, ClosedSlot]: "closed";
+		};
+	}
+
+	/** Mutating fields on a redirected pattern binder must update the redirected Elixir variable. */
+	public static function mutateRecordFieldGuard(left:RecBox, right:RecBox):String {
+		return switch [left, right] {
+			case [WrapRec(value), WrapRec(inner)] if (value.count == inner.count):
+				value.count = value.count + 10;
+				value.label = value.label + "!";
+				"eq:" + value.label + ":" + value.count;
+			case [WrapRec(same), WrapRec(value)]:
+				same.label + ":" + same.count + "/" + value.label + ":" + value.count;
+			case _: "none";
+		};
+	}
+
+	/** Compound field update (`+=`) on a redirected pattern binder must update the redirected variable. */
+	public static function mutateRecordCompoundGuard(left:RecBox, right:RecBox):String {
+		return switch [left, right] {
+			case [WrapRec(value), WrapRec(inner)] if (value.count == inner.count):
+				value.count += 5;
+				"eq:" + value.label + ":" + value.count;
+			case [WrapRec(same), WrapRec(value)]:
+				same.label + "/" + value.label;
+			case _: "none";
 		};
 	}
 }

@@ -1262,9 +1262,22 @@ class SwitchBuilder {
 			// If an extraction TVar was removed by preprocessing, consult infraVarSubstitutions
 			// to recover the original `TEnumParameter` index.
 			function recoverEnumParamBinders(body:TypedExpr, ctorName:String, paramCount:Int, rootVarName:Null<String>,
-					extractedTempNames:Array<Null<String>>):Array<Null<String>> {
+					extractedTempNames:Array<Null<String>>, recoveredAliasVars:Array<Array<{
+					id:Int,
+					name:String
+				}>>):Array<Null<String>> {
 				var out:Array<Null<String>> = [for (_ in 0...paramCount) null];
 				var extractedIdByIndex:Array<Null<Int>> = [for (_ in 0...paramCount) null];
+
+				function rememberAliasVar(index:Int, v:TVar):Void {
+					if (recoveredAliasVars == null || index < 0 || index >= recoveredAliasVars.length || v == null)
+						return;
+					for (existing in recoveredAliasVars[index]) {
+						if (existing.id == v.id)
+							return;
+					}
+					recoveredAliasVars[index].push({id: v.id, name: v.name});
+				}
 
 				// Under some lowering strategies (notably the enum-index optimization),
 				// constructor payload extraction can appear as an index access rather than
@@ -1369,6 +1382,7 @@ class SwitchBuilder {
 								if (extractedIdByIndex[index] != null && extractedIdByIndex[index] == src.id) {
 									if (out[index] == null || out[index] == src.name)
 										out[index] = targetVar.name;
+									rememberAliasVar(index, targetVar);
 									return true;
 								}
 							}
@@ -1383,6 +1397,7 @@ class SwitchBuilder {
 										if (out[index] == null || out[index] == src.name)
 											out[index] = targetVar.name;
 										extractedIdByIndex[index] = src.id;
+										rememberAliasVar(index, targetVar);
 										return true;
 									case TArray(receiver, indexExpr):
 										var info = extractIndexAccess(subst);
@@ -1392,6 +1407,7 @@ class SwitchBuilder {
 											if (out[info.index] == null || out[info.index] == src.name)
 												out[info.index] = targetVar.name;
 											extractedIdByIndex[info.index] = src.id;
+											rememberAliasVar(info.index, targetVar);
 											return true;
 										}
 									default:
@@ -1490,10 +1506,11 @@ class SwitchBuilder {
 
 				traverse(body);
 				return out;
-			}
+				}
 
 			var extractedTempNames:Array<Null<String>> = [for (_ in 0...parameterNames.length) null];
-			var recoveredBinders = recoverEnumParamBinders(caseBody, ef.name, parameterNames.length, targetVarName, extractedTempNames);
+			var recoveredAliasVars:Array<Array<{id:Int, name:String}>> = [for (_ in 0...parameterNames.length) []];
+			var recoveredBinders = recoverEnumParamBinders(caseBody, ef.name, parameterNames.length, targetVarName, extractedTempNames, recoveredAliasVars);
 			#if debug_switch_builder
 			trace('[SwitchBuilder]   recoveredBinders(target=${targetVarName}) = ${recoveredBinders != null ? "[" + recoveredBinders.join(", ") + "]" : "null"}');
 			#end
@@ -1652,8 +1669,10 @@ class SwitchBuilder {
 				// The same holds for every variable that is visible at the switch: a
 				// later pass can move code that reads it into the clause
 				// (haxe.elixir.codex-mj83, `ClauseContext.switchScopeNames`).
+				var preRenameElixir:Null<String> = candidate == null ? null : VariableAnalyzer.toElixirVarName(candidate);
+				var wasConflictRenamed = false;
 				if (candidate != null) {
-					var elixirCandidate = VariableAnalyzer.toElixirVarName(candidate);
+					var elixirCandidate = preRenameElixir;
 					if (outerReadNames.exists(elixirCandidate)
 						|| boundInPattern.exists(elixirCandidate)
 						|| declaredInBodyNames.exists(elixirCandidate)
@@ -1668,7 +1687,11 @@ class SwitchBuilder {
 							takenNames.set(name, true);
 						for (name in declaredInBodyNames.keys())
 							takenNames.set(name, true);
-						candidate = binderNameClearOfOuterReads(candidate, ownBinder, takenNames);
+						var renamedCandidate = binderNameClearOfOuterReads(candidate, ownBinder, takenNames);
+						if (VariableAnalyzer.toElixirVarName(renamedCandidate) != preRenameElixir) {
+							wasConflictRenamed = true;
+						}
+						candidate = renamedCandidate;
 					}
 				}
 
@@ -1720,6 +1743,14 @@ class SwitchBuilder {
 						finalName: paramName,
 						isUsed: isUsed
 					});
+					if (isUsed && paramName != null && paramName.length > 0 && paramName != "_" && i < recoveredAliasVars.length) {
+						for (aliasEntry in recoveredAliasVars[i]) {
+							var aliasElixir = VariableAnalyzer.toElixirVarName(aliasEntry.name);
+							if ((wasConflictRenamed && aliasElixir == preRenameElixir) || outerReadNames.exists(aliasElixir)) {
+								context.currentClauseContext.localToName.set(aliasEntry.id, paramName);
+							}
+						}
+					}
 
 					// When Haxe lowers enum-index switches, it may extract payload into infra temps
 					// with unstable naming (e.g. `_g1` might hold index 0 while `_g` holds index 1).
@@ -2754,7 +2785,7 @@ class SwitchBuilder {
 					takenNames.set(name, true);
 				for (name in declaredInBodyNames.keys())
 					takenNames.set(name, true);
-				baseParamName = binderNameClearOfOuterReads(baseParamName, argLocal, takenNames);
+				baseParamName = binderNameClearOfOuterReads(baseParamName, argLocalElixir, takenNames);
 			}
 
 			var finalName = baseParamName;

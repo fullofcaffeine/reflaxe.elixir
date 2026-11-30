@@ -93,9 +93,18 @@ class ClauseContext {
 			if (binding.isUsed || binding.finalName.charAt(0) != "_")
 				into.set(binding.finalName, true);
 		}
-		function unwrapIndex(expr:haxe.macro.Type.TypedExpr):Null<Int> {
+		function unwrapIndex(expr:haxe.macro.Type.TypedExpr, depth:Int):Null<Int> {
 			var cur = expr;
+			var subSteps = depth;
 			while (cur != null) {
+				if (subSteps < 16) {
+					var next = substitute(cur);
+					if (next != cur) {
+						cur = next;
+						subSteps++;
+						continue;
+					}
+				}
 				switch (cur.expr) {
 					case TParenthesis(inner) | TMeta(_, inner) | TCast(inner, _):
 						cur = inner;
@@ -119,7 +128,7 @@ class ClauseContext {
 						return;
 					addLiveBinding(findEnumBinding(resolvedSubject, ef.name, index));
 				case TArray(subject, indexExpr) if (subject != null && isEnumLikeType(subject.t)):
-					var slot = unwrapIndex(indexExpr);
+					var slot = unwrapIndex(indexExpr, nextSubDepth);
 					if (slot != null) {
 						var resolvedSubject = nextSubDepth < 16 ? substitute(subject) : subject;
 						if (resolvedCurrent != null && sameEnumReceiver(resolvedCurrent, resolvedSubject))

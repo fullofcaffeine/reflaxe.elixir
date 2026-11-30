@@ -667,8 +667,11 @@ class ControlFlowBuilder {
 				case TVar(v, init) if (init != null):
 					var info = unwrapEnumParameter(init);
 					if (info != null && info.ctorName == constructorName && info.index >= 0 && info.index < paramCount && scrutineeMatches(info.source)) {
-						out[info.index] = v.name;
+						if (out[info.index] == null)
+							out[info.index] = v.name;
 						rememberExtraction(info.index, v);
+						if (extractedIdByIndex[info.index] != v.id)
+							rememberAlias(info.index, v);
 						#if debug_enum_param_recovery
 						var srcDbg = switch (info.source.expr) {
 							case TLocal(sv): sv.name + "#" + sv.id;
@@ -690,8 +693,11 @@ class ControlFlowBuilder {
 						case TLocal(v):
 							var info = unwrapEnumParameter(rhs);
 							if (info != null && info.ctorName == constructorName && info.index >= 0 && info.index < paramCount && scrutineeMatches(info.source)) {
-								out[info.index] = v.name;
-								extractedIdByIndex[info.index] = v.id;
+								if (out[info.index] == null)
+									out[info.index] = v.name;
+								rememberExtraction(info.index, v);
+								if (extractedIdByIndex[info.index] != v.id)
+									rememberAlias(info.index, v);
 							} else {
 								tryPromoteAlias(v, rhs);
 							}

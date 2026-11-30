@@ -274,6 +274,24 @@ class AssignmentBuilder {
 					if (baseVarName == "this" || baseVarName == "_this")
 						return null;
 
+					// Mirror ElixirASTBuilder TLocal resolution (ClauseContext Priority 0, then
+					// tempVarRenameMap) so field updates on redirected pattern binders target the
+					// actual Elixir variable instead of an unbound source name.
+					if (context != null) {
+						var clauseCtx = context.getCurrentClauseContext();
+						var clauseName = clauseCtx != null ? clauseCtx.lookupVariable(v.id) : null;
+						if (clauseName != null && clauseName.length > 0 && clauseName != "_") {
+							baseVarName = clauseName;
+						} else if (context.tempVarRenameMap != null) {
+							var idKey = Std.string(v.id);
+							if (context.tempVarRenameMap.exists(idKey)) {
+								baseVarName = context.tempVarRenameMap.get(idKey);
+							} else if (context.tempVarRenameMap.exists(v.name)) {
+								baseVarName = context.tempVarRenameMap.get(v.name);
+							}
+						}
+					}
+
 					var targetFieldName = NameMetaHelper.getNameOrNative(nameMeta);
 					var fieldNameSnake = NameMetaHelper.hasMeta(nameMeta, ":native") ? targetFieldName : NameUtils.toSnakeCase(targetFieldName);
 					var tupleIndex = AnonymousTupleShape.fieldIndexForType(baseExpr.t, rawFieldName);

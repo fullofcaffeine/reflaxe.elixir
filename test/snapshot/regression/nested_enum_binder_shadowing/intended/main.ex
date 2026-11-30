@@ -44,6 +44,22 @@ defmodule Main do
     IO.puts(v)
     v = "unused_inner_outer_empty=#{unused_inner_with_outer_value({:empty_slot}, "outer-param")}"
     IO.puts(v)
+    v = "mutate_cf_eq=#{mutate_boxes_guard({:wrap, "same"}, {:wrap, "same"}, true)}"
+    IO.puts(v)
+    v = "mutate_cf_eq_noflag=#{mutate_boxes_guard({:wrap, "same"}, {:wrap, "same"}, false)}"
+    IO.puts(v)
+    v = "mutate_cf_diff=#{mutate_boxes_guard({:wrap, "outer-m"}, {:wrap, "inner-m"}, true)}"
+    IO.puts(v)
+    v = "mutate_switch_eq=#{mutate_switch_tri_box({:hold, "same"}, {:hold, "same"})}"
+    IO.puts(v)
+    v = "mutate_switch_diff=#{mutate_switch_tri_box({:hold, "outer-s"}, {:hold, "inner-s"})}"
+    IO.puts(v)
+    v = "mutate_rec_eq=#{mutate_record_field_guard({:wrap_rec, %{count: 2, label: "a"}}, {:wrap_rec, %{count: 2, label: "b"}})}"
+    IO.puts(v)
+    v = "mutate_rec_diff=#{mutate_record_field_guard({:wrap_rec, %{count: 3, label: "x"}}, {:wrap_rec, %{count: 7, label: "y"}})}"
+    IO.puts(v)
+    v = "mutate_rec_compound=#{mutate_record_compound_guard({:wrap_rec, %{count: 4, label: "c"}}, {:wrap_rec, %{count: 4, label: "d"}})}"
+    IO.puts(v)
   end
   def compare_three(current, previous, digest_result) do
     (case current do
@@ -175,6 +191,94 @@ defmodule Main do
     (case box do
       {:hold, _} -> "hold:#{value}"
       _ -> "other:#{value}"
+    end)
+  end
+  def mutate_boxes_guard(left, right, add_query) do
+    (case left do
+      {:wrap, payload_value} ->
+        (case right do
+          {:wrap, inner} ->
+            if (payload_value == inner) do
+              payload_value = "#{payload_value}!"
+              payload_value = "#{payload_value}#"
+              payload_value = if (add_query) do
+                "#{payload_value}?"
+              else
+                payload_value
+              end
+              "eq:#{payload_value}"
+            else
+              value = inner
+              same = payload_value
+              value = "#{value}~"
+              "#{same}/#{value}"
+            end
+          _ -> "none"
+        end)
+      _ -> "none"
+    end)
+  end
+  def mutate_switch_tri_box(left, right) do
+    (case left do
+      {:hold, payload_value} ->
+        (case right do
+          {:hold, inner} ->
+            value = payload_value
+            if (value == inner) do
+              value = "#{value}!"
+              value = "#{value}@"
+              "eq:#{value}"
+            else
+              value = inner
+              same = payload_value
+              "#{same}/#{value}"
+            end
+          {:empty_slot} -> "empty"
+          {:closed_slot} -> "closed"
+        end)
+      {:empty_slot} -> "empty"
+      {:closed_slot} ->
+        (case right do
+          {:empty_slot} -> "empty"
+          {:closed_slot} -> "closed"
+          _ -> "closed"
+        end)
+    end)
+  end
+  def mutate_record_field_guard(left, right) do
+    (case left do
+      {:wrap_rec, payload_value} ->
+        (case right do
+          {:wrap_rec, inner} ->
+            if (payload_value.count == inner.count) do
+              payload_value = payload_value |> Map.put(:count, payload_value.count + 10) |> Map.put(:label, "#{payload_value.label}!")
+              "eq:#{payload_value.label}:#{Reflaxe.Elixir.HaxeFloat.to_string(payload_value.count)}"
+            else
+              value = inner
+              same = payload_value
+              "#{same.label}:#{Reflaxe.Elixir.HaxeFloat.to_string(same.count)}/#{value.label}:#{Reflaxe.Elixir.HaxeFloat.to_string(value.count)}"
+            end
+          _ -> "none"
+        end)
+      _ -> "none"
+    end)
+  end
+  def mutate_record_compound_guard(left, right) do
+    (case left do
+      {:wrap_rec, payload_value} ->
+        (case right do
+          {:wrap_rec, inner} ->
+            if (payload_value.count == inner.count) do
+              payload_value = Map.put(payload_value, :count, payload_value.count + 5)
+              "eq:#{payload_value.label}:#{Reflaxe.Elixir.HaxeFloat.to_string(payload_value.count)}"
+            else
+              value = inner
+              same = payload_value
+              "#{same.label}/#{value.label}"
+            end
+          _ -> "none"
+        end)
+      _ -> "none"
     end)
   end
 end
