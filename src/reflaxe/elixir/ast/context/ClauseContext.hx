@@ -53,48 +53,90 @@ class ClauseContext {
 		return parent == null ? null : parent.findEnumBinding(receiver, constructor, index);
 	}
 
+	/** Find a payload binding by receiver and slot index (used for `TArray` enum extractions). */
+	public function findEnumBindingByIndex(receiver:haxe.macro.Type.TypedExpr, index:Int):Null<{finalName:String, isUsed:Bool}> {
+		if (sameEnumReceiver(enumReceiver, receiver) && enumBindingPlan.exists(index))
+			return enumBindingPlan.get(index);
+		return parent == null ? null : parent.findEnumBindingByIndex(receiver, index);
+	}
+
 	/**
 	 * Records every live Elixir binder name from this clause (or its ancestors)
-	 * that `body` directly reads through an enclosing `TEnumParameter`
-	 * (excluding extractions on `currentReceiver`, which belong to the inner
-	 * clause itself).
+	 * that `body` reads through an enclosing enum extraction (`TEnumParameter` or
+	 * enum-indexed `TArray`, excluding extractions on `currentReceiver`) or
+	 * through an outer `TLocal` redirected by `patternBindings` / `localToName`.
 	 *
 	 * Why: an inner `case` arm may freely reuse an outer binder name that was
 	 * already copied into a local before the inner switch (such as `m = reason`
 	 * in `nested_same_result_enum_switch`), but must never shadow an enclosing
-	 * clause binder that `body` still extracts directly via `TEnumParameter`
-	 * (such as `same = value` in a lowered tuple switch, haxe.elixir.codex-e1do).
+	 * clause binder that `body` still reads directly (haxe.elixir.codex-e1do).
 	 */
 	public function collectReadBinderNames(body:haxe.macro.Type.TypedExpr, currentReceiver:Null<haxe.macro.Type.TypedExpr>,
-			substitute:haxe.macro.Type.TypedExpr -> haxe.macro.Type.TypedExpr, into:Map<String, Bool>):Void {
+			substitute:haxe.macro.Type.TypedExpr -> haxe.macro.Type.TypedExpr, declaredInBody:Map<Int, Bool>, into:Map<String, Bool>):Void {
 		if (body == null)
 			return;
 		var resolvedCurrent = currentReceiver == null ? null : substitute(currentReceiver);
-		function walk(expr:haxe.macro.Type.TypedExpr):Void {
+		function isEnumLikeType(t:haxe.macro.Type):Bool {
+			return switch (t) {
+				case TEnum(_, _): true;
+				case TAbstract(ref, _):
+					switch (ref.get().type) {
+						case TEnum(_, _): true;
+						default: false;
+					}
+				default: false;
+			};
+		}
+		function addLiveBinding(binding:Null<{finalName:String, isUsed:Bool}>):Void {
+			if (binding == null || binding.finalName == null || binding.finalName.length == 0 || binding.finalName == "_")
+				return;
+			if (binding.isUsed || binding.finalName.charAt(0) != "_")
+				into.set(binding.finalName, true);
+		}
+		function unwrapIndex(expr:haxe.macro.Type.TypedExpr):Null<Int> {
+			var cur = expr;
+			while (cur != null) {
+				switch (cur.expr) {
+					case TParenthesis(inner) | TMeta(_, inner) | TCast(inner, _):
+						cur = inner;
+					case TConst(TInt(index)):
+						return index;
+					default:
+						return null;
+				}
+			}
+			return null;
+		}
+		function walk(expr:haxe.macro.Type.TypedExpr, subDepth:Int):Void {
 			if (expr == null)
 				return;
-			expr = substitute(expr);
-			switch (expr.expr) {
+			var resolved = subDepth < 16 ? substitute(expr) : expr;
+			var nextSubDepth = resolved == expr ? subDepth : subDepth + 1;
+			switch (resolved.expr) {
 				case TEnumParameter(subject, ef, index):
-					var resolvedSubject = substitute(subject);
+					var resolvedSubject = nextSubDepth < 16 ? substitute(subject) : subject;
 					if (resolvedCurrent != null && sameEnumReceiver(resolvedCurrent, resolvedSubject))
 						return;
-					var binding = findEnumBinding(resolvedSubject, ef.name, index);
-					if (binding != null && binding.finalName != null && binding.finalName.length > 0 && binding.finalName.charAt(0) != "_")
-						into.set(binding.finalName, true);
-				case TLocal(local) if (local.name.length > 0 && local.name.charAt(0) == "_"):
-					// Haxe lowers outer payload extractions in tuple switches to
-					// underscore-prefixed compiler temps. When `ElixirASTBuilder`
-					// omits the temp declaration, `patternBindings` redirects
-					// reads of that temp directly to the enclosing pattern binder.
+					addLiveBinding(findEnumBinding(resolvedSubject, ef.name, index));
+				case TArray(subject, indexExpr) if (subject != null && isEnumLikeType(subject.t)):
+					var slot = unwrapIndex(indexExpr);
+					if (slot != null) {
+						var resolvedSubject = nextSubDepth < 16 ? substitute(subject) : subject;
+						if (resolvedCurrent != null && sameEnumReceiver(resolvedCurrent, resolvedSubject))
+							return;
+						addLiveBinding(findEnumBindingByIndex(resolvedSubject, slot));
+					}
+				case TLocal(local) if (declaredInBody == null || !declaredInBody.exists(local.id)):
 					var mapped = lookupVariable(local.id);
-					if (mapped != null && mapped.length > 0 && mapped.charAt(0) != "_")
+					if (mapped != null && mapped.length > 0 && mapped != "_")
 						into.set(mapped, true);
 				default:
 			}
-			haxe.macro.TypedExprTools.iter(expr, walk);
+			haxe.macro.TypedExprTools.iter(resolved, function(child:haxe.macro.Type.TypedExpr):Void {
+				walk(child, nextSubDepth);
+			});
 		}
-		walk(body);
+		walk(body, 0);
 	}
 
 	/** Compare identity-bearing locals and nested payload paths, never variable spelling. */

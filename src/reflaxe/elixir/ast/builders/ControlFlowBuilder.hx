@@ -12,6 +12,7 @@ import reflaxe.elixir.ast.context.ClauseContext;
 private typedef EnumParamBinderRecovery = {
 	var binderNames:Array<Null<String>>;
 	var extractedVarIds:Array<Null<Int>>;
+	var aliasVars:Array<Array<{id:Int, name:String}>>;
 	var nestedSwitchReads:Array<Bool>;
 };
 
@@ -259,9 +260,12 @@ class ControlFlowBuilder {
 				#end
 
 				var parentCtx = context.getCurrentClauseContext();
-				var enclosingBinders = new Map<String, Bool>();
-				if (parentCtx != null)
-					parentCtx.collectReadBinderNames(eif, enumValue, context.substituteIfNeeded, enclosingBinders);
+				var outerReadNames = SwitchBuilder.collectOuterReadNamesForBody(eif, enumValue, parentCtx, context);
+				var visibleAtSwitch = SwitchBuilder.collectLocalNamesInScope(enumValue, context);
+				var assignedBySwitch = SwitchBuilder.collectAssignedOuterNames(eelse != null ? [eif, eelse] : [eif]);
+				var declaredInBodyNames = SwitchBuilder.collectDeclaredLocalNamesForBody(eif, enumValue, matchingConstructor, context);
+				var boundInPattern = new Map<String, Bool>();
+				var baseElixirNames:Array<Null<String>> = [for (_ in 0...constructorParams) null];
 
 				var pattern:EPattern = if (constructorParams == 0) {
 					// All enums are represented as tagged tuples (including 0-arity constructors),
@@ -271,18 +275,21 @@ class ControlFlowBuilder {
 					recovered = extractEnumParamBindersFromThenBranch(eif, enumValue, matchingConstructor, constructorParams, context);
 					var binderPatterns:Array<EPattern> = [];
 					for (paramIndex in 0...constructorParams) {
-						var haxeBinderName:Null<String> = null;
-						if (recovered != null && paramIndex < recovered.binderNames.length) {
-							haxeBinderName = recovered.binderNames[paramIndex];
-						}
-						if ((haxeBinderName == null || haxeBinderName.length == 0) && paramIndex < constructorParamNames.length) {
+						var recoveredName:Null<String> = (recovered != null
+							&& paramIndex < recovered.binderNames.length) ? recovered.binderNames[paramIndex] : null;
+						var haxeBinderName:Null<String> = recoveredName;
+						var isCompilerChosen = (recoveredName == null || recoveredName.length == 0);
+						if (isCompilerChosen && paramIndex < constructorParamNames.length) {
 							haxeBinderName = constructorParamNames[paramIndex];
 						}
 
-						// Only bind names that the then-branch actually uses.
+						// Only bind names that the then-branch actually uses. When no extraction
+						// was recovered (`isCompilerChosen`), never consult `branchUsesHaxeVarName`
+						// on the fallback constructor param name, or an outer read of `value`
+						// will falsely mark an unused slot live and shadow the outer variable.
 						var binderUsed = haxeBinderName != null
 							&& haxeBinderName.length > 0
-							&& (branchUsesHaxeVarName(eif, haxeBinderName)
+							&& ((!isCompilerChosen && branchUsesHaxeVarName(eif, haxeBinderName))
 								|| (recovered != null && recovered.nestedSwitchReads[paramIndex]));
 						#if debug_enum_param_recovery
 						trace('[EnumParamRecovery] chosen binder index=' + paramIndex + ' haxe=' + haxeBinderName + ' used=' + binderUsed);
@@ -290,10 +297,27 @@ class ControlFlowBuilder {
 						if (haxeBinderName == null || haxeBinderName.length == 0 || !binderUsed) {
 							binderPatterns.push(EPattern.PWildcard);
 						} else {
-							var elixirBinderName = VariableAnalyzer.toElixirVarName(haxeBinderName);
-							while (enclosingBinders.exists(elixirBinderName))
-								elixirBinderName = "payload_" + elixirBinderName;
-							enclosingBinders.set(elixirBinderName, true);
+							var baseElixirName = VariableAnalyzer.toElixirVarName(haxeBinderName);
+							var elixirBinderName = baseElixirName;
+							if (outerReadNames.exists(elixirBinderName)
+								|| boundInPattern.exists(elixirBinderName)
+								|| declaredInBodyNames.exists(elixirBinderName)
+								|| (isCompilerChosen
+									&& (assignedBySwitch.exists(elixirBinderName) || visibleAtSwitch.exists(elixirBinderName)))) {
+								var takenNames = outerReadNames.copy();
+								for (name in boundInPattern.keys())
+									takenNames.set(name, true);
+								for (name in assignedBySwitch.keys())
+									takenNames.set(name, true);
+								for (name in visibleAtSwitch.keys())
+									takenNames.set(name, true);
+								for (name in declaredInBodyNames.keys())
+									takenNames.set(name, true);
+								while (takenNames.exists(elixirBinderName))
+									elixirBinderName = "payload_" + elixirBinderName;
+							}
+							baseElixirNames[paramIndex] = baseElixirName;
+							boundInPattern.set(elixirBinderName, true);
 							binderElixirNames[paramIndex] = elixirBinderName;
 							binderPatterns.push(EPattern.PVar(elixirBinderName));
 						}
@@ -333,6 +357,21 @@ class ControlFlowBuilder {
 						var name = binderElixirNames[i];
 						if (id != null && name != null) {
 							bindings.push({varId: id, binderName: name});
+						}
+						// When the pattern binder was renamed (e.g. `value` -> `payload_value`)
+						// or an alias shares a name read from an enclosing scope, register that
+						// alias local ID in `localToName` so `ElixirASTBuilder` omits the
+						// clobbering `value = payload_value` declaration and redirects reads
+						// directly to `payload_value` without collapsing unrelated aliases
+						// (haxe.elixir.codex-e1do).
+						var wasRenamed = (baseElixirNames[i] != null && name != null && name != baseElixirNames[i]);
+						if (name != null && i < recovered.aliasVars.length) {
+							for (aliasEntry in recovered.aliasVars[i]) {
+								var aliasElixir = VariableAnalyzer.toElixirVarName(aliasEntry.name);
+								if ((wasRenamed && aliasElixir == baseElixirNames[i]) || outerReadNames.exists(aliasElixir)) {
+									clauseCtx.localToName.set(aliasEntry.id, name);
+								}
+							}
 						}
 					}
 					if (bindings.length > 0) {
@@ -402,25 +441,20 @@ class ControlFlowBuilder {
 		// This lets us prefer a subsequent alias assignment (binder = extracted_temp) as the
 		// actual binder name without accidentally chasing unrelated locals.
 		var extractedIdByIndex:Array<Null<Int>> = [for (_ in 0...paramCount) null];
+		var aliasVarsByIndex:Array<Array<{id:Int, name:String}>> = [for (_ in 0...paramCount) []];
 
-		function unwrapNoOpWrappers(expr:TypedExpr):TypedExpr {
-			var cur = expr;
-			while (cur != null) {
-				switch (cur.expr) {
-					case TParenthesis(inner):
-						cur = inner;
-						continue;
-					case TMeta(_, inner):
-						cur = inner;
-						continue;
-					case TCast(inner, _):
-						cur = inner;
-						continue;
-					default:
-				}
-				break;
+		inline function unwrapNoOpWrappers(expr:TypedExpr):TypedExpr {
+			return SwitchBuilder.unwrapNoOp(expr);
+		}
+
+		function rememberAlias(index:Int, v:TVar):Void {
+			if (index < 0 || index >= paramCount || v == null)
+				return;
+			for (existing in aliasVarsByIndex[index]) {
+				if (existing.id == v.id)
+					return;
 			}
-			return cur;
+			aliasVarsByIndex[index].push({id: v.id, name: v.name});
 		}
 
 		function rememberExtraction(index:Int, v:TVar):Void {
@@ -528,6 +562,7 @@ class ControlFlowBuilder {
 							if (out[index] == null || out[index] == src.name) {
 								out[index] = targetVar.name;
 							}
+							rememberAlias(index, targetVar);
 							matched = true;
 							#if debug_enum_param_recovery
 							trace('[EnumParamRecovery] alias by extractedId index=' + index + ' target=' + targetVar.name + '#' + targetVar.id + ' src='
@@ -553,6 +588,7 @@ class ControlFlowBuilder {
 								}
 								// Record the temp ID so subsequent alias steps can reuse it.
 								rememberExtraction(index, src);
+								rememberAlias(index, targetVar);
 								matched = true;
 								#if debug_enum_param_recovery
 								trace('[EnumParamRecovery] alias by substitution index=' + index + ' target=' + targetVar.name + '#' + targetVar.id
@@ -566,6 +602,7 @@ class ControlFlowBuilder {
 											out[i] = targetVar.name;
 										}
 										rememberExtraction(i, src);
+										rememberAlias(i, targetVar);
 										matched = true;
 										#if debug_enum_param_recovery
 										trace('[EnumParamRecovery] alias by substitution index=' + i + ' target=' + targetVar.name + '#' + targetVar.id
@@ -719,6 +756,8 @@ class ControlFlowBuilder {
 				case TNew(_, _, newArgs):
 					for (newArg in newArgs)
 						traverse(newArg);
+				case TFunction(func):
+					traverse(func.expr);
 				default:
 			}
 		}
@@ -727,7 +766,12 @@ class ControlFlowBuilder {
 		#if debug_enum_param_recovery
 		trace('[EnumParamRecovery] result names=' + out + ' ids=' + extractedIdByIndex);
 		#end
-		return {binderNames: out, extractedVarIds: extractedIdByIndex, nestedSwitchReads: nestedSwitchReads};
+		return {
+			binderNames: out,
+			extractedVarIds: extractedIdByIndex,
+			aliasVars: aliasVarsByIndex,
+			nestedSwitchReads: nestedSwitchReads
+		};
 	}
 
 	/**
@@ -808,6 +852,8 @@ class ControlFlowBuilder {
 				case TNew(_, _, newArgs):
 					for (newArg in newArgs)
 						traverse(newArg);
+				case TFunction(func):
+					traverse(func.expr);
 				default:
 			}
 		}

@@ -26,7 +26,23 @@ defmodule Main do
     IO.puts(v)
     v = "nested_boxes_empty=#{combine_boxes({:wrap, "left"}, {:empty})}"
     IO.puts(v)
-    v = "nested_boxes_if=#{combine_boxes_if({:wrap, "first"}, {:wrap, "second"})}"
+    v = "boxes_guard_eq=#{compare_boxes_guard({:wrap, "same"}, {:wrap, "same"})}"
+    IO.puts(v)
+    v = "boxes_guard_diff=#{compare_boxes_guard({:wrap, "outer-val"}, {:wrap, "inner-val"})}"
+    IO.puts(v)
+    v = "boxes_guard_none=#{compare_boxes_guard({:wrap, "outer-val"}, {:empty})}"
+    IO.puts(v)
+    v = "nested_cf_boxes=#{nested_control_flow_boxes({:hold, "first"}, {:hold, "second"})}"
+    IO.puts(v)
+    v = "nested_cf_boxes_fallback=#{nested_control_flow_boxes({:hold, "first"}, {:empty_slot})}"
+    IO.puts(v)
+    v = "closure_outer_payload=#{closure_shadows_outer_payload({:ok, "outer-c"}, {:ok, "second-c"})}"
+    IO.puts(v)
+    v = "closure_cf_payload=#{closure_shadows_control_flow({:ok, "outer-cf"}, {:ok, "second-cf"})}"
+    IO.puts(v)
+    v = "unused_inner_outer_value=#{unused_inner_with_outer_value({:hold, "ignored"}, "outer-param")}"
+    IO.puts(v)
+    v = "unused_inner_outer_empty=#{unused_inner_with_outer_value({:empty_slot}, "outer-param")}"
     IO.puts(v)
   end
   def compare_three(current, previous, digest_result) do
@@ -103,29 +119,62 @@ defmodule Main do
       {:empty} -> "empty"
     end)
   end
-  def combine_boxes_if(left, right) do
-    if ((case left do
-      {:wrap, _} -> true
-      _ -> false
-    end)) do
-      outer_text = (case left do
-        {:wrap, value} -> value
-        {:empty} -> ""
-      end)
-      if ((case right do
-        {:wrap, _} -> true
-        _ -> false
-      end)) do
-        switch_result_1 = (case right do
-          {:wrap, value} -> "#{outer_text}|#{value}"
-          {:empty} -> outer_text
+  def compare_boxes_guard(left, right) do
+    (case left do
+      {:wrap, payload_value} ->
+        (case right do
+          {:wrap, inner} ->
+            if (payload_value == inner) do
+              "eq:#{payload_value}"
+            else
+              value = inner
+              same = payload_value
+              "#{same}/#{value}"
+            end
+          _ -> "none"
         end)
-        switch_result_1
-      else
-        "none"
-      end
-    else
-      "none"
-    end
+      _ -> "none"
+    end)
+  end
+  def nested_control_flow_boxes(left, right) do
+    (case left do
+      {:hold, outer} ->
+        (case right do
+          {:hold, value} -> "#{outer}|#{value}"
+          _ -> "#{outer}|other"
+        end)
+      _ -> "none"
+    end)
+  end
+  def closure_shadows_outer_payload(first, second) do
+    (case first do
+      {:ok, payload_value} ->
+        (case second do
+          {:ok, second_val} ->
+            outer = payload_value
+            combine = fn value -> outer <> ":" <> value <> ":" <> second_val end
+            combine.("closure")
+          {:err, error} -> "err:#{error}"
+        end)
+      {:err, error} -> "err:#{error}"
+    end)
+  end
+  def closure_shadows_control_flow(first, second) do
+    (case first do
+      {:ok, outer} ->
+        (case second do
+          {:ok, second_val} ->
+            combine = fn value -> outer <> ":" <> value <> ":" <> second_val end
+            combine.("closure")
+          _ -> "other"
+        end)
+      _ -> "other"
+    end)
+  end
+  def unused_inner_with_outer_value(box, value) do
+    (case box do
+      {:hold, _} -> "hold:#{value}"
+      _ -> "other:#{value}"
+    end)
   end
 end

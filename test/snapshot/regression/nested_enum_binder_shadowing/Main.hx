@@ -10,6 +10,13 @@ enum Box {
 	Empty;
 }
 
+/** Three-constructor enum for single-arm nested `ControlFlowBuilder` lowering. */
+enum TriBox {
+	Hold(value:String);
+	EmptySlot;
+	ClosedSlot;
+}
+
 /**
  * Regression for haxe.elixir.codex-e1do: nested switches on the same enum
  * constructor must not reuse an enclosing clause's Elixir binder name.
@@ -38,7 +45,15 @@ class Main {
 		Sys.println("three_payloads_err=" + combineThree(Ok("alpha"), Err("nope"), Ok("gamma")));
 		Sys.println("nested_boxes=" + combineBoxes(Wrap("left"), Wrap("right")));
 		Sys.println("nested_boxes_empty=" + combineBoxes(Wrap("left"), Empty));
-		Sys.println("nested_boxes_if=" + combineBoxesIf(Wrap("first"), Wrap("second")));
+		Sys.println("boxes_guard_eq=" + compareBoxesGuard(Wrap("same"), Wrap("same")));
+		Sys.println("boxes_guard_diff=" + compareBoxesGuard(Wrap("outer-val"), Wrap("inner-val")));
+		Sys.println("boxes_guard_none=" + compareBoxesGuard(Wrap("outer-val"), Empty));
+		Sys.println("nested_cf_boxes=" + nestedControlFlowBoxes(Hold("first"), Hold("second")));
+		Sys.println("nested_cf_boxes_fallback=" + nestedControlFlowBoxes(Hold("first"), EmptySlot));
+		Sys.println("closure_outer_payload=" + closureShadowsOuterPayload(Ok("outer-c"), Ok("second-c")));
+		Sys.println("closure_cf_payload=" + closureShadowsControlFlow(Ok("outer-cf"), Ok("second-cf")));
+		Sys.println("unused_inner_outer_value=" + unusedInnerWithOuterValue(Hold("ignored"), "outer-param"));
+		Sys.println("unused_inner_outer_empty=" + unusedInnerWithOuterValue(EmptySlot, "outer-param"));
 	}
 
 	/** Tuple switch with guard comparing two outer `Ok` payloads against each other. */
@@ -83,20 +98,52 @@ class Main {
 		};
 	}
 
-	/** Nested `if` enum-index checks on a two-constructor enum (`ControlFlowBuilder` path). */
-	public static function combineBoxesIf(left:Box, right:Box):String {
-		if (left.match(Wrap(_))) {
-			var outerText = switch (left) {
-				case Wrap(value): value;
-				case Empty: "";
-			};
-			if (right.match(Wrap(_))) {
-				return switch (right) {
-					case Wrap(value): outerText + "|" + value;
-					case Empty: outerText;
-				};
-			}
-		}
-		return "none";
+	/** Guarded pair switch lowered via `ControlFlowBuilder` where fallback declares inner `value`. */
+	public static function compareBoxesGuard(left:Box, right:Box):String {
+		return switch [left, right] {
+			case [Wrap(value), Wrap(inner)] if (value == inner): "eq:" + value;
+			case [Wrap(same), Wrap(value)]: same + "/" + value;
+			case _: "none";
+		};
+	}
+
+	/** Nested single-arm `ControlFlowBuilder` switches with colliding `value` binders. */
+	public static function nestedControlFlowBoxes(left:TriBox, right:TriBox):String {
+		return switch (left) {
+			case Hold(outer):
+				switch (right) {
+					case Hold(value): outer + "|" + value;
+					case _: outer + "|other";
+				}
+			case _: "none";
+		};
+	}
+
+	/** Closure parameter `value` reading an outer `SwitchBuilder` `Ok` payload must not shadow it. */
+	public static function closureShadowsOuterPayload(first:Outcome<String, String>, second:Outcome<String, String>):String {
+		return switch [first, second] {
+			case [Ok(outer), Ok(secondVal)]:
+				final combine = (value:String) -> outer + ":" + value + ":" + secondVal;
+				combine("closure");
+			case [Err(error), _] | [_, Err(error)]: "err:" + error;
+		};
+	}
+
+	/** Closure capturing payloads extracted through `ControlFlowBuilder` must keep binders live. */
+	public static function closureShadowsControlFlow(first:Outcome<String, String>, second:Outcome<String, String>):String {
+		return switch [first, second] {
+			case [Ok(outer), Ok(secondVal)]:
+				final combine = (value:String) -> outer + ":" + value + ":" + secondVal;
+				combine("closure");
+			case _: "other";
+		};
+	}
+
+	/** Unused `ControlFlowBuilder` payload must stay wildcard and preserve outer `value` param. */
+	public static function unusedInnerWithOuterValue(box:TriBox, value:String):String {
+		return switch (box) {
+			case Hold(_): "hold:" + value;
+			case _: "other:" + value;
+		};
 	}
 }

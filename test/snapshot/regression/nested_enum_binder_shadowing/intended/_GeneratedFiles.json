@@ -1,5 +1,6 @@
 {
 	"filesGenerated": [
+		"tri_box.ex",
 		"string_tools.ex",
 		"std.ex",
 		"reflaxe/exception.ex",
@@ -56,7 +57,7 @@
 		},
 		{
 			"path": "main.ex",
-			"sha256": "90fb4e5d4190970cf911a27fc66db5e4f95d70ab4076afe09369eb791eb40d9d"
+			"sha256": "cc5ef896149ed412cafa972762bb737cc252f50a0c531bc5de0ce2782a702ab3"
 		},
 		{
 			"path": "outcome.ex",
@@ -85,7 +86,11 @@
 		{
 			"path": "string_tools.ex",
 			"sha256": "1c5663367057872111d79a44afef3cc4857589d90eaa11f7f1e68e9709bbc9a4"
+		},
+		{
+			"path": "tri_box.ex",
+			"sha256": "f22be67658279e2d3fad70baec6f4cf243f50aaaf8897acc4347b724a396e513"
 		}
 	],
-	"generation": "2b5039582c74cc5fbf5521d93dbc677b0a3b90ce9b5bdf43b06575aba7ed91c1"
+	"generation": "80cec3cd085124fae4e2f70455bd795e990246132ad1bdad6c797ca717e58fc4"
 }
