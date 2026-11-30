@@ -2170,84 +2170,6 @@ class ElixirCompiler extends GenericCompiler<reflaxe.elixir.ast.ElixirAST, // Co
 	}
 
 	/**
-	 * Discover dependencies by pre-compiling function bodies
-	 * 
-	 * WHY: Dependencies are tracked when ERemoteCall nodes are generated during function compilation.
-	 *      We need to discover these before building the module structure.
-	 * 
-	 * WHAT: Compiles all function bodies to trigger dependency tracking without generating output
-	 * 
-	 * HOW: Iterates through all functions and compiles their expressions, which populates
-	 *      the moduleDependencies map as a side effect of trackDependency() calls
-	 */
-	function discoverDependencies(classType:ClassType, funcFields:Array<ClassField>):Void {
-		#if debug_compilation_flow
-		#end
-
-		// Activate behavior transformer for dependency discovery
-		// This replaces the old isInPresenceModule flag with a generic system
-		var previousBehavior:Null<String> = null;
-		if (reflaxe.elixir.ast.ElixirASTBuilder.behaviorTransformer != null) {
-			previousBehavior = reflaxe.elixir.ast.ElixirASTBuilder.behaviorTransformer.activeBehavior;
-			var behaviorName = reflaxe.elixir.ast.ElixirASTBuilder.behaviorTransformer.checkAndActivateBehavior(classType);
-			#if debug_behavior_transformer
-			if (behaviorName != null) {}
-			#end
-		}
-
-		// Set compiler reference for dependency tracking
-		reflaxe.elixir.ast.ElixirASTBuilder.compiler = this;
-
-		// Compile each function body to discover dependencies
-		for (func in funcFields) {
-			var funcExpr = func.expr();
-			if (funcExpr != null) {
-				// Compile the function body - this triggers dependency tracking
-				// We don't need the result, just the side effect of tracking
-				switch (funcExpr.expr) {
-					case TFunction(tfunc):
-						if (tfunc.expr != null) {
-							// Create context for dependency tracking
-							var context = createCompilationContext();
-							context.currentClass = classType;
-							context.currentFunction = func;
-							context.setCurrentPosition(func.pos);
-
-							// Initialize behavior transformer if needed
-							if (context.behaviorTransformer == null) {
-								context.behaviorTransformer = new reflaxe.elixir.behaviors.BehaviorTransformer();
-							}
-
-							// CRITICAL: Preprocess function body to eliminate infrastructure variables
-							tfunc.expr = reflaxe.elixir.preprocessor.TypedExprPreprocessor.preprocess(tfunc.expr);
-
-							// Capture infrastructure-variable substitutions produced by the TypedExpr preprocessor.
-							context.infraVarSubstitutions = reflaxe.elixir.preprocessor.TypedExprPreprocessor.getLastSubstitutions();
-
-							// Build AST which triggers dependency tracking
-							reflaxe.elixir.ast.ElixirASTBuilder.buildFromTypedExpr(tfunc.expr, context);
-						}
-					default:
-						// Not a function, skip
-				}
-			}
-		}
-
-		#if debug_dependencies
-		var deps = moduleDependencies.get(currentCompiledModule);
-		if (deps != null) {}
-		#end
-
-		// Restore previous behavior state
-		if (reflaxe.elixir.ast.ElixirASTBuilder.behaviorTransformer != null) {
-			reflaxe.elixir.ast.ElixirASTBuilder.behaviorTransformer.activeBehavior = previousBehavior;
-		}
-
-		#if debug_compilation_flow
-		#end
-	}
-
-	/**
 	 * Conservatively classifies whether an authored result contract permits nil.
 	 *
 	 * Only Haxe's Int, Float, and Bool primitives are definitely non-nullable.
@@ -2348,19 +2270,11 @@ class ElixirCompiler extends GenericCompiler<reflaxe.elixir.ast.ElixirAST, // Co
 		#if debug_module_builder
 		#end
 
-		// PASS 1: Discover dependencies by pre-compiling function bodies
-		// This populates the moduleDependencies map before we build the module
-		// Extract ClassField array from ClassFuncData array for discoverDependencies
-		var funcClassFields = funcFields.map(fd -> fd.field);
-		if (phaseTimings.enabled) {
-			var dependencyStarted = phaseTimings.start();
-			discoverDependencies(classType, funcClassFields);
-			phaseTimings.finish("dependency_discovery", dependencyStarted);
-		} else {
-			discoverDependencies(classType, funcClassFields);
-		}
-
-		// PASS 2: Build the module with discovered dependencies
+		// Build the module directly in a single AST-construction pass.
+		// Previously, a throwaway `discoverDependencies` pass pre-compiled every function
+		// body solely to trigger `ElixirASTBuilder.trackDependency`, which had zero callers
+		// and accounted for ~47-49% of class AST construction time (~11% of total wall time
+		// on `examples/todo-app`). Each function body now undergoes one AST construction.
 		// Set compiler reference for dependency tracking and bootstrap generation
 		reflaxe.elixir.ast.ElixirASTBuilder.compiler = this;
 
@@ -2798,6 +2712,7 @@ class ElixirCompiler extends GenericCompiler<reflaxe.elixir.ast.ElixirAST, // Co
 				#if debug_exunit
 				#end
 
+				var funcBodyStarted = phaseTimings.start();
 				var funcBody = switch (expr.expr) {
 					case TReturn(e) if (e != null):
 						#if debug_switch_return
@@ -2843,6 +2758,7 @@ class ElixirCompiler extends GenericCompiler<reflaxe.elixir.ast.ElixirAST, // Co
 						#end
 						reflaxe.elixir.ast.ElixirASTBuilder.buildFromTypedExpr(expr, context);
 				};
+				phaseTimings.finish("function_body_ast_construction", funcBodyStarted);
 
 				// Preserve source-level optional/default arguments for public target APIs.
 				//

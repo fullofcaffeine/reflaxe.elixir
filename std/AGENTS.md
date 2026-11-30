@@ -377,9 +377,8 @@ The compiler automatically generates runtime support modules from different sour
    - Our override `std/elixir/_std/haxe/Log.hx` shadows upstream `haxe/Log.hx` for Elixir builds and compiles to `haxe/log.ex`
 
 4. **Dependency Tracking**:
-   - `ElixirASTBuilder.trackDependency()` tracks which modules are used
-   - `ElixirCompiler.moduleDependencies` maintains the dependency graph
-   - The compiler generates only the modules that are actually referenced
+   - `ElixirCompiler.moduleDependencies` tracks compiled modules for deterministic output ordering
+   - Haxe DCE and Reflaxe module filtering ensure the compiler emits only referenced modules
 
 **Example Generated Structure:**
 ```
