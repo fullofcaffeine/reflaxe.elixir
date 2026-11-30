@@ -1,0 +1,14 @@
+compare_diff=advance:digest-a
+compare_same=unchanged:same
+compare_err_first=err:e-first
+compare_err_second=err:e-second
+compare_err_third=err:e-third
+inner_named_value=outer-payload/inner-payload
+inner_named_value_err=err:boom
+pair_ok=first-ok:second-ok
+pair_ok_err=err:nope
+three_payloads=alpha:beta:gamma
+three_payloads_err=other
+nested_boxes=left+right
+nested_boxes_empty=left+empty
+nested_boxes_if=first|second

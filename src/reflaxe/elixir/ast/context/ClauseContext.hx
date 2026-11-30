@@ -53,6 +53,50 @@ class ClauseContext {
 		return parent == null ? null : parent.findEnumBinding(receiver, constructor, index);
 	}
 
+	/**
+	 * Records every live Elixir binder name from this clause (or its ancestors)
+	 * that `body` directly reads through an enclosing `TEnumParameter`
+	 * (excluding extractions on `currentReceiver`, which belong to the inner
+	 * clause itself).
+	 *
+	 * Why: an inner `case` arm may freely reuse an outer binder name that was
+	 * already copied into a local before the inner switch (such as `m = reason`
+	 * in `nested_same_result_enum_switch`), but must never shadow an enclosing
+	 * clause binder that `body` still extracts directly via `TEnumParameter`
+	 * (such as `same = value` in a lowered tuple switch, haxe.elixir.codex-e1do).
+	 */
+	public function collectReadBinderNames(body:haxe.macro.Type.TypedExpr, currentReceiver:Null<haxe.macro.Type.TypedExpr>,
+			substitute:haxe.macro.Type.TypedExpr -> haxe.macro.Type.TypedExpr, into:Map<String, Bool>):Void {
+		if (body == null)
+			return;
+		var resolvedCurrent = currentReceiver == null ? null : substitute(currentReceiver);
+		function walk(expr:haxe.macro.Type.TypedExpr):Void {
+			if (expr == null)
+				return;
+			expr = substitute(expr);
+			switch (expr.expr) {
+				case TEnumParameter(subject, ef, index):
+					var resolvedSubject = substitute(subject);
+					if (resolvedCurrent != null && sameEnumReceiver(resolvedCurrent, resolvedSubject))
+						return;
+					var binding = findEnumBinding(resolvedSubject, ef.name, index);
+					if (binding != null && binding.finalName != null && binding.finalName.length > 0 && binding.finalName.charAt(0) != "_")
+						into.set(binding.finalName, true);
+				case TLocal(local) if (local.name.length > 0 && local.name.charAt(0) == "_"):
+					// Haxe lowers outer payload extractions in tuple switches to
+					// underscore-prefixed compiler temps. When `ElixirASTBuilder`
+					// omits the temp declaration, `patternBindings` redirects
+					// reads of that temp directly to the enclosing pattern binder.
+					var mapped = lookupVariable(local.id);
+					if (mapped != null && mapped.length > 0 && mapped.charAt(0) != "_")
+						into.set(mapped, true);
+				default:
+			}
+			haxe.macro.TypedExprTools.iter(expr, walk);
+		}
+		walk(body);
+	}
+
 	/** Compare identity-bearing locals and nested payload paths, never variable spelling. */
 	public static function sameEnumReceiver(left:Null<haxe.macro.Type.TypedExpr>, right:Null<haxe.macro.Type.TypedExpr>):Bool {
 		if (left == null || right == null)

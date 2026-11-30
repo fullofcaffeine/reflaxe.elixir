@@ -1550,6 +1550,7 @@ class SwitchBuilder {
 			var outerReadNames = collectOuterReadNames(caseBody, context);
 			var assignedBySwitch = switchAssignedNames(context);
 			var visibleAtSwitch = switchScopeNames(context);
+			var declaredInBodyNames = collectDeclaredLocalNames(caseBody, ef, context);
 			#if debug_switch_builder
 			trace('[SwitchBuilder] === generateIdiomaticEnumPatternWithBody for ${ef.name} ===');
 			trace('[SwitchBuilder]   parameterNames = [${parameterNames.join(", ")}]');
@@ -1673,13 +1674,20 @@ class SwitchBuilder {
 				if (candidate != null) {
 					var elixirCandidate = VariableAnalyzer.toElixirVarName(candidate);
 					if (outerReadNames.exists(elixirCandidate)
-						|| (candidate != rb && (assignedBySwitch.exists(elixirCandidate) || visibleAtSwitch.exists(elixirCandidate)))) {
+						|| (candidate != rb
+							&& (assignedBySwitch.exists(elixirCandidate)
+								|| visibleAtSwitch.exists(elixirCandidate)
+								|| declaredInBodyNames.exists(elixirCandidate)))) {
 						var ownBinder = (rb != null && !isEnvLikeName(rb) && !isAutoTempName(rb)) ? rb : null;
+						var ownBinderElixir = ownBinder == null ? null : VariableAnalyzer.toElixirVarName(ownBinder);
 						var takenNames = outerReadNames.copy();
 						for (name in assignedBySwitch.keys())
 							takenNames.set(name, true);
 						for (name in visibleAtSwitch.keys())
 							takenNames.set(name, true);
+						for (name in declaredInBodyNames.keys())
+							if (name != ownBinderElixir)
+								takenNames.set(name, true);
 						candidate = binderNameClearOfOuterReads(candidate, ownBinder, takenNames);
 					}
 				}
@@ -1721,6 +1729,9 @@ class SwitchBuilder {
 				// An unused payload has no local identity. A named underscore binder
 				// can be mistaken for an enclosing local by later name cleanup.
 				patterns.push(isUsed ? PVar(paramName) : PWildcard);
+				if (isUsed && paramName != null && paramName.length > 0 && paramName.charAt(0) != "_") {
+					outerReadNames.set(paramName, true);
+				}
 
 				// Populate enumBindingPlan with proper usage information
 				if (context.currentClauseContext != null) {
@@ -1954,6 +1965,8 @@ class SwitchBuilder {
 	 * known pass moves, so the next pass that moves code needs no new rule.
 	 */
 	static function canonicalResultBinderShadowsRead(caseBody:TypedExpr, canonical:String, binderName:Null<String>, context:CompilationContext):Bool {
+		if (collectOuterReadNames(caseBody, context).exists(canonical))
+			return true;
 		if (binderName != canonical && (switchAssignedNames(context).exists(canonical) || switchScopeNames(context).exists(canonical)))
 			return true;
 		for (local in collectReadLocals(caseBody)) {
@@ -2003,6 +2016,10 @@ class SwitchBuilder {
 			if (!declaredInBody.exists(local.id))
 				names.set(VariableAnalyzer.toElixirVarName(local.name), true);
 		}
+		// Include live pattern binder names from enclosing clauses that `caseBody`
+		// directly reads via outer `TEnumParameter` nodes (haxe.elixir.codex-e1do).
+		if (clause != null && clause.parent != null)
+			clause.parent.collectReadBinderNames(caseBody, receiver, context.substituteIfNeeded, names);
 		return names;
 	}
 
@@ -2029,6 +2046,169 @@ class SwitchBuilder {
 		}
 		collectDeclarations(body);
 		return declared;
+	}
+
+	/**
+	 * Returns the Elixir names of `var` locals declared inside `body` in scopes
+	 * where rebinding them can clobber this clause's own payload binder.
+	 *
+	 * Why: a compiler-synthesized pattern binder (such as `{:ok, value}` on an
+	 * outer switch arm whose payload is extracted inside an inner arm) must not
+	 * share its Elixir name with a local `var value = ...` declared inside a
+	 * scope that still reads the outer payload, because Elixir rebinding would
+	 * clobber the outer payload before that read executes (haxe.elixir.codex-e1do).
+	 *
+	 * Nested `TSwitch` arms that do not read this clause's payload (for example
+	 * `case Ok(Some(value))`, where the outer payload is only the inner switch's
+	 * scrutinee) are skipped so idiomatic nested matches stay unchanged.
+	 */
+	static function collectDeclaredLocalNames(body:TypedExpr, constructor:EnumField, context:CompilationContext):Map<String, Bool> {
+		var names = new Map<String, Bool>();
+		if (body == null)
+			return names;
+
+		var clause = context.getCurrentClauseContext();
+		var receiver = clause == null ? null : context.substituteIfNeeded(clause.enumReceiver);
+		function unwrapNoOp(expr:TypedExpr):TypedExpr {
+			var cur = expr;
+			while (cur != null) {
+				switch (cur.expr) {
+					case TParenthesis(inner) | TMeta(_, inner) | TCast(inner, _):
+						cur = inner;
+					default:
+						break;
+				}
+			}
+			return cur;
+		}
+		function isOuterReceiver(subject:TypedExpr):Bool {
+			if (receiver == null)
+				return true;
+			return ClauseContext.sameEnumReceiver(receiver, context.substituteIfNeeded(subject));
+		}
+
+		// Collect local IDs assigned directly from this clause's payload, and map
+		// compiler-generated `TEnumIndex` temp locals back to their enum receiver,
+		// so we can tell whether a nested switch arm actually reads the outer payload
+		// rather than only destructuring the inner switch's own scrutinee.
+		var outerPayloadVarIds = new Map<Int, Bool>();
+		var enumIndexTempToReceiver = new Map<Int, TypedExpr>();
+		function findPayloadTemps(expr:TypedExpr):Void {
+			if (expr == null)
+				return;
+			expr = context.substituteIfNeeded(expr);
+			switch (expr.expr) {
+				case TVar(local, init) | TBinop(OpAssign, {expr: TLocal(local)}, init) if (init != null):
+					var unwrapped = unwrapNoOp(context.substituteIfNeeded(init));
+					switch (unwrapped.expr) {
+						case TEnumParameter(subject, ef, _) if (ef.name == constructor.name && isOuterReceiver(subject)):
+							outerPayloadVarIds.set(local.id, true);
+						case TEnumIndex(inner):
+							enumIndexTempToReceiver.set(local.id, unwrapNoOp(context.substituteIfNeeded(inner)));
+						case TLocal(src) if (outerPayloadVarIds.exists(src.id)):
+							outerPayloadVarIds.set(local.id, true);
+						default:
+							findPayloadTemps(init);
+					}
+				default:
+					TypedExprTools.iter(expr, findPayloadTemps);
+			}
+		}
+		findPayloadTemps(body);
+
+		function resolveEnumScrutinee(expr:TypedExpr):Null<TypedExpr> {
+			var cur = unwrapNoOp(context.substituteIfNeeded(expr));
+			return switch (cur.expr) {
+				case TEnumIndex(inner): unwrapNoOp(context.substituteIfNeeded(inner));
+				case TLocal(local) if (enumIndexTempToReceiver.exists(local.id)): enumIndexTempToReceiver.get(local.id);
+				default: null;
+			};
+		}
+
+		function unwrapSwitchScrutinee(expr:TypedExpr):TypedExpr {
+			var resolved = resolveEnumScrutinee(expr);
+			return resolved != null ? resolved : unwrapNoOp(context.substituteIfNeeded(expr));
+		}
+
+		function extractEnumIndexIfScrutinee(cond:TypedExpr):Null<TypedExpr> {
+			if (cond == null)
+				return null;
+			var cur = unwrapNoOp(context.substituteIfNeeded(cond));
+			return switch (cur.expr) {
+				case TBinop(OpEq | OpNotEq, lhs, rhs):
+					var leftResolved = resolveEnumScrutinee(lhs);
+					leftResolved != null ? leftResolved : resolveEnumScrutinee(rhs);
+				default:
+					null;
+			};
+		}
+
+		function armReadsOuterPayload(arm:TypedExpr, innerScrutinee:TypedExpr):Bool {
+			if (arm == null)
+				return false;
+			var readsOuter = false;
+			function scan(expr:TypedExpr):Void {
+				if (expr == null || readsOuter)
+					return;
+				expr = context.substituteIfNeeded(expr);
+				switch (expr.expr) {
+					case TEnumParameter(subject, ef, _):
+						var resolved = context.substituteIfNeeded(subject);
+						// Skip extractions belonging to the inner switch's own scrutinee;
+						// the inner pattern replaces them before its arm runs.
+						if (innerScrutinee != null && ClauseContext.sameEnumReceiver(innerScrutinee, resolved))
+							return;
+						if (ef.name == constructor.name && isOuterReceiver(resolved)) {
+							readsOuter = true;
+							return;
+						}
+					case TLocal(local) if (outerPayloadVarIds.exists(local.id)):
+						readsOuter = true;
+						return;
+					default:
+				}
+				TypedExprTools.iter(expr, scan);
+			}
+			scan(arm);
+			return readsOuter;
+		}
+
+		function walk(expression:TypedExpr):Void {
+			if (expression == null)
+				return;
+			switch (expression.expr) {
+				case TFunction(_):
+					// Closure locals cannot rebind outer Elixir bindings.
+					return;
+				case TSwitch(scrutinee, cases, edef):
+					walk(scrutinee);
+					var innerScrutinee = unwrapSwitchScrutinee(scrutinee);
+					for (c in cases)
+						if (armReadsOuterPayload(c.expr, innerScrutinee))
+							walk(c.expr);
+					if (edef != null && armReadsOuterPayload(edef, innerScrutinee))
+						walk(edef);
+					return;
+				case TIf(cond, eif, eelse):
+					var ifScrutinee = extractEnumIndexIfScrutinee(cond);
+					if (ifScrutinee != null) {
+						walk(cond);
+						if (armReadsOuterPayload(eif, ifScrutinee))
+							walk(eif);
+						if (eelse != null && armReadsOuterPayload(eelse, ifScrutinee))
+							walk(eelse);
+						return;
+					}
+				case TVar(local, _):
+					var elixirName = VariableAnalyzer.toElixirVarName(local.name);
+					if (elixirName != null && elixirName.length > 0 && elixirName.charAt(0) != "_")
+						names.set(elixirName, true);
+				default:
+			}
+			TypedExprTools.iter(expression, walk);
+		}
+		walk(body);
+		return names;
 	}
 
 	/**
@@ -2380,6 +2560,7 @@ class SwitchBuilder {
 		var isResultCtor = (ef.name == "Ok" || ef.name == "Error");
 		var usedFlags = computeEnumParamUsage(caseBody, paramCount, ef, context);
 		var readLocals = collectReadLocals(caseBody);
+		var outerReadNames = collectOuterReadNames(caseBody, context);
 
 		function extractBinderFromArg(arg:TypedExpr):Null<TVar> {
 			var cur = arg;
@@ -2478,14 +2659,27 @@ class SwitchBuilder {
 			if (!isUsed && argBinder != null)
 				isUsed = readLocals.exists(argBinder.id);
 
+			if (isUsed && baseParamName != null && outerReadNames.exists(baseParamName)) {
+				var takenNames = switchScopeNames(context).copy();
+				for (name in outerReadNames.keys())
+					takenNames.set(name, true);
+				baseParamName = binderNameClearOfOuterReads(baseParamName, null, takenNames);
+			}
+
 			var finalName = baseParamName;
 			if (!isUsed && finalName != null && finalName.length > 0 && finalName.charAt(0) != "_") {
 				finalName = "_" + finalName;
 			}
 
 			patterns.push(isUsed ? PVar(finalName) : PWildcard);
+			if (isUsed && finalName != null && finalName.length > 0 && finalName.charAt(0) != "_") {
+				outerReadNames.set(finalName, true);
+			}
 			if (context.currentClauseContext != null) {
 				context.currentClauseContext.enumBindingPlan.set(i, {finalName: finalName, isUsed: isUsed});
+				if (isUsed && argBinder != null && finalName != null && finalName != VariableAnalyzer.toElixirVarName(argBinder.name)) {
+					context.currentClauseContext.pushPatternBindings([{varId: argBinder.id, binderName: finalName}]);
+				}
 			}
 		}
 		return PTuple(patterns);

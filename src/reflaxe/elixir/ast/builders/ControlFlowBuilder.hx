@@ -258,6 +258,11 @@ class ControlFlowBuilder {
 				}
 				#end
 
+				var parentCtx = context.getCurrentClauseContext();
+				var enclosingBinders = new Map<String, Bool>();
+				if (parentCtx != null)
+					parentCtx.collectReadBinderNames(eif, enumValue, context.substituteIfNeeded, enclosingBinders);
+
 				var pattern:EPattern = if (constructorParams == 0) {
 					// All enums are represented as tagged tuples (including 0-arity constructors),
 					// e.g. `Red` → `{:red}`. Match the tuple shape, not the bare atom.
@@ -286,6 +291,9 @@ class ControlFlowBuilder {
 							binderPatterns.push(EPattern.PWildcard);
 						} else {
 							var elixirBinderName = VariableAnalyzer.toElixirVarName(haxeBinderName);
+							while (enclosingBinders.exists(elixirBinderName))
+								elixirBinderName = "payload_" + elixirBinderName;
+							enclosingBinders.set(elixirBinderName, true);
 							binderElixirNames[paramIndex] = elixirBinderName;
 							binderPatterns.push(EPattern.PVar(elixirBinderName));
 						}
@@ -306,7 +314,6 @@ class ControlFlowBuilder {
 				// Compile the matching-clause body under a clause context so that:
 				// - temp enum extraction vars (_g/_g1/...) resolve to the pattern binders
 				// - redundant TEnumParameter and temp→binder assignments are skipped
-				var parentCtx = context.getCurrentClauseContext();
 				var clauseCtx = new ClauseContext(parentCtx);
 				clauseCtx.enumReceiver = context.substituteIfNeeded(enumValue);
 				clauseCtx.enumType = enumTypeInfo;
