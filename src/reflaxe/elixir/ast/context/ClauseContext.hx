@@ -53,6 +53,101 @@ class ClauseContext {
 		return parent == null ? null : parent.findEnumBinding(receiver, constructor, index);
 	}
 
+	/** Find a payload binding by receiver and slot index (used for `TArray` enum extractions). */
+	public function findEnumBindingByIndex(receiver:haxe.macro.Type.TypedExpr, index:Int):Null<{finalName:String, isUsed:Bool}> {
+		if (sameEnumReceiver(enumReceiver, receiver) && enumBindingPlan.exists(index))
+			return enumBindingPlan.get(index);
+		return parent == null ? null : parent.findEnumBindingByIndex(receiver, index);
+	}
+
+	/**
+	 * Records every live Elixir binder name from this clause (or its ancestors)
+	 * that `body` reads through an enclosing enum extraction (`TEnumParameter` or
+	 * enum-indexed `TArray`, excluding extractions on `currentReceiver`) or
+	 * through an outer `TLocal` redirected by `patternBindings` / `localToName`.
+	 *
+	 * Why: an inner `case` arm may freely reuse an outer binder name that was
+	 * already copied into a local before the inner switch (such as `m = reason`
+	 * in `nested_same_result_enum_switch`), but must never shadow an enclosing
+	 * clause binder that `body` still reads directly (haxe.elixir.codex-e1do).
+	 */
+	public function collectReadBinderNames(body:haxe.macro.Type.TypedExpr, currentReceiver:Null<haxe.macro.Type.TypedExpr>,
+			substitute:haxe.macro.Type.TypedExpr -> haxe.macro.Type.TypedExpr, declaredInBody:Map<Int, Bool>, into:Map<String, Bool>):Void {
+		if (body == null)
+			return;
+		var resolvedCurrent = currentReceiver == null ? null : substitute(currentReceiver);
+		function isEnumLikeType(t:haxe.macro.Type):Bool {
+			return switch (t) {
+				case TEnum(_, _): true;
+				case TAbstract(ref, _):
+					switch (ref.get().type) {
+						case TEnum(_, _): true;
+						default: false;
+					}
+				default: false;
+			};
+		}
+		function addLiveBinding(binding:Null<{finalName:String, isUsed:Bool}>):Void {
+			if (binding == null || binding.finalName == null || binding.finalName.length == 0 || binding.finalName == "_")
+				return;
+			if (binding.isUsed || binding.finalName.charAt(0) != "_")
+				into.set(binding.finalName, true);
+		}
+		function unwrapIndex(expr:haxe.macro.Type.TypedExpr, depth:Int):Null<Int> {
+			var cur = expr;
+			var subSteps = depth;
+			while (cur != null) {
+				if (subSteps < 16) {
+					var next = substitute(cur);
+					if (next != cur) {
+						cur = next;
+						subSteps++;
+						continue;
+					}
+				}
+				switch (cur.expr) {
+					case TParenthesis(inner) | TMeta(_, inner) | TCast(inner, _):
+						cur = inner;
+					case TConst(TInt(index)):
+						return index;
+					default:
+						return null;
+				}
+			}
+			return null;
+		}
+		function walk(expr:haxe.macro.Type.TypedExpr, subDepth:Int):Void {
+			if (expr == null)
+				return;
+			var resolved = subDepth < 16 ? substitute(expr) : expr;
+			var nextSubDepth = resolved == expr ? subDepth : subDepth + 1;
+			switch (resolved.expr) {
+				case TEnumParameter(subject, ef, index):
+					var resolvedSubject = nextSubDepth < 16 ? substitute(subject) : subject;
+					if (resolvedCurrent != null && sameEnumReceiver(resolvedCurrent, resolvedSubject))
+						return;
+					addLiveBinding(findEnumBinding(resolvedSubject, ef.name, index));
+				case TArray(subject, indexExpr) if (subject != null && isEnumLikeType(subject.t)):
+					var slot = unwrapIndex(indexExpr, nextSubDepth);
+					if (slot != null) {
+						var resolvedSubject = nextSubDepth < 16 ? substitute(subject) : subject;
+						if (resolvedCurrent != null && sameEnumReceiver(resolvedCurrent, resolvedSubject))
+							return;
+						addLiveBinding(findEnumBindingByIndex(resolvedSubject, slot));
+					}
+				case TLocal(local) if (declaredInBody == null || !declaredInBody.exists(local.id)):
+					var mapped = lookupVariable(local.id);
+					if (mapped != null && mapped.length > 0 && mapped != "_")
+						into.set(mapped, true);
+				default:
+			}
+			haxe.macro.TypedExprTools.iter(resolved, function(child:haxe.macro.Type.TypedExpr):Void {
+				walk(child, nextSubDepth);
+			});
+		}
+		walk(body, 0);
+	}
+
 	/** Compare identity-bearing locals and nested payload paths, never variable spelling. */
 	public static function sameEnumReceiver(left:Null<haxe.macro.Type.TypedExpr>, right:Null<haxe.macro.Type.TypedExpr>):Bool {
 		if (left == null || right == null)

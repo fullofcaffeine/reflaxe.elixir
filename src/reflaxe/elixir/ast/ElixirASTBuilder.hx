@@ -760,9 +760,10 @@ class ElixirASTBuilder {
 				#end
 
 				if (currentContext.currentClauseContext != null) {
-					// Check localToName mapping (pattern variable bindings)
-					// CRITICAL: Check by ID first (exact match)
-					if (currentContext.currentClauseContext.localToName.exists(v.id)) {
+					// Check localToName mapping (pattern variable bindings) across active clauses.
+					// CRITICAL: Check by globally unique TVar ID first (exact match), including
+					// enclosing clauses when Haxe hoists a renamed outer alias inside a nested case.
+					if (currentContext.currentClauseContext.lookupVariable(v.id) != null) {
 						// Return null to skip this TVar - the pattern already bound the variable
 						return null;
 					}
