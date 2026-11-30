@@ -2316,10 +2316,12 @@ class SwitchBuilder {
 					}
 					return;
 				case TTry(tryExpr, catches):
+					// Catch binders themselves are disambiguated by try/rescue hygiene
+					// (`haxe.elixir.codex-1h8a`), so only scan catch bodies for `var`
+					// declarations when the catch body reads the outer payload.
 					walk(tryExpr);
 					for (catchClause in catches) {
 						if (armReadsOuterPayload(catchClause.expr, null)) {
-							recordVarName(catchClause.v);
 							walk(catchClause.expr);
 						}
 					}
