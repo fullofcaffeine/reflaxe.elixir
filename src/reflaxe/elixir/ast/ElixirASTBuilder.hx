@@ -257,58 +257,6 @@ class ElixirASTBuilder {
 	public static var behaviorTransformer:reflaxe.elixir.behaviors.BehaviorTransformer = null;
 
 	/**
-	 * Track module dependency when generating remote calls
-	 * 
-	 * WHY: Need to ensure modules are loaded in correct order for scripts
-	 * WHAT: Records that the current module depends on the specified module
-	 * HOW: Updates the compiler's moduleDependencies map
-	 */
-	static function trackDependency(moduleName:String):Void {
-		// Skip built-in Elixir modules that don't need loading
-		var builtins = [
-			"Map",
-			"Enum",
-			"String",
-			"Kernel",
-			"List",
-			"IO",
-			"Process",
-			"GenServer",
-			"Supervisor",
-			"Agent",
-			"File",
-			"Path",
-			"System",
-			"Code",
-			"Module",
-			"Application",
-			"Integer",
-			"Float",
-			"Regex",
-			"Date",
-			"DateTime",
-			"NaiveDateTime"
-		];
-
-		if (builtins.indexOf(moduleName) >= 0) {
-			return; // Don't track built-in modules
-		}
-
-		if (currentContext.compiler != null && currentContext.compiler.currentCompiledModule != null) {
-			var deps = currentContext.compiler.moduleDependencies.get(currentContext.compiler.currentCompiledModule);
-			if (deps != null && moduleName != currentContext.compiler.currentCompiledModule) {
-				// Don't track self-dependencies
-				deps.set(moduleName, true);
-
-				#if debug_dependencies
-				#if debug_ast_builder
-				#end
-				#end
-			}
-		}
-	}
-
-	/**
 	 * Get variable initialization value with infrastructure variable support
 	 * 
 	 * WHY: Infrastructure variables (_g, _g1) need their actual initialization values

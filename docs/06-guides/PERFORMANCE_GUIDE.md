@@ -215,10 +215,13 @@ npm run perf:todo-watch -- --use-haxe-server --phase-timers coarse --machine-sta
 Coarse mode enables Haxe `--times`, existing Mix phase timers, and a Reflaxe target summary for each
 compile or watch rebuild. Each measured watch sample keeps its matching target summary. The target
 summary has four non-overlapping parent spans: Reflaxe module filters/initialization, target AST
-construction, output iteration, and the output transaction. Child timings such as dependency
-discovery, class/enum AST construction, pass manager, printer, and source maps explain work inside
-those parents and must not be added again. `class_ast_including_dependency_discovery` is itself a
-nested child; subtract `dependency_discovery` only when estimating the remaining class AST work.
+construction, output iteration, and the output transaction. Child timings such as class/enum AST
+construction (`class_ast_including_dependency_discovery`, `enum_ast_construction`), single-pass
+function-body AST construction (`function_body_ast_construction`), pass manager, printer, and source
+maps explain work inside those parents and must not be added again. `class_ast_including_dependency_discovery`
+keeps its historical span name for consumer compatibility; the separate `dependency_discovery`
+pre-compilation pass was removed once measurement showed it duplicated function-body AST construction
+with zero live consumers (`haxe.elixir.codex-c0o.7`).
 `reflaxe_target_phase_reconciliation` adds only the four parents, reports the remaining target-wall
 time, and fails if their sum exceeds the enclosing target interval. Detailed per-pass fingerprints
 stay disabled because they can dominate the operation being measured.

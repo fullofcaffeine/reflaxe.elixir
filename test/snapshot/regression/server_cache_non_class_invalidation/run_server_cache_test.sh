@@ -2811,9 +2811,44 @@ if [[ "$server_ready" != "1" ]]; then
 	exit 1
 fi
 
-compile_server "$SERVER_OUTPUT"
+run_single_body_construction_check() {
+	local baseline_log="$1"
+	local baseline_dep baseline_bodies
+	baseline_dep="$(phase_count "$baseline_log" dependency_discovery)"
+	baseline_bodies="$(phase_count "$baseline_log" function_body_ast_construction)"
+	if [[ "$baseline_dep" != "0" ]]; then
+		echo "SERVER_CACHE_SINGLE_BODY:FAIL baseline emitted dependency_discovery count=$baseline_dep" >&2
+		return 1
+	fi
+	if ((baseline_bodies < 4)); then
+		echo "SERVER_CACHE_SINGLE_BODY:FAIL baseline function_body_ast_construction=$baseline_bodies (<4)" >&2
+		return 1
+	fi
+
+	# Edit only Main.hx (4 methods) and verify each function body undergoes one
+	# AST construction without a duplicate pre-build pass (haxe.elixir.codex-c0o.7).
+	sleep 1
+	replace_once "$PROJECT_DIR/src/Main.hx" "return Ready;" "return Ready; // single-body-check"
+	compile_server "$SERVER_OUTPUT" >"$TMP_ROOT/single-body-edit.log"
+	local edit_classes edit_dep edit_bodies
+	edit_classes="$(built_class_count "$TMP_ROOT/single-body-edit.log")"
+	edit_dep="$(phase_count "$TMP_ROOT/single-body-edit.log" dependency_discovery)"
+	edit_bodies="$(phase_count "$TMP_ROOT/single-body-edit.log" function_body_ast_construction)"
+	if [[ "$edit_classes" != "1" || "$edit_dep" != "0" || "$edit_bodies" != "4" ]]; then
+		echo "SERVER_CACHE_SINGLE_BODY:FAIL expected classes=1 dep=0 bodies=4 got classes=$edit_classes dep=$edit_dep bodies=$edit_bodies" >&2
+		return 1
+	fi
+	sleep 1
+	restore_baseline_sources
+	compile_server "$SERVER_OUTPUT"
+	compare_generated_output "$DIRECT_BASELINE" "$SERVER_OUTPUT" "single-body-restored"
+	echo "SERVER_CACHE_SINGLE_BODY:PASS classes=$edit_classes bodies=$edit_bodies"
+}
+
+compile_server "$SERVER_OUTPUT" >"$TMP_ROOT/baseline-A.log"
 compile_direct "$DIRECT_BASELINE"
 compare_generated_output "$DIRECT_BASELINE" "$SERVER_OUTPUT" "baseline-A"
+run_single_body_construction_check "$TMP_ROOT/baseline-A.log"
 BASELINE_FD_COUNT="$(open_fd_count "$SERVER_PID")"
 
 # First, because every later variant relies on the server seeing each edit.
