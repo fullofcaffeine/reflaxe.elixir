@@ -161,17 +161,42 @@ class AssignmentBuilder {
 		return matchNode.def;
 	}
 
-	/**
-	 * Persists assignment to a mutable static variable through its generated setter.
-	 *
-	 * Haxe permits function-valued hooks such as `haxe.Log.trace` to be rebound.
-	 * Static variables use process-local getter/setter functions on the Elixir target,
-	 * so `Module.field = value` must become `Module.field(value)`.
-	 */
-	static function buildStaticVarAssign(targetExpr:TypedExpr, valueExpr:TypedExpr, context:CompilationContext):Null<ElixirAST> {
+	static function unwrapStaticTarget(targetExpr:TypedExpr):TypedExpr {
 		return switch (targetExpr.expr) {
+			case TParenthesis(inner) | TMeta(_, inner):
+				unwrapStaticTarget(inner);
+			default:
+				targetExpr;
+		};
+	}
+
+	/**
+	 * Checks whether `targetExpr` refers to a mutable static variable or dynamic static method.
+	 *
+	 * On the Elixir target, mutable static fields live in process-local getter/setter pairs
+	 * (`Module.field/0` and `Module.field/1`) rather than local bindings, so direct writes,
+	 * compound assignments (`+=`, `-=`, ...), and increments (`++`, `--`) must all route
+	 * through the generated setter.
+	 */
+	public static function isMutableStaticVarTarget(targetExpr:TypedExpr):Bool {
+		return switch (unwrapStaticTarget(targetExpr).expr) {
+			case TField(_, FStatic(_, fieldRef)):
+				isMutableStaticField(fieldRef.get());
+			default:
+				false;
+		};
+	}
+
+	/**
+	 * Builds the remote setter call (`Module.field(valueAST)`) for a mutable static field.
+	 *
+	 * Returns `null` when `targetExpr` is not a mutable static field. Because the generated
+	 * setter (`__haxe_static_put__/2`) stores and returns the written value, this call works
+	 * in both statement and expression positions.
+	 */
+	public static function buildStaticVarSetterCall(targetExpr:TypedExpr, valueAST:ElixirAST):Null<ElixirAST> {
+		return switch (unwrapStaticTarget(targetExpr).expr) {
 			case TField(_, FStatic(classRef, fieldRef)) if (isMutableStaticField(fieldRef.get())):
-				var valueAST = reflaxe.elixir.ast.ElixirASTBuilder.buildFromTypedExpr(valueExpr, context);
 				var moduleName = ModuleBuilder.extractModuleName(classRef.get());
 				var fieldName = if (fieldRef.get().kind.match(FMethod(MethDynamic))) {
 					DynamicStaticFieldPlan.create(classRef.get(), fieldRef.get()).setterName;
@@ -182,6 +207,20 @@ class AssignmentBuilder {
 			default:
 				null;
 		}
+	}
+
+	/**
+	 * Persists assignment to a mutable static variable through its generated setter.
+	 *
+	 * Haxe permits function-valued hooks such as `haxe.Log.trace` to be rebound.
+	 * Static variables use process-local getter/setter functions on the Elixir target,
+	 * so `Module.field = value` must become `Module.field(value)`.
+	 */
+	static function buildStaticVarAssign(targetExpr:TypedExpr, valueExpr:TypedExpr, context:CompilationContext):Null<ElixirAST> {
+		if (!isMutableStaticVarTarget(targetExpr))
+			return null;
+		var valueAST = reflaxe.elixir.ast.ElixirASTBuilder.buildFromTypedExpr(valueExpr, context);
+		return buildStaticVarSetterCall(targetExpr, valueAST);
 	}
 
 	static function isMutableStaticField(field:ClassField):Bool {
@@ -231,6 +270,16 @@ class AssignmentBuilder {
 	}
 
 	static function buildAssignOp(innerOp:Binop, e1:TypedExpr, e2:TypedExpr, context:CompilationContext):Null<ElixirASTDef> {
+		if (isMutableStaticVarTarget(e1)) {
+			// Module.field <op>= rhs  ->  Module.field(Module.field() <op> rhs)
+			var leftAST = reflaxe.elixir.ast.ElixirASTBuilder.buildFromTypedExpr(e1, context);
+			var rightAST = reflaxe.elixir.ast.ElixirASTBuilder.buildFromTypedExpr(e2, context);
+			var innerBinop = BinaryOpBuilder.buildBinopFromAST(innerOp, leftAST, rightAST, e1, e2, s -> NameUtils.toSnakeCase(s));
+			var staticSetterCall = buildStaticVarSetterCall(e1, innerBinop);
+			if (staticSetterCall != null)
+				return staticSetterCall.def;
+		}
+
 		var localField = detectLocalFieldAssign(e1, context);
 		if (localField != null) {
 			// base.field <op>= rhs  ->  base = update(base, field, base.field <op> rhs)

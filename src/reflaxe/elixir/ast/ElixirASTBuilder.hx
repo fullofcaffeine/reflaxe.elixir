@@ -1839,6 +1839,28 @@ class ElixirASTBuilder {
 							} else {
 								buildSameScopeRebindValue(receiverName, updatedReceiver, updatedField).def;
 							}
+						} else if (AssignmentBuilder.isMutableStaticVarTarget(e)) {
+							var currentValue = buildFromTypedExpr(e, currentContext);
+							if (postFix) {
+								var prevName = "reflaxe_static_prev";
+								var prevVar = makeAST(EVar(prevName));
+								var updatedValue = NumericOpBuilder.buildIncrementValue(arithmeticOp, prevVar, one, e);
+								var setterCall = AssignmentBuilder.buildStaticVarSetterCall(e, updatedValue);
+								if (setterCall != null) {
+									ECall(makeAST(EFn([
+										{
+											args: [EPattern.PVar(prevName)],
+											body: makeAST(EBlock([setterCall, prevVar]))
+										}
+									])), "", [currentValue]);
+								} else {
+									NumericOpBuilder.buildIncrementValue(arithmeticOp, currentValue, one, e).def;
+								}
+							} else {
+								var updatedValue = NumericOpBuilder.buildIncrementValue(arithmeticOp, currentValue, one, e);
+								var setterCall = AssignmentBuilder.buildStaticVarSetterCall(e, updatedValue);
+								setterCall != null ? setterCall.def : updatedValue.def;
+							}
 						} else {
 							var built = buildFromTypedExpr(e, currentContext);
 							var targetVar:Null<String> = switch (built != null ? built.def : null) {
