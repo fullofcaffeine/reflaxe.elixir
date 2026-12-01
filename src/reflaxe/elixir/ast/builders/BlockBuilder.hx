@@ -711,12 +711,23 @@ class BlockBuilder {
 			&& (classType.name == "Map" || classType.name == "StringMap" || classType.name == "IntMap" || classType.name == "EnumValueMap");
 	}
 
+	static function unwrapRepresentationExpr(expr:Null<TypedExpr>):Null<TypedExpr> {
+		if (expr == null)
+			return null;
+		return switch (expr.expr) {
+			case TParenthesis(inner) | TMeta(_, inner) | TCast(inner, null):
+				unwrapRepresentationExpr(inner);
+			default:
+				expr;
+		};
+	}
+
 	static function detectInlineAbstractValueBlock(el:Array<TypedExpr>, context:CompilationContext):Null<ElixirASTDef> {
 		if (el == null || el.length != 3 || context == null)
 			return null;
 
 		var tempVar:Null<TVar> = null;
-		switch (el[0].expr) {
+		switch (unwrapRepresentationExpr(el[0]).expr) {
 			case TVar(v, init) if (isThisLikeTemp(v.name) && isNilInitializer(init)):
 				tempVar = v;
 			default:
@@ -724,14 +735,22 @@ class BlockBuilder {
 		}
 
 		var assignedValue:Null<TypedExpr> = null;
-		switch (el[1].expr) {
-			case TBinop(OpAssign, {expr: TLocal(v)}, value) if (v.id == tempVar.id):
-				assignedValue = value;
+		switch (unwrapRepresentationExpr(el[1]).expr) {
+			case TBinop(OpAssign, lhs, value):
+				switch (unwrapRepresentationExpr(lhs).expr) {
+					case TLocal(v) if (v.id == tempVar.id):
+						assignedValue = value;
+					default:
+						return null;
+				}
 			default:
 				return null;
 		}
 
-		switch (el[2].expr) {
+		if (typedExprsUseLocal([assignedValue], tempVar, true))
+			return null;
+
+		switch (unwrapRepresentationExpr(el[2]).expr) {
 			case TLocal(v) if (v.id == tempVar.id):
 			default:
 				return null;

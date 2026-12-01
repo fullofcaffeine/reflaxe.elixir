@@ -11,7 +11,7 @@ defmodule Label_Impl_ do
   def from_code(code, value) do
     (case code do
       1 -> value
-      2 -> _ = "fixed"
+      2 -> "fixed"
       _ -> nil
     end)
   end
