@@ -13,10 +13,10 @@ defmodule RegistryKey_Impl_ do
     t
   end
   def tuple(a, b) do
-    _this1 = {a, b}
+    {a, b}
   end
   def tuple3(a, b, c) do
-    _this1 = {a, b, c}
+    {a, b, c}
   end
   def via(module, name) do
     key = elixir__.("{:via, String.to_atom(#{module}), #{Reflaxe.Elixir.HaxeFloat.to_string(name)}}")

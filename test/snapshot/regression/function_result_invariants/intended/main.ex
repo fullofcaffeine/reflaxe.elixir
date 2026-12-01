@@ -33,8 +33,7 @@ defmodule Main do
     if (apply(Map.get(cases, :__reflaxe_class__) || Map.get(cases, :__struct__), :callback_value, [cases, 6]) != 7) do
       raise Reflaxe.Elixir.HaxeThrow, [value: "callback result lost"]
     end
-    this1 = 1
-    flags = this1
+    flags = 1
     if (Bitwise.band(flags, 1) == 0) do
       raise Reflaxe.Elixir.HaxeThrow, [value: "statements after an inline abstract reassignment were dropped"]
     end
