@@ -2034,6 +2034,46 @@ class MapAndCollectionTransforms {
 			return null;
 		}
 
+		function staticMapKeyIdentity(keyAst:Null<ElixirAST>):Null<String> {
+			if (keyAst == null || keyAst.def == null)
+				return null;
+			return switch (keyAst.def) {
+				case EAtom(a): "atom:" + Std.string(a);
+				case EString(s): "string:" + s;
+				case EInteger(i): "int:" + Std.string(i);
+				case EFloat(f): "float:" + Std.string(f);
+				case EBoolean(b): "bool:" + (b ? "true" : "false");
+				case ENil: "nil";
+				default: null;
+			};
+		}
+
+		function containsBindingExpr(ast:Null<ElixirAST>):Bool {
+			if (ast == null || ast.def == null)
+				return false;
+			var hasBinding = false;
+			ElixirASTTransformer.visitPreorder(ast, node -> {
+				if (hasBinding || node == null || node.def == null)
+					return;
+				switch (node.def) {
+					case EMatch(_, _) | EBinary(Match, _, _):
+						hasBinding = true;
+					default:
+				}
+			});
+			return hasBinding;
+		}
+
+		var seenStaticKeys = new Map<String, Bool>();
+		for (pair in pairs) {
+			var keyId = staticMapKeyIdentity(pair.key);
+			if (keyId != null) {
+				if (seenStaticKeys.exists(keyId))
+					return null;
+				seenStaticKeys.set(keyId, true);
+			}
+		}
+
 		for (i in 1...statements.length - 1) {
 			var stmt = statements[i];
 			switch (stmt.def) {
@@ -2060,6 +2100,20 @@ class MapAndCollectionTransforms {
 								case EVar(varName) if (varName == tempName):
 								default:
 									return null;
+							}
+
+							if (ElixirASTTransformer.exprMayReferenceVar(args[1], tempName)
+								|| ElixirASTTransformer.exprMayReferenceVar(args[2], tempName)
+								|| containsBindingExpr(args[1])
+								|| containsBindingExpr(args[2])) {
+								return null;
+							}
+
+							var keyId = staticMapKeyIdentity(args[1]);
+							if (keyId != null) {
+								if (seenStaticKeys.exists(keyId))
+									return null;
+								seenStaticKeys.set(keyId, true);
 							}
 
 							pairs.push({key: args[1], value: args[2]});

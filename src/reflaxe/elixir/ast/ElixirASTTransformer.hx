@@ -11,6 +11,7 @@ import reflaxe.elixir.ast.ElixirAST.VarOrigin;
 import reflaxe.elixir.ast.ElixirAST.makeAST;
 import reflaxe.elixir.ast.ElixirAST;
 import reflaxe.elixir.ast.ElixirASTBuilder;
+import reflaxe.elixir.ast.ElixirPatternChildren;
 import reflaxe.elixir.ast.PassApplicability;
 import reflaxe.elixir.ast.PassApplicability.PassScope;
 import reflaxe.elixir.ast.PassContext.PassOutcome;
@@ -5240,6 +5241,20 @@ class ElixirASTTransformer {
 		var didChange = false;
 		var optimizedExpressions:Array<ElixirAST> = [];
 
+		function isStaticPipelineTarget(target:Null<ElixirAST>):Bool {
+			if (target == null)
+				return true;
+			if (target.def == null)
+				return false;
+			return switch (target.def) {
+				case EAtom(_):
+					true;
+				case EVar(name) if (name != null && name.length > 0): var c = name.charAt(0); c >= "A" && c <= "Z";
+				default:
+					false;
+			};
+		}
+
 		function parsePipelineAssign(expr:ElixirAST):Null<{
 			varName:String,
 			func:String,
@@ -5250,7 +5265,7 @@ class ElixirASTTransformer {
 				case EMatch(PVar(varName), call):
 					switch (call.def) {
 						case ECall(target, func, args):
-							(args.length > 0 && switch (args[0].def) {
+							(isStaticPipelineTarget(target) && args.length > 0 && switch (args[0].def) {
 								case EVar(argName): argName == varName;
 								default: false;
 							}) ? {
@@ -5260,7 +5275,7 @@ class ElixirASTTransformer {
 								target: target
 							} : null;
 						case ERemoteCall(module, func, args):
-							(args.length > 0 && switch (args[0].def) {
+							(isStaticPipelineTarget(module) && args.length > 0 && switch (args[0].def) {
 								case EVar(argName): argName == varName;
 								default: false;
 							}) ? {
@@ -5286,6 +5301,16 @@ class ElixirASTTransformer {
 			return makeASTWithMeta(EMatch(PVar(baseVar), pipeline), metaFrom.metadata, metaFrom.pos);
 		}
 
+		function opReferencesVar(op:{func:String, args:Array<ElixirAST>, target:Null<ElixirAST>}, varName:String):Bool {
+			if (exprMayReferenceVar(op.target, varName))
+				return true;
+			for (arg in op.args) {
+				if (exprMayReferenceVar(arg, varName))
+					return true;
+			}
+			return false;
+		}
+
 		var index = 0;
 		while (index < expressions.length) {
 			var expr = expressions[index];
@@ -5304,7 +5329,10 @@ class ElixirASTTransformer {
 			var lastExprInChain = expr;
 			while (scanIndex < expressions.length) {
 				var next = parsePipelineAssign(expressions[scanIndex]);
-				if (next == null || next.varName != baseVar)
+				// In a fused pipeline `x = x |> f(...) |> g(...)`, `x` is not rebound until
+				// the whole pipeline finishes. Never fuse a subsequent step whose target or
+				// non-piped arguments still read `x`, or it would observe the pre-pipeline value.
+				if (next == null || next.varName != baseVar || opReferencesVar(next, baseVar))
 					break;
 				ops.push({func: next.func, args: next.args, target: next.target});
 				lastExprInChain = expressions[scanIndex];
@@ -5385,6 +5413,121 @@ class ElixirASTTransformer {
 					return node;
 			}
 		});
+	}
+
+	/**
+	 * Conservatively reports whether an AST subtree may reference `varName`.
+	 *
+	 * WHAT
+	 * - Walks the full AST with `visitPreorder` and checks `EVar` (including dotted
+	 *   field spellings such as `rec.count`), interpolated `EString` / `ECharlist`
+	 *   text (when `#{` is present), `ESigil` content, `ERaw` snippets, and pinned
+	 *   pattern variables (`^varName`).
+	 *
+	 * WHY
+	 * - Sequential rebinding transforms (such as pipe fusion and map-builder collapse)
+	 *   must not merge statements when a later expression still reads the variable
+	 *   being updated; missing any expression form silently drops earlier updates.
+	 * - Uses conservative whole-identifier scanning on textual nodes rather than a
+	 *   quote/comment-skipping tokenizer so ranges (`0..var`), apostrophes inside
+	 *   comments or `~H` templates, and escaped quotes inside `#{...}` interpolations
+	 *   never produce false negatives.
+	 */
+	public static function exprMayReferenceVar(ast:Null<ElixirAST>, varName:String):Bool {
+		if (ast == null || ast.def == null || varName == null || varName.length == 0)
+			return false;
+
+		var found = false;
+		var dottedPrefix = varName + ".";
+
+		inline function isIdentChar(ch:String):Bool {
+			return (ch >= "A" && ch <= "Z") || (ch >= "a" && ch <= "z") || (ch >= "0" && ch <= "9") || ch == "_";
+		}
+
+		function textContainsVarIdentifier(text:Null<String>):Bool {
+			if (text == null || text.length < varName.length)
+				return false;
+			var searchFrom = 0;
+			while (searchFrom <= text.length - varName.length) {
+				var idx = text.indexOf(varName, searchFrom);
+				if (idx < 0)
+					return false;
+				var prev = idx > 0 ? text.charAt(idx - 1) : "";
+				var prevPrev = idx > 1 ? text.charAt(idx - 2) : "";
+				var afterIdx = idx + varName.length;
+				var next = afterIdx < text.length ? text.charAt(afterIdx) : "";
+				var validStart = (idx == 0) || (!isIdentChar(prev) && prev != ":" && !(prev == "." && prevPrev != "."));
+				var validEnd = (afterIdx == text.length) || (!isIdentChar(next) && next != "?" && next != "!");
+				if (validStart && validEnd)
+					return true;
+				searchFrom = idx + 1;
+			}
+			return false;
+		}
+
+		function checkPatternPins(pattern:Null<EPattern>):Void {
+			if (found || pattern == null)
+				return;
+			ElixirPatternChildren.walk(pattern, _ -> {}, p -> {
+				if (found)
+					return;
+				switch (p) {
+					case PPin(inner):
+						ElixirPatternChildren.walk(inner, _ -> {}, ip -> {
+							if (!found) {
+								switch (ip) {
+									case PVar(name) if (name == varName):
+										found = true;
+									default:
+								}
+							}
+						});
+					default:
+				}
+			});
+		}
+
+		visitPreorder(ast, node -> {
+			if (found || node == null || node.def == null)
+				return;
+			switch (node.def) {
+				case EVar(name):
+					if (name == varName || StringTools.startsWith(name, dottedPrefix)) found = true;
+				case EString(text) | ECharlist(text):
+					if (text != null && text.indexOf("#{") >= 0 && textContainsVarIdentifier(text)) found = true;
+				case ESigil(_, content, _):
+					if (textContainsVarIdentifier(content)) found = true;
+				case ERaw(code):
+					if (textContainsVarIdentifier(code)) found = true;
+				case EMatch(pattern, _):
+					checkPatternPins(pattern);
+				case ECase(_, clauses):
+					for (cl in clauses)
+						checkPatternPins(cl.pattern);
+				case EReceive(clauses, _):
+					for (cl in clauses)
+						checkPatternPins(cl.pattern);
+				case EWith(clauses, _, _):
+					for (cl in clauses)
+						checkPatternPins(cl.pattern);
+				case EFor(gens, _, _, _, _):
+					for (g in gens)
+						checkPatternPins(g.pattern);
+				case EFn(clauses):
+					for (cl in clauses)
+						for (arg in cl.args)
+							checkPatternPins(arg);
+				case ETry(_, rescueClauses, catchClauses, _, _):
+					if (rescueClauses != null)
+						for (rc in rescueClauses)
+							checkPatternPins(rc.pattern);
+					if (catchClauses != null) for (cc in catchClauses)
+						checkPatternPins(cc.pattern);
+				default:
+			}
+		});
+
+		return found;
 	}
 
 	/**

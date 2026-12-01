@@ -87,6 +87,7 @@ TEST_DIRS=(
   "test/snapshot/regression/erlang_module_call_in_result_arm"
   "test/snapshot/regression/nested_same_result_enum_switch"
   "test/snapshot/regression/nested_enum_binder_shadowing"
+  "test/snapshot/regression/pipe_fusion_updated_var_read"
   "test/snapshot/regression/result_arm_catch_binder"
   "test/snapshot/regression/nested_comprehension_accumulator"
   "test/snapshot/regression/reduce_while_comprehension_accumulator"
