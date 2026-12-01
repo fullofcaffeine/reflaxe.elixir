@@ -98,6 +98,7 @@ TEST_DIRS=(
   "test/snapshot/regression/short_circuit_condition_assignment"
   "test/snapshot/regression/module_level_final_with_app_name"
   "test/snapshot/regression/declared_then_assigned_in_branches"
+  "test/snapshot/regression/inline_abstract_same_named_input"
   "test/snapshot/regression/enum_extraction_usage"
   "test/snapshot/regression/OrphanedEnumParameters"
   "test/snapshot/regression/troubleshooting_patterns"

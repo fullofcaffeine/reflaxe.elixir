@@ -64,7 +64,7 @@
 		},
 		{
 			"path": "elixir/types/_registry_key/registry_key_impl_.ex",
-			"sha256": "bd0af93ee2c61a0232ed20bfad12a7de8f9d46e66a46437690b9634f0d843478"
+			"sha256": "4425b8fa6adb240031b8f2d5f6462c7964aa7647f88d144d85f18fc3ef0f7db4"
 		},
 		{
 			"path": "elixir/types/callback_result_builder.ex",
@@ -147,5 +147,5 @@
 			"sha256": "7050c5def57907bbb793022fe8e1bf8d07865bcab165fff31af4e14b05bbab2b"
 		}
 	],
-	"generation": "28bff1c8ee93506e6955dbbb9811a1a0d51d3e32af942e3384735f6f9245e491"
+	"generation": "882f2ea388282c09aa8b61c2415dcf8040d3a85552fbfc0598aa3f23c81d4572"
 }

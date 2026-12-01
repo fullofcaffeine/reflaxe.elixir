@@ -1,0 +1,11 @@
+converted=users:reader
+plain=users:reader
+distinctName=users:reader
+direct=reader
+nested=room:reader
+repeated=a:tok:reader|b:reader|reader
+multiStatement=users:reader
+branchTrue=branch:reader|reader
+branchFalse=branch:fallback:reader|reader
+presenceKey=presence:users/reader
+effectfulOnce=eff:reader#1|calls=1|key=reader
