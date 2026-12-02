@@ -123,11 +123,15 @@ class HaxeTempLocals {
 	 *   variables. Loop variables, and the iterator that Haxe names after a loop
 	 *   variable, are `var` declarations by this stage.
 	 * - It applies whether or not the function also has a Haxe temp.
-	 * - One exception keeps a common pattern readable. A match binder
-	 *   (`case RGB(r, g, b)` types as `var g = _g1`, see `isMatchBinderInit`) keeps its
-	 *   name, unless a loop condition in the same function reads a temp with the same
-	 *   base name. Its case pattern binds it, and `{:rgb, r, g, b}` reads better than
-	 *   `{:rgb, r, local_g, b}`.
+	 * - One exception keeps a common pattern readable. A bare `g` match binder
+	 *   (`case RGB(r, g, b)` types as `var g = _g1`, see `isMatchBinderInit`) keeps
+	 *   its name when no temp clashes with it: not in a loop condition of the same
+	 *   function, and not declared later in the binder's enclosing block (for example,
+	 *   the subject temp of a nested `switch` on a computed value). That exception is
+	 *   only safe for the binder's own switch; numbered or underscored binders
+	 *   (`g1`, `g2`, `_g`, ...) are always renamed because pattern-binder and hygiene
+	 *   passes treat those spellings as compiler temps. Keeping bare `g` when safe lets
+	 *   `{:rgb, r, g, b}` stay readable instead of `{:rgb, r, local_g, b}`.
 	 * - The names in `argumentNames` (Elixir form) always count as used. The copy keeps
 	 *   the ID, so ID-keyed tracking is unchanged.
 	 * - Call it on the body that the builders compile, after
@@ -141,7 +145,11 @@ class HaxeTempLocals {
 	 *   - an argument `g` next to `for (i in 0...n)` was overwritten by the loop
 	 *     counter `_g = 0`, which a hygiene pass promotes to `g` when it sees `g` read;
 	 *   - a program local `_g` read after a loop was rewritten to `g`, an undefined
-	 *     variable in Elixir.
+	 *     variable in Elixir;
+	 *   - a match binder `g` followed by a nested `switch` on a computed value was
+	 *     overwritten by that nested switch's promoted subject temp `g`;
+	 *   - a numbered match binder `g1`/`g2` was dropped as a temp alias and aligned
+	 *     to `g`.
 	 * - It does not cover kept match binders or locals that this compiler builds; a
 	 *   check that must not lose a program value asks `isSourceLocal`.
 	 * - The temps keep their names because many passes recognise temps by them.
@@ -150,6 +158,8 @@ class HaxeTempLocals {
 		final renamed = new Map<Int, TVar>();
 		final loopTempBases = new Map<String, Bool>();
 		final binders = new Map<Int, Bool>();
+		final binderSourceTempId = new Map<Int, Int>();
+		final clashingBinders = new Map<Int, Bool>();
 		final nextOf = new Map<Int, TVar>();
 		final usedNames = new Map<String, Bool>();
 		final candidates:Array<TVar> = [];
@@ -168,8 +178,21 @@ class HaxeTempLocals {
 				return;
 			seen.set(v.id, true);
 			candidates.push(v);
-			if (isMatchBinderInit(init))
+			if (v.name == "g" && isMatchBinderInit(init)) {
 				binders.set(v.id, true);
+				final sourceTemp = matchBinderSourceTemp(init);
+				if (sourceTemp != null)
+					binderSourceTempId.set(v.id, sourceTemp.id);
+			}
+		}
+		function noteTemp(v:Null<TVar>, ?init:TypedExpr, tempsOut:Null<Map<String, Bool>>):Void {
+			if (tempsOut == null || !isTemp(v))
+				return;
+			tempsOut.set(stripLeadingUnderscores(v.name), true);
+			// Late hygiene can align a numbered temp (`_g1`, `_g2`) to bare `"g"` when
+			// a kept binder `"g"` is referenced in the same function.
+			if (!isEnumParamInit(init))
+				tempsOut.set("g", true);
 		}
 		function noteLoopTemps(cond:TypedExpr):Void {
 			switch (cond.expr) {
@@ -179,8 +202,36 @@ class HaxeTempLocals {
 			}
 			TypedExprTools.iter(cond, noteLoopTemps);
 		}
-		function scan(e:TypedExpr):Void {
+		function unwrapMeta(e:TypedExpr):TypedExpr {
+			return switch (e.expr) {
+				case TMeta(_, inner): unwrapMeta(inner);
+				default: e;
+			};
+		}
+		function scan(e:TypedExpr, tempsOut:Null<Map<String, Bool>>):Void {
 			switch (e.expr) {
+				case TBlock(stmts):
+					final activeBinders:Array<TVar> = [];
+					for (stmt in stmts) {
+						final stmtTemps = activeBinders.length > 0 ? new Map<String, Bool>() : tempsOut;
+						scan(stmt, stmtTemps);
+						if (activeBinders.length > 0 && stmtTemps != null) {
+							for (binder in activeBinders) {
+								if (stmtTemps.exists(stripLeadingUnderscores(binder.name)))
+									clashingBinders.set(binder.id, true);
+							}
+							if (tempsOut != null) {
+								for (k in stmtTemps.keys())
+									tempsOut.set(k, true);
+							}
+						}
+						switch (unwrapMeta(stmt).expr) {
+							case TVar(v, _) if (v != null && binders.exists(v.id)):
+								activeBinders.push(v);
+							default:
+						}
+					}
+					return;
 				case TWhile(cond, loopBody, _):
 					noteLoopTemps(cond);
 					final head = iteratorLoopHead(cond, loopBody);
@@ -188,27 +239,41 @@ class HaxeTempLocals {
 						nextOf.set(head.element.id, head.iterator);
 				case TVar(v, init):
 					consider(v, init);
+					noteTemp(v, init, tempsOut);
 				case TLocal(v):
 					note(v);
 				case TFunction(fn):
-					for (arg in fn.args)
+					for (arg in fn.args) {
 						consider(arg.v);
+						noteTemp(arg.v, null, tempsOut);
+					}
 				case TTry(_, catches):
-					for (c in catches)
+					for (c in catches) {
 						consider(c.v);
+						noteTemp(c.v, null, tempsOut);
+					}
 				default:
 			}
-			TypedExprTools.iter(e, scan);
+			TypedExprTools.iter(e, child -> scan(child, tempsOut));
 		}
 		if (arguments != null)
 			for (v in arguments)
 				consider(v);
 		if (body != null)
-			scan(body);
+			scan(body, null);
+
+		final clashingSourceTemps = new Map<Int, Bool>();
+		for (id in clashingBinders.keys()) {
+			final sourceId = binderSourceTempId.get(id);
+			if (sourceId != null)
+				clashingSourceTemps.set(sourceId, true);
+		}
 
 		for (v in candidates) {
 			final base = stripLeadingUnderscores(v.name);
-			if (binders.exists(v.id) && !loopTempBases.exists(base))
+			final sourceId = binderSourceTempId.get(v.id);
+			final binderClashes = clashingBinders.exists(v.id) || (sourceId != null && clashingSourceTemps.exists(sourceId));
+			if (binders.exists(v.id) && !loopTempBases.exists(base) && !binderClashes)
 				continue;
 			// `for (g in m.keys())`: the loop variable `var g = g.next()` keeps the name of
 			// its iterator `var g = m.keys()`, as in the Haxe output.
@@ -246,6 +311,26 @@ class HaxeTempLocals {
 			case TLocal(local): isTemp(local);
 			case TEnumParameter(_, _, _): true;
 			default: false;
+		};
+	}
+
+	static function isEnumParamInit(init:Null<TypedExpr>):Bool {
+		if (init == null)
+			return false;
+		return switch (init.expr) {
+			case TParenthesis(inner) | TMeta(_, inner) | TCast(inner, null): isEnumParamInit(inner);
+			case TEnumParameter(_, _, _): true;
+			default: false;
+		};
+	}
+
+	static function matchBinderSourceTemp(init:Null<TypedExpr>):Null<TVar> {
+		if (init == null)
+			return null;
+		return switch (init.expr) {
+			case TParenthesis(inner) | TMeta(_, inner) | TCast(inner, null): matchBinderSourceTemp(inner);
+			case TLocal(local) if (isTemp(local)): local;
+			default: null;
 		};
 	}
 
