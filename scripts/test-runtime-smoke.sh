@@ -106,6 +106,7 @@ TEST_DIRS=(
   "test/snapshot/regression/enum_extraction_usage"
   "test/snapshot/regression/OrphanedEnumParameters"
   "test/snapshot/regression/troubleshooting_patterns"
+  "test/snapshot/regression/loop_pre_early_return_statement"
   "test/snapshot/stdlib/uint_32bit_semantics"
 )
 

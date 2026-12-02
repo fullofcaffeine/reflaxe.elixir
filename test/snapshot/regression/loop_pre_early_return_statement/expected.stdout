@@ -1,0 +1,17 @@
+pe1a: n3
+pe1b: no:2
+pe2a: n3
+pe2b: no:2
+lp12a: seen3
+lp12b: unseen3
+lp12c: no:2
+lc6a: 100,101,100,
+lc6b: stop:101,101,101,101,101,
+whileA: n3
+whileB: stop:2
+trueWhileA: done:2/7
+trueWhileB: stop:3/15
+rangeA: t3
+rangeB: stop:6
+multiA: t6
+multiB: stop:14
