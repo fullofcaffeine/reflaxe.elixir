@@ -3,7 +3,8 @@ defmodule EReg do
   def new(pattern, options) do
     opts = if Kernel.is_nil(options), do: "", else: options
     global = String.contains?(opts, "g")
-    compile_opts = String.replace(opts, "g", "")
+    base_opts = String.replace(opts, "g", "")
+    compile_opts = if String.contains?(base_opts, "u"), do: base_opts, else: base_opts <> "u"
     regex = Regex.compile!(pattern, compile_opts)
     cap_count = elem(regex.re_pattern, 1)
     %__MODULE__{regex: regex, global: global, cap_count: cap_count, ref: make_ref()}
@@ -70,28 +71,27 @@ defmodule EReg do
   end
   def replace(struct, s, by) do
     parts = String.split(by, "$", trim: false)
-    buf = replace_loop(struct, s, parts, 0, unit_count(s), true, [])
+    total = unit_count(s)
+    buf = replace_loop(struct, s, parts, 0, total, total, [])
     IO.iodata_to_binary(buf)
   end
-  defp replace_loop(struct, s, parts, pos, len, first, buf) do
+  defp replace_loop(struct, s, parts, pos, len, total, buf) do
     if not match_sub(struct, s, pos, len) do
       [buf, unit_slice(s, pos, len)]
     else
       %{pos: mpos, len: mlen} = matched_pos(struct)
-      {mpos, done} =
-        cond do
-          mlen == 0 and not first and mpos == unit_count(s) -> {mpos, true}
-          mlen == 0 and not first -> {mpos + 1, false}
-          true -> {mpos, false}
-        end
-      if done do
-        [buf, unit_slice(s, pos, len)]
-      else
-        buf = [buf, unit_slice(s, pos, mpos - pos), build_replacement(struct, parts)]
-        tot = mpos + mlen - pos
-        pos = pos + tot
-        len = len - tot
-        if struct.global, do: replace_loop(struct, s, parts, pos, len, false, buf), else: [buf, unit_slice(s, pos, len)]
+      buf = [buf, unit_slice(s, pos, mpos - pos), build_replacement(struct, parts)]
+      next_pos = mpos + mlen
+      next_len = total - next_pos
+      cond do
+        not struct.global ->
+          [buf, unit_slice(s, next_pos, next_len)]
+        mlen == 0 and mpos >= total ->
+          buf
+        mlen == 0 ->
+          replace_loop(struct, s, parts, mpos + 1, total - (mpos + 1), total, [buf, unit_slice(s, mpos, 1)])
+        true ->
+          replace_loop(struct, s, parts, next_pos, next_len, total, buf)
       end
     end
   end
