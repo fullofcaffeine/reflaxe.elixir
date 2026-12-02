@@ -3,11 +3,13 @@
 import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 
-// Temporary, exact exception for one dev-only bundled advisory whose only
-// upstream fix is a breaking major (tar@8.x) that npm/pacote do not yet
-// support. Every field, including dev/inBundle lockfile flags and the expiry
-// date, must still match or the gate fails. Tracked in haxe.elixir.codex-4oph;
-// see docs/10-contributing/DEPENDENCY_MAINTENANCE.md for reachability review.
+// Temporary, exact exception for dev-only bundled tar@7.5.22 advisories inside
+// npm@11.21.2 (pulled solely via semantic-release -> @semantic-release/npm,
+// which release.config.js never loads). Upstream npm@11.21.3 still bundles
+// tar@7.5.22 and 17 of the 18 fixes live only in breaking major tar@8.x, which
+// npm/pacote do not yet support. Every field, including dev/inBundle lockfile
+// flags and the expiry date, must still match or the gate fails. Tracked in
+// haxe.elixir.codex-4oph; see docs/10-contributing/DEPENDENCY_MAINTENANCE.md.
 const ACKNOWLEDGEMENTS = Object.freeze([
   {
     dependency: "tar",
@@ -27,6 +29,108 @@ const ACKNOWLEDGEMENTS = Object.freeze([
         url: "https://github.com/advisories/GHSA-25mm-r35j-6hgm",
         severity: "high",
         range: ">=7.5.22 <8.0.0",
+      },
+      {
+        source: 1251100,
+        url: "https://github.com/advisories/GHSA-mhqm-9wj8-w7r4",
+        severity: "high",
+        range: "<8.0.0",
+      },
+      {
+        source: 1251101,
+        url: "https://github.com/advisories/GHSA-jmj2-9c5q-vw73",
+        severity: "high",
+        range: ">=7.5.5 <8.0.0",
+      },
+      {
+        source: 1251102,
+        url: "https://github.com/advisories/GHSA-hqgx-p3r3-2cfg",
+        severity: "high",
+        range: "<8.0.0",
+      },
+      {
+        source: 1251103,
+        url: "https://github.com/advisories/GHSA-gvrf-jx37-rjv5",
+        severity: "high",
+        range: "<8.0.0",
+      },
+      {
+        source: 1251104,
+        url: "https://github.com/advisories/GHSA-6wwr-g865-f46r",
+        severity: "high",
+        range: ">=7.5.22 <8.0.0",
+      },
+      {
+        source: 1251105,
+        url: "https://github.com/advisories/GHSA-4pf9-5fpx-xmr6",
+        severity: "high",
+        range: ">=7.5.5 <8.0.0",
+      },
+      {
+        source: 1251106,
+        url: "https://github.com/advisories/GHSA-3wwj-8j6r-q339",
+        severity: "high",
+        range: ">=7.5.5 <8.0.0",
+      },
+      {
+        source: 1251107,
+        url: "https://github.com/advisories/GHSA-98v3-7xjr-fg83",
+        severity: "high",
+        range: ">=7.5.22 <8.0.0",
+      },
+      {
+        source: 1251110,
+        url: "https://github.com/advisories/GHSA-wpwg-r92p-fjjh",
+        severity: "high",
+        range: "<8.0.0",
+      },
+      {
+        source: 1251111,
+        url: "https://github.com/advisories/GHSA-rgjp-p5j7-w36x",
+        severity: "high",
+        range: ">=7.5.0 <8.0.0",
+      },
+      {
+        source: 1251112,
+        url: "https://github.com/advisories/GHSA-qv2w-fc3h-pm27",
+        severity: "high",
+        range: "<8.0.0",
+      },
+      {
+        source: 1251113,
+        url: "https://github.com/advisories/GHSA-p96f-8xj2-g85p",
+        severity: "moderate",
+        range: ">=7.0.0 <8.0.0",
+      },
+      {
+        source: 1251114,
+        url: "https://github.com/advisories/GHSA-mpg7-vg3p-wc3m",
+        severity: "high",
+        range: "<8.0.0",
+      },
+      {
+        source: 1251115,
+        url: "https://github.com/advisories/GHSA-ffhw-4r4q-5cwv",
+        severity: "high",
+        range: "<8.0.0",
+      },
+      {
+        source: 1251116,
+        url: "https://github.com/advisories/GHSA-7c32-79xj-j3jp",
+        severity: "high",
+        range: "<8.0.2",
+      },
+      {
+        source: 1251117,
+        url: "https://github.com/advisories/GHSA-72fp-85cc-g945",
+        severity: "high",
+        range: ">=7.5.22 <8.0.0",
+      },
+      {
+        source: 1251118,
+        url: "https://github.com/advisories/GHSA-ph3c-p786-j4rp",
+        severity: "high",
+        range: ">=7.0.0 <7.5.24",
       },
     ],
   },
