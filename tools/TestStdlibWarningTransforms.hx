@@ -60,6 +60,7 @@ class TestStdlibWarningTransforms {
 		testJoinArgBlockScopedFixRemovesBuilderOnce();
 		testSimplifyProvableIsNilHandlesNullTryClauses();
 		testCaseBinderArgCollisionAvoidUnrewritableRefs();
+		testExportCallerReassignmentsPreservesTrailingBinaryMatch();
 
 		Sys.println("Stdlib warning transform contracts passed");
 		return macro null;
@@ -1172,6 +1173,82 @@ class TestStdlibWarningTransforms {
 			default:
 				fail("plain EVar case changed shape unexpectedly");
 		}
+	}
+
+	static function testExportCallerReassignmentsPreservesTrailingBinaryMatch():Void {
+		var pos = Context.currentPos();
+		var dynType = haxe.macro.Type.TDynamic(null);
+		var tmpVar:haxe.macro.Type.TVar = {
+			id: 1,
+			name: "tmp",
+			t: dynType,
+			capture: false,
+			extra: null,
+			meta: null,
+			isStatic: false
+		};
+		var codeVar:haxe.macro.Type.TVar = {
+			id: 2,
+			name: "code",
+			t: dynType,
+			capture: false,
+			extra: null,
+			meta: null,
+			isStatic: false
+		};
+		var tmpDeclSource:haxe.macro.Type.TypedExpr = {
+			expr: TVar(tmpVar, {expr: TConst(TInt(1)), pos: pos, t: dynType}),
+			pos: pos,
+			t: dynType
+		};
+		var codeAssignSource:haxe.macro.Type.TypedExpr = {
+			expr: TBinop(OpAssign, {expr: TLocal(codeVar), pos: pos, t: dynType}, {expr: TLocal(tmpVar), pos: pos, t: dynType}),
+			pos: pos,
+			t: dynType
+		};
+
+		var declStmt = reflaxe.elixir.ast.ElixirAST.makeASTWithMeta(EMatch(PVar("tmp"), makeAST(EInteger(1))), {sourceExpr: tmpDeclSource});
+		var rawBinaryAssign = reflaxe.elixir.ast.ElixirAST.makeASTWithMeta(EBinary(Match, makeAST(EVar("code")), makeAST(EVar("tmp"))),
+			{sourceExpr: codeAssignSource});
+		var parenBinaryAssign = makeAST(EParen(rawBinaryAssign));
+
+		for (variant in [
+			{label: "bare EBinary(Match)", stmt: rawBinaryAssign},
+			{label: "EParen(EBinary(Match))", stmt: parenBinaryAssign}
+		]) {
+			var blockExpr = makeAST(EBlock([declStmt, variant.stmt]));
+			var probe = makeAST(EDef("probe", [], null, makeAST(EBlock([makeAST(ECall(null, "consume", [blockExpr]))]))));
+			var lowered = reflaxe.elixir.ast.transformers.ReceiverEffectLoweringTransforms.pass(probe);
+			var collapsed = reflaxe.elixir.ast.transformers.NestedAssignCollapseGlobalTransforms.pass(lowered);
+			var printed = ElixirASTPrinter.printAST(collapsed);
+			if (printed.indexOf("code = tmp") == -1)
+				fail('trailing ${variant.label} must preserve code = tmp after NestedAssignCollapseGlobalTransforms; got:\n${printed}');
+			if (printed.indexOf("{code, code}") == -1)
+				fail('trailing ${variant.label} must export {code, code} after executing assignment; got:\n${printed}');
+			if (printed.indexOf("= code =") != -1)
+				fail('trailing ${variant.label} must not emit chained assignment; got:\n${printed}');
+		}
+
+		// A trailing closure containing its own local assignment is scoped to the closure
+		// and should not introduce a redundant inner reflaxe_call_value temp.
+		var outerAssign = reflaxe.elixir.ast.ElixirAST.makeASTWithMeta(EMatch(PVar("code"), makeAST(EInteger(2))), {sourceExpr: codeAssignSource});
+		var closureBody = makeAST(EBlock([makeAST(EMatch(PVar("z"), makeAST(EInteger(9)))), makeAST(EVar("z"))]));
+		var closureTail = makeAST(EFn([{args: [], guard: null, body: closureBody}]));
+		var closureBlock = makeAST(EBlock([declStmt, outerAssign, closureTail]));
+		var closureProbe = makeAST(EDef("probe_fn", [], null, makeAST(EBlock([makeAST(ECall(null, "consume", [closureBlock]))]))));
+		var closurePrinted = ElixirASTPrinter.printAST(reflaxe.elixir.ast.transformers.ReceiverEffectLoweringTransforms.pass(closureProbe));
+		if (closurePrinted.indexOf("reflaxe_call_value_1") != -1)
+			fail('trailing EFn with internal match must not allocate redundant inner temp; got:\n${closurePrinted}');
+
+		// A block containing a function-level early return (metadata.fromReturn == true)
+		// must never be wrapped in an IIFE by exportCallerReassignments.
+		var earlyReturnNode = reflaxe.elixir.ast.ElixirAST.makeASTWithMeta(EInteger(-2), {fromReturn: true});
+		var earlyReturnIf = makeAST(EIf(makeAST(EVar("flag")), earlyReturnNode, null));
+		var earlyReturnBlock = makeAST(EBlock([earlyReturnIf, outerAssign]));
+		var earlyReturnProbe = makeAST(EDef("probe_return", [PVar("flag")], null, makeAST(EBlock([earlyReturnBlock]))));
+		var earlyReturnPrinted = ElixirASTPrinter.printAST(reflaxe.elixir.ast.transformers.ReceiverEffectLoweringTransforms.pass(earlyReturnProbe));
+		if (earlyReturnPrinted.indexOf("reflaxe_call_value_") != -1 || earlyReturnPrinted.indexOf("(fn ->") != -1)
+			fail('block with early return must not be wrapped in caller-export IIFE; got:\n${earlyReturnPrinted}');
 	}
 
 	static function assertNode(actual:ElixirASTNode, expectedDef:ElixirASTDef, message:String):Void {

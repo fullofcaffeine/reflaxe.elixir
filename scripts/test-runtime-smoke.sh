@@ -102,6 +102,7 @@ TEST_DIRS=(
   "test/snapshot/regression/declared_then_assigned_in_branches"
   "test/snapshot/regression/inline_abstract_same_named_input"
   "test/snapshot/regression/static_var_compound_update"
+  "test/snapshot/regression/lifted_switch_arm_trailing_assign"
   "test/snapshot/regression/enum_extraction_usage"
   "test/snapshot/regression/OrphanedEnumParameters"
   "test/snapshot/regression/troubleshooting_patterns"
