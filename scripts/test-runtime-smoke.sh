@@ -94,6 +94,7 @@ TEST_DIRS=(
   "test/snapshot/regression/reduce_while_comprehension_accumulator"
   "test/snapshot/regression/else_if_condition_assignment"
   "test/snapshot/regression/case_pattern_nil_fact_shadow"
+  "test/snapshot/regression/case_clause_outer_local_no_pin"
   "test/snapshot/regression/unused_enum_binder_outer_read"
   "test/snapshot/regression/condition_assignment_nil_fact"
   "test/snapshot/regression/short_circuit_condition_assignment"
