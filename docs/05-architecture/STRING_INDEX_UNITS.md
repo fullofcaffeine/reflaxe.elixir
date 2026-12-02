@@ -74,10 +74,16 @@ helpers. `StringBuf.addSub(s, pos, len)` cuts with `StringTools.haxe_substr`, an
 a value whose type is not known at compile time, but which is a binary at run
 time, uses `length(String.codepoints(value))`.
 
-`EReg` follows the rule too: `matchedPos`, `matchedLeft`, `matchedRight`, the
+`EReg` follows the rule too: `EReg.new/2` always compiles patterns with Elixir's
+Unicode (`u`) option (`[:unicode, :ucp]`, matching Haxe Eval's UTF+UCP mode) so
+`.`, `\w`, `[^a]`, and multiline `^`/`$` match whole codepoints and never split
+a multi-byte UTF-8 character. `matchedPos`, `matchedLeft`, `matchedRight`, the
 `matchSub` range, `replace` and `map` count codepoints, so
 `text.substr(matcher.matchedPos().pos)` cuts at the match. The `EReg` runtime
 module has its own small counting functions and does not need `StringTools`.
+
+Because `EReg` compiles in UTF-8 mode, passing a binary that is not valid UTF-8
+to `EReg` raises `ArgumentError` instead of matching half a character.
 
 `s.length` no longer prints as `String.length(s)`. That call reads well, but it
 counts graphemes, so it gives a different number from every other operation.
@@ -241,14 +247,10 @@ No measured operation is slower than before.
 - `EReg.replace` and `EReg.map` convert positions with a walk for each match,
   as before this change, so many matches in one large string cost more than
   linear time.
-- `EReg` compiles patterns in byte mode (no `u` flag), as before this change.
-  `.`, a character class, or `^` in multiline mode can then match one byte of
-  a multi-byte character; such a byte counts as one position
-  (`haxe.elixir.codex-nw3`).
-- For a pattern that can match the empty string, global `EReg.replace`, `map`
-  and `split` place some results differently from the Haxe interpreter, as
-  before this change. Example: `$` in multiline mode on `"ab\r\ncd\r\n"`
-  (`haxe.elixir.codex-uy3`).
+- For a pattern that can match the empty string, global `EReg.map` and `split`
+  still place some edge-case results differently from the Haxe interpreter
+  (example: `split` for `$` in multiline mode on `"ab\r\ncd\r\n"`, tracked in
+  `haxe.elixir.codex-uy3`).
 - Not yet on this rule: `haxe.Template` and the legacy untyped rewrite in
   `ElixirASTTransformer.stringMethodTransformPass` (`haxe.elixir.codex-u66`).
 - `StringTools.ltrim` and `rtrim` use Elixir's Unicode whitespace list, which is
@@ -266,6 +268,10 @@ No measured operation is slower than before.
   arguments, checked in Elixir against Haxe interpreter results.
 - `test/snapshot/regression/ereg_codepoint_positions`: `EReg` positions used
   with `substr`, checked against Haxe interpreter results.
+- `test/snapshot/regression/ereg_utf_mode`: `EReg` UTF/Unicode matching (`.`,
+  `\w+`, `[^a]`, multiline `^`/`$`, literal non-ASCII patterns) on CJK, emoji,
+  and combining-accent text against Haxe interpreter results, plus invalid UTF-8
+  rejection.
 - `test/snapshot/regression/string_scan_scaling`: three loop shapes on 800 KB
   with a time budget, a loop over a 40 KB part returned by `String.split/2`,
   and what the process keeps: whole and appended strings as they are, a copy
