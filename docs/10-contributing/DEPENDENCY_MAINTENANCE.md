@@ -47,9 +47,27 @@ maintainers prepare focused, reviewable updates instead of accepting broad autom
 5. If an update is deferred, record the reason, affected versions, known exposure, and next review
    date in a tracked issue. Never add a broad advisory ignore merely to make CI green.
 
-`npm run audit:npm-high` fails on every high- or critical-severity finding. It has no advisory
-acknowledgements: the temporary picomatch exception for GHSA-fc5q-39xc-vjpf was removed after GitHub
-withdrew that advisory on 2026-11-18.
+`npm run audit:npm-high` fails on every high- or critical-severity finding except one narrowly pinned,
+time-bounded acknowledgement tracked in `haxe.elixir.codex-4oph`:
+
+- **Advisory**: `tar` `GHSA-25mm-r35j-6hgm` (npm advisory source `1251052`, high, `>=7.5.22 <8.0.0`,
+  `UnpackSync` PEND/UNPEND imbalance on failing entries).
+- **Affected lockfile entry**: `node_modules/npm/node_modules/tar` at `7.5.22` (`dev: true`,
+  `inBundle: true`), bundled inside `npm@11.21.2` via `semantic-release@25.0.6 -> @semantic-release/npm@13.1.5`.
+- **Why it is deferred**: Upstream fixed `GHSA-25mm-r35j-6hgm` only in the breaking major `tar@8.0.0`.
+  Upstream `npm@12.2.3` and `pacote@22.0.1` still depend on `tar@^7.x` (`pacote` fails against `tar@8.x`),
+  and this copy is bundled inside `npm`'s tarball (`inBundle: true`). Downgrading below `7.5.22` is not
+  a real fix and is avoided.
+- **Reachability and scope**: `release.config.js` does not configure or run `@semantic-release/npm`
+  (releases publish Haxelib archives to GitHub Releases through `@semantic-release/github`). Neither the
+  shipped Haxelib package (`dist/reflaxe.elixir.zip`), nor the Haxe/Elixir runtime, nor the checked-in
+  example lockfiles (`examples/*`, `tools/vscode-hxx`), nor generated project `package.json` files
+  (`lix` and `nodemon` dev dependencies) include `tar` or `semantic-release`.
+- **Expiry and fail-closed enforcement**: The exception expires at `2026-12-31 00:00 UTC` (the gate fails
+  on `2026-12-31` and later). `scripts/ci/audit-npm-high.mjs` also fails immediately if the advisory
+  metadata, locked version, `dev: true` or `inBundle: true` flags, or affected node paths change, if any
+  other high, critical, or malformed finding appears, or if the exception becomes stale after upstream
+  updates.
 
 ## Updating Gitleaks Safely
 
