@@ -59,6 +59,7 @@ class TestStdlibWarningTransforms {
 		testLocalCamelToSnakeKeepsMatchRhs();
 		testJoinArgBlockScopedFixRemovesBuilderOnce();
 		testSimplifyProvableIsNilHandlesNullTryClauses();
+		testCaseBinderArgCollisionAvoidUnrewritableRefs();
 
 		Sys.println("Stdlib warning transform contracts passed");
 		return macro null;
@@ -1119,6 +1120,57 @@ class TestStdlibWarningTransforms {
 					fail("null ETry rescue/catch lists must stay null");
 			default:
 				fail("ETry with null rescue/catch lists changed shape");
+		}
+	}
+
+	static function testCaseBinderArgCollisionAvoidUnrewritableRefs():Void {
+		function wrapCase(body:ElixirASTNode):ElixirASTNode {
+			return makeAST(EDef("probe", [PVar("input"), PVar("value")], null, makeAST(ECase(makeAST(EVar("input")), [
+				{
+					pattern: PTuple([PLiteral(makeAST(EAtom("s_ok"))), PVar("value")]),
+					guard: null,
+					body: body
+				}
+			]))));
+		}
+
+		function extractBinder(fnNode:ElixirASTNode):String {
+			return switch (fnNode.def) {
+				case EDef("probe", _, _, {def: ECase(_, [{pattern: PTuple([_, PVar(name)])}])}): name;
+				default:
+					fail("unexpected probe shape from CaseBinderArgCollisionAvoidTransforms");
+					"";
+			}
+		}
+
+		var heexAstOnlySigil = reflaxe.elixir.ast.ElixirAST.makeASTWithMeta(ESigil("H", "", ""), {
+			heexAST: [makeAST(EVar("value"))]
+		});
+		var skipCases:Array<{label:String, body:ElixirASTNode}> = [
+			{label: "ERaw", body: makeAST(ERaw("IO.puts(value)"))},
+			{label: "interpolated EString", body: makeAST(EString("ok=#{value}"))},
+			{label: "interpolated ECharlist", body: makeAST(ECharlist("ok=#{value}"))},
+			{label: "HEEx ESigil", body: makeAST(ESigil("H", "<span><%= value %></span>", ""))},
+			{label: "TSX-style HEEx ESigil", body: makeAST(ESigil("H", "<span>{value}</span>", ""))},
+			{label: "lowercase interpolating ESigil", body: makeAST(ESigil("s", "ok=#{value}", ""))},
+			{label: "metadata.heexAST on ESigil", body: heexAstOnlySigil}
+		];
+
+		for (entry in skipCases) {
+			var result = reflaxe.elixir.ast.transformers.CaseBinderArgCollisionAvoidTransforms.pass(wrapCase(entry.body));
+			var binder = extractBinder(result);
+			if (binder != "value")
+				fail('CaseBinderArgCollisionAvoidTransforms must not rename binder referenced by ${entry.label}; got ${binder}');
+		}
+
+		// Plain EVar without unrewritable refs still renames cleanly and rewrites the body ref.
+		var rewritableResult = reflaxe.elixir.ast.transformers.CaseBinderArgCollisionAvoidTransforms.pass(wrapCase(makeAST(EVar("value"))));
+		switch (rewritableResult.def) {
+			case EDef("probe", _, _, {def: ECase(_, [{pattern: PTuple([_, PVar(binder)]), body: {def: EVar(bodyVar)}}])}):
+				if (binder == "value" || binder != bodyVar)
+					fail('CaseBinderArgCollisionAvoidTransforms should rename plain EVar binder consistently; got pattern=${binder}, body=${bodyVar}');
+			default:
+				fail("plain EVar case changed shape unexpectedly");
 		}
 	}
 

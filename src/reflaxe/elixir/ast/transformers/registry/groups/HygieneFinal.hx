@@ -43,14 +43,6 @@ class HygieneFinal {
 			pass: reflaxe.elixir.ast.transformers.CaseBinderRebindUnderscoreTransforms.pass
 		});
 
-		// Pin existing bindings in case patterns to avoid shadowing
-		passes.push({
-			name: "CaseClausePinExistingBindings",
-			description: "Pin variables in case clause patterns when matching existing in-scope bindings",
-			enabled: true,
-			pass: reflaxe.elixir.ast.transformers.CaseClausePinExistingBindingsTransforms.pass
-		});
-
 		passes.push({
 			name: "DropStandaloneVarRef",
 			description: "Drop standalone var references in statement position inside blocks/do-blocks (ultra-final)",

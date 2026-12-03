@@ -92,7 +92,7 @@ class CaseBinderArgCollisionAvoidTransforms {
 
 	static function renameCollidingBinders(clause:ECaseClause, argNames:Map<String, Bool>, scrutineeName:Null<String>):ECaseClause {
 		var renameMap = new Map<String, String>();
-		var renamedPattern = renamePattern(clause.pattern, argNames, renameMap, scrutineeName);
+		var renamedPattern = renamePattern(clause.pattern, argNames, renameMap, scrutineeName, clause);
 		if (!renameMap.keys().hasNext())
 			return clause;
 
@@ -101,47 +101,108 @@ class CaseBinderArgCollisionAvoidTransforms {
 		return {pattern: renamedPattern, guard: newGuard, body: newBody};
 	}
 
-	static function renamePattern(p:EPattern, argNames:Map<String, Bool>, renameMap:Map<String, String>, scrutineeName:Null<String>):EPattern {
+	static function containsIdentifierToken(text:String, name:String):Bool {
+		if (text == null || name == null || name.length == 0)
+			return false;
+		var idx = text.indexOf(name);
+		while (idx != -1) {
+			var beforeOk = idx == 0 || !isIdentChar(text.charCodeAt(idx - 1));
+			var afterIdx = idx + name.length;
+			var afterOk = afterIdx >= text.length || !isIdentChar(text.charCodeAt(afterIdx));
+			if (beforeOk && afterOk)
+				return true;
+			idx = text.indexOf(name, idx + 1);
+		}
+		return false;
+	}
+
+	static inline function isIdentChar(code:Int):Bool {
+		return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code == 95;
+	}
+
+	static function hasUnrewritableRef(node:ElixirAST, name:String):Bool {
+		if (node == null || node.def == null)
+			return false;
+		var found = false;
+		reflaxe.elixir.ast.ASTUtils.walk(node, function(n:ElixirAST):Void {
+			if (found || n == null || n.def == null)
+				return;
+			switch (n.def) {
+				case ERaw(code):
+					if (containsIdentifierToken(code, name))
+						found = true;
+				case EString(str) | ECharlist(str) if (str != null && str.indexOf("#{") != -1):
+					if (containsIdentifierToken(str, name))
+						found = true;
+				case ESigil(_, content, _):
+					if (containsIdentifierToken(content, name))
+						found = true;
+				default:
+			}
+			if (!found && n.metadata != null && n.metadata.heexAST != null) {
+				for (heexNode in n.metadata.heexAST) {
+					if (heexNode != null && reflaxe.elixir.ast.ElixirASTTransformer.exprMayReferenceVar(heexNode, name)) {
+						found = true;
+						break;
+					}
+				}
+			}
+		});
+		return found;
+	}
+
+	static function clauseHasUnrewritableRef(clause:ECaseClause, name:String):Bool {
+		return hasUnrewritableRef(clause.guard, name) || hasUnrewritableRef(clause.body, name);
+	}
+
+	static function renamePattern(p:EPattern, argNames:Map<String, Bool>, renameMap:Map<String, String>, scrutineeName:Null<String>,
+			clause:ECaseClause):EPattern {
 		return switch (p) {
-			case PVar(n) if (n != null && argNames.exists(n) && (scrutineeName == null || scrutineeName != n)):
+			case PVar(n) if (n != null
+				&& argNames.exists(n)
+				&& (scrutineeName == null || scrutineeName != n)
+				&& !clauseHasUnrewritableRef(clause, n)):
 				var nn = safeNameFrom(n);
 				renameMap.set(n, nn);
 				PVar(nn);
 			case PAlias(nm, inner):
 				var newNm = nm;
-				if (nm != null && argNames.exists(nm) && (scrutineeName == null || scrutineeName != nm)) {
+				if (nm != null
+					&& argNames.exists(nm)
+					&& (scrutineeName == null || scrutineeName != nm)
+					&& !clauseHasUnrewritableRef(clause, nm)) {
 					newNm = safeNameFrom(nm);
 					renameMap.set(nm, newNm);
 				}
-				PAlias(newNm, renamePattern(inner, argNames, renameMap, scrutineeName));
+				PAlias(newNm, renamePattern(inner, argNames, renameMap, scrutineeName, clause));
 			case PTuple(es):
-				PTuple([for (e in es) renamePattern(e, argNames, renameMap, scrutineeName)]);
+				PTuple([for (e in es) renamePattern(e, argNames, renameMap, scrutineeName, clause)]);
 			case PList(es):
-				PList([for (e in es) renamePattern(e, argNames, renameMap, scrutineeName)]);
+				PList([for (e in es) renamePattern(e, argNames, renameMap, scrutineeName, clause)]);
 			case PCons(h, t):
-				PCons(renamePattern(h, argNames, renameMap, scrutineeName), renamePattern(t, argNames, renameMap, scrutineeName));
+				PCons(renamePattern(h, argNames, renameMap, scrutineeName, clause), renamePattern(t, argNames, renameMap, scrutineeName, clause));
 			case PMap(kvs):
 				PMap([
 					for (kv in kvs)
-						{key: kv.key, value: renamePattern(kv.value, argNames, renameMap, scrutineeName)}
+						{key: kv.key, value: renamePattern(kv.value, argNames, renameMap, scrutineeName, clause)}
 				]);
 			case PStruct(m, fs):
 				PStruct(m, [
 					for (f in fs)
-						{key: f.key, value: renamePattern(f.value, argNames, renameMap, scrutineeName)}
+						{key: f.key, value: renamePattern(f.value, argNames, renameMap, scrutineeName, clause)}
 				]);
 			case PBinary(segs):
 				PBinary([
 					for (s in segs)
 						{
-							pattern: renamePattern(s.pattern, argNames, renameMap, scrutineeName),
+							pattern: renamePattern(s.pattern, argNames, renameMap, scrutineeName, clause),
 							size: s.size,
 							type: s.type,
 							modifiers: s.modifiers
 						}
 				]);
 			case PPin(inner):
-				PPin(renamePattern(inner, argNames, renameMap, scrutineeName));
+				PPin(renamePattern(inner, argNames, renameMap, scrutineeName, clause));
 			default:
 				p;
 		}
