@@ -3,6 +3,7 @@ package reflaxe.elixir.ast.transformers;
 import reflaxe.elixir.ast.ElixirAST;
 import reflaxe.elixir.ast.ElixirASTHelpers.*;
 import reflaxe.elixir.ast.ElixirASTTransformer;
+import reflaxe.elixir.ast.analyzers.VarUseAnalyzer;
 import reflaxe.elixir.ast.naming.ElixirAtom;
 
 using reflaxe.elixir.ast.ElixirASTTransformer;
@@ -262,6 +263,10 @@ class ReduceWhileAccumulatorTransform {
 		}
 
 		switch (body.def) {
+			case EParen(inner):
+				var transformedInner = transformBodyRecursive(inner, accVarNames, accUpdates, preserveAssignments, outerToAccAliases);
+				return makeASTWithMeta(EParen(transformedInner), body.metadata, body.pos);
+
 			case ETry(tryBody, rescueClauses, catchClauses, afterBlock, elseBlock):
 				// Preserve try/catch structure while still rewriting accumulator assignments
 				// inside the try body (common for break/continue lowering).
@@ -458,9 +463,15 @@ class ReduceWhileAccumulatorTransform {
 			case ERemoteCall(module, "reduce_while", args) if (isEnumModule(module)):
 				return transformReduceWhile(body);
 
-			case EBlock(exprs):
+			case EBlock(exprs) | EDo(exprs):
+				var isDo = switch (body.def) {
+					case EDo(_): true;
+					default: false;
+				};
 				// Process block expressions
 				var transformedExprs = [];
+				var blockPreserveAssignments = preserveAssignments
+					|| shouldPreserveAssignmentsInBlock(exprs, accVarNames, outerToAccAliases, resolveAccumulatorName);
 				// IMPORTANT:
 				// `accUpdates` is the mutable "thread" used to communicate accumulator updates to
 				// enclosing transforms (notably `branchToAccumulatorValue`). Copying here prevents
@@ -470,13 +481,14 @@ class ReduceWhileAccumulatorTransform {
 
 				for (i in 0...exprs.length) {
 					var expr = exprs[i];
+					var coreExpr = unwrapParens(expr);
 
 					// Check if this is an assignment to an accumulator variable
-					switch (expr.def) {
+					switch (coreExpr.def) {
 						case EReceiverEffect(effect):
 							var accNameEffect = resolveAccumulatorName(effect.receiver.name);
 							if (accNameEffect == null || effect.resultShape != UpdatedReceiverAndValue) {
-								var transformedEffect = transformBodyRecursive(expr, accVarNames, localUpdates, preserveAssignments, outerToAccAliases);
+								var transformedEffect = transformBodyRecursive(expr, accVarNames, localUpdates, blockPreserveAssignments, outerToAccAliases);
 								if (transformedEffect != null)
 									transformedExprs.push(transformedEffect);
 								continue;
@@ -489,17 +501,22 @@ class ReduceWhileAccumulatorTransform {
 									// otherwise a loop-local `i++` can update the outer `i` instead of the
 									// reducer accumulator `acc_i`.
 									var rewrittenUpdatedValue = rewriteAccumulatorVarRefs(updatedValue, effect.receiver.name, accNameEffect);
-									localUpdates.set(accNameEffect, rewrittenUpdatedValue);
-									if (preserveAssignments) transformedExprs.push(makeAST(EMatch(PVar(accNameEffect), rewrittenUpdatedValue)));
+									if (blockPreserveAssignments) {
+										localUpdates.remove(accNameEffect);
+										transformedExprs.push(makeAST(EMatch(PVar(accNameEffect), rewrittenUpdatedValue)));
+									} else {
+										localUpdates.set(accNameEffect, rewrittenUpdatedValue);
+									}
 								default:
-									var transformedEffect = transformBodyRecursive(expr, accVarNames, localUpdates, preserveAssignments, outerToAccAliases);
+									var transformedEffect = transformBodyRecursive(expr, accVarNames, localUpdates, blockPreserveAssignments,
+										outerToAccAliases);
 									if (transformedEffect != null) transformedExprs.push(transformedEffect);
 							}
 
 						case EMatch(PTuple([PVar(varName), PVar(valueName)]), {def: ETuple([updatedValue, expressionValue])}):
 							var accNameTuple = resolveAccumulatorName(varName);
 							if (accNameTuple == null) {
-								var transformedTuple = transformBodyRecursive(expr, accVarNames, localUpdates, preserveAssignments, outerToAccAliases);
+								var transformedTuple = transformBodyRecursive(expr, accVarNames, localUpdates, blockPreserveAssignments, outerToAccAliases);
 								if (transformedTuple != null)
 									transformedExprs.push(transformedTuple);
 								continue;
@@ -512,15 +529,19 @@ class ReduceWhileAccumulatorTransform {
 							// and thread the updated value through the reducer accumulator.
 							var rewrittenUpdatedValue = rewriteAccumulatorVarRefs(updatedValue, varName, accNameTuple);
 							var rewrittenExpressionValue = rewritePostfixValue(expressionValue, varName, accNameTuple);
-							localUpdates.set(accNameTuple, rewrittenUpdatedValue);
 
 							transformedExprs.push(makeAST(EMatch(PVar(valueName), rewrittenExpressionValue)));
-							if (preserveAssignments) transformedExprs.push(makeAST(EMatch(PVar(accNameTuple), rewrittenUpdatedValue)));
+							if (blockPreserveAssignments) {
+								localUpdates.remove(accNameTuple);
+								transformedExprs.push(makeAST(EMatch(PVar(accNameTuple), rewrittenUpdatedValue)));
+							} else {
+								localUpdates.set(accNameTuple, rewrittenUpdatedValue);
+							}
 
 						case EBinary(Match, {def: ETuple([{def: EVar(varName)}, {def: EVar(valueName)}])}, {def: ETuple([updatedValue, expressionValue])}):
 							var accNameTuple = resolveAccumulatorName(varName);
 							if (accNameTuple == null) {
-								var transformedTuple = transformBodyRecursive(expr, accVarNames, localUpdates, preserveAssignments, outerToAccAliases);
+								var transformedTuple = transformBodyRecursive(expr, accVarNames, localUpdates, blockPreserveAssignments, outerToAccAliases);
 								if (transformedTuple != null)
 									transformedExprs.push(transformedTuple);
 								continue;
@@ -531,45 +552,46 @@ class ReduceWhileAccumulatorTransform {
 							// loop-local `i++` updates the reducer accumulator, not the outer `i`.
 							var rewrittenUpdatedValue = rewriteAccumulatorVarRefs(updatedValue, varName, accNameTuple);
 							var rewrittenExpressionValue = rewritePostfixValue(expressionValue, varName, accNameTuple);
-							localUpdates.set(accNameTuple, rewrittenUpdatedValue);
 
 							transformedExprs.push(makeAST(EMatch(PVar(valueName), rewrittenExpressionValue)));
-							if (preserveAssignments) transformedExprs.push(makeAST(EMatch(PVar(accNameTuple), rewrittenUpdatedValue)));
+							if (blockPreserveAssignments) {
+								localUpdates.remove(accNameTuple);
+								transformedExprs.push(makeAST(EMatch(PVar(accNameTuple), rewrittenUpdatedValue)));
+							} else {
+								localUpdates.set(accNameTuple, rewrittenUpdatedValue);
+							}
 
 						case EMatch(PVar(varName), value):
 							var accName = resolveAccumulatorName(varName);
 							if (accName == null) {
-								var transformed = transformBodyRecursive(expr, accVarNames, localUpdates, preserveAssignments, outerToAccAliases);
+								var transformed = transformBodyRecursive(expr, accVarNames, localUpdates, blockPreserveAssignments, outerToAccAliases);
 								if (transformed != null)
 									transformedExprs.push(transformed);
 								continue;
 							}
-							// Store the update - we'll use it when we see the return tuple
 							var rewrittenValue = rewriteAliasedVarRefs(value);
-							localUpdates.set(accName, rewrittenValue);
 
-							#if debug_reduce_while_transform
-							#end
-
-							// ⚠️ FIX: If we're preserving assignments (inside main control flow), keep them
-							if (preserveAssignments) {
-								#if debug_reduce_while_transform
-								#end
+							if (blockPreserveAssignments) {
+								localUpdates.remove(accName);
 								transformedExprs.push(makeAST(EMatch(PVar(accName), rewrittenValue)));
+							} else {
+								// Store the update - we'll use it when we see the return tuple
+								localUpdates.set(accName, rewrittenValue);
 							}
-						// Otherwise, don't add the assignment to the output (will be merged into return tuple)
 						case EBinary(Match, {def: EVar(varName)}, value):
 							var accName2 = resolveAccumulatorName(varName);
 							if (accName2 == null) {
-								var transformed2 = transformBodyRecursive(expr, accVarNames, localUpdates, preserveAssignments, outerToAccAliases);
+								var transformed2 = transformBodyRecursive(expr, accVarNames, localUpdates, blockPreserveAssignments, outerToAccAliases);
 								if (transformed2 != null)
 									transformedExprs.push(transformed2);
 								continue;
 							}
 							var rewrittenValue2 = rewriteAliasedVarRefs(value);
-							localUpdates.set(accName2, rewrittenValue2);
-							if (preserveAssignments) {
+							if (blockPreserveAssignments) {
+								localUpdates.remove(accName2);
 								transformedExprs.push(makeAST(EBinary(Match, makeAST(EVar(accName2)), rewrittenValue2)));
+							} else {
+								localUpdates.set(accName2, rewrittenValue2);
 							}
 
 						case ETuple([atom, accTuple]):
@@ -579,7 +601,7 @@ class ReduceWhileAccumulatorTransform {
 								case EAtom(atom) if (atom == "cont" || atom == "halt"):
 									// Build new accumulator with updates
 									// IMPORTANT:
-									// When `preserveAssignments` is true, accumulator assignments were kept in the
+									// When `blockPreserveAssignments` is true, accumulator assignments were kept in the
 									// block (to preserve control-flow shapes). In that case the accumulator vars
 									// already hold the updated values, and substituting RHS expressions into the
 									// return tuple can silently change semantics:
@@ -588,8 +610,9 @@ class ReduceWhileAccumulatorTransform {
 									// would become:
 									//   {:cont, {acc_len + n}} -- double-add (incorrect)
 									// So only apply RHS-substitution when we *removed* the assignments.
-									var newAcc = preserveAssignments ? accTuple : applyAccumulatorUpdates(accTuple, accVarNames, localUpdates);
-									transformedExprs.push(makeAST(ETuple([makeAST(EAtom(atom)), newAcc])));
+									var newAcc = blockPreserveAssignments ? accTuple : applyAccumulatorUpdates(accTuple, accVarNames, localUpdates);
+									var updatedTuple = makeAST(ETuple([makeAST(EAtom(atom)), newAcc]));
+									transformedExprs.push(rewrapParens(expr, updatedTuple));
 
 								default:
 									transformedExprs.push(expr);
@@ -597,7 +620,7 @@ class ReduceWhileAccumulatorTransform {
 
 						default:
 							// Recursively transform other expressions
-							var transformed = transformBodyRecursive(expr, accVarNames, localUpdates, preserveAssignments, outerToAccAliases);
+							var transformed = transformBodyRecursive(expr, accVarNames, localUpdates, blockPreserveAssignments, outerToAccAliases);
 							// Only add non-null results
 							if (transformed != null) {
 								transformedExprs.push(transformed);
@@ -605,7 +628,8 @@ class ReduceWhileAccumulatorTransform {
 					}
 				}
 
-				return makeAST(EBlock(transformedExprs));
+				return isDo ? makeASTWithMeta(EDo(transformedExprs), body.metadata,
+					body.pos) : makeASTWithMeta(EBlock(transformedExprs), body.metadata, body.pos);
 
 			case ETuple([atom, accTuple]):
 				// Direct return of {:cont/:halt, accumulator}
@@ -761,11 +785,316 @@ class ReduceWhileAccumulatorTransform {
 	 * - `errors.push(message); continue;` keeps the `errors` rebind before the carrier throw.
 	 * - `{:halt, state}` remains a terminal reducer path.
 	 */
+	static function unwrapParens(node:ElixirAST):ElixirAST {
+		var current = node;
+		while (current != null && current.def != null) {
+			switch (current.def) {
+				case EParen(inner) if (inner != null):
+					current = inner;
+				default:
+					return current;
+			}
+		}
+		return current;
+	}
+
+	static function rewrapParens(original:ElixirAST, replacement:ElixirAST):ElixirAST {
+		if (original == null || original.def == null)
+			return replacement;
+		return switch (original.def) {
+			case EParen(inner):
+				makeASTWithMeta(EParen(rewrapParens(inner, replacement)), original.metadata, original.pos);
+			default:
+				replacement;
+		};
+	}
+
+	static function isDirectControlTuple(node:ElixirAST):Bool {
+		var core = unwrapParens(node);
+		if (core == null || core.def == null)
+			return false;
+		return switch (core.def) {
+			case ETuple([atom, _]):
+				switch (atom.def) {
+					case EAtom(a) if (a == "cont" || a == "halt"): true;
+					default: false;
+				}
+			default:
+				false;
+		};
+	}
+
+	static function resolveAccName(varName:String, accVarNames:Array<String>, outerToAccAliases:Map<String, String>):Null<String> {
+		if (varName == null)
+			return null;
+		if (accVarNames.indexOf(varName) >= 0)
+			return varName;
+		var baseVarName = varName.length > 1 && varName.charAt(0) == "_" ? varName.substr(1) : varName;
+		if (accVarNames.indexOf(baseVarName) >= 0)
+			return baseVarName;
+		if (outerToAccAliases != null && outerToAccAliases.exists(varName)) {
+			var mapped = outerToAccAliases.get(varName);
+			if (mapped != null && accVarNames.indexOf(mapped) >= 0)
+				return mapped;
+		}
+		if (outerToAccAliases != null && baseVarName != varName && outerToAccAliases.exists(baseVarName)) {
+			var mappedBase = outerToAccAliases.get(baseVarName);
+			if (mappedBase != null && accVarNames.indexOf(mappedBase) >= 0)
+				return mappedBase;
+		}
+		return null;
+	}
+
+	static function collectPatternAssignedAccumulators(pattern:EPattern, accVarNames:Array<String>, outerToAccAliases:Map<String, String>,
+			out:Map<String, Bool>):Void {
+		if (pattern == null)
+			return;
+		switch (pattern) {
+			case PVar(name):
+				var acc = resolveAccName(name, accVarNames, outerToAccAliases);
+				if (acc != null)
+					out.set(acc, true);
+			case PAlias(name, inner):
+				var acc = resolveAccName(name, accVarNames, outerToAccAliases);
+				if (acc != null)
+					out.set(acc, true);
+				collectPatternAssignedAccumulators(inner, accVarNames, outerToAccAliases, out);
+			case PTuple(elems) | PList(elems):
+				if (elems != null)
+					for (elem in elems)
+						collectPatternAssignedAccumulators(elem, accVarNames, outerToAccAliases, out);
+			case PCons(head, tail):
+				collectPatternAssignedAccumulators(head, accVarNames, outerToAccAliases, out);
+				collectPatternAssignedAccumulators(tail, accVarNames, outerToAccAliases, out);
+			case PMap(pairs):
+				if (pairs != null)
+					for (pair in pairs)
+						collectPatternAssignedAccumulators(pair.value, accVarNames, outerToAccAliases, out);
+			case PStruct(_, fields):
+				if (fields != null)
+					for (field in fields)
+						collectPatternAssignedAccumulators(field.value, accVarNames, outerToAccAliases, out);
+			case PBinary(segments):
+				if (segments != null)
+					for (seg in segments)
+						collectPatternAssignedAccumulators(seg.pattern, accVarNames, outerToAccAliases, out);
+			default:
+		}
+	}
+
+	static function collectLhsAssignedAccumulators(lhs:ElixirAST, accVarNames:Array<String>, outerToAccAliases:Map<String, String>,
+			out:Map<String, Bool>):Void {
+		if (lhs == null || lhs.def == null)
+			return;
+		switch (lhs.def) {
+			case EParen(inner):
+				collectLhsAssignedAccumulators(inner, accVarNames, outerToAccAliases, out);
+			case EVar(name):
+				var acc = resolveAccName(name, accVarNames, outerToAccAliases);
+				if (acc != null)
+					out.set(acc, true);
+			case ETuple(elems) | EList(elems):
+				if (elems != null)
+					for (elem in elems)
+						collectLhsAssignedAccumulators(elem, accVarNames, outerToAccAliases, out);
+			case EBinary(Match, left, right):
+				collectLhsAssignedAccumulators(left, accVarNames, outerToAccAliases, out);
+				collectLhsAssignedAccumulators(right, accVarNames, outerToAccAliases, out);
+			default:
+		}
+	}
+
+	static function collectAssignedAccumulators(node:ElixirAST, accVarNames:Array<String>, outerToAccAliases:Map<String, String>, out:Map<String, Bool>):Void {
+		if (node == null || node.def == null)
+			return;
+		switch (node.def) {
+			case EFn(_) | EDef(_, _, _, _) | EDefp(_, _, _, _):
+				return;
+			case EParen(inner):
+				collectAssignedAccumulators(inner, accVarNames, outerToAccAliases, out);
+			case EMatch(pattern, _):
+				collectPatternAssignedAccumulators(pattern, accVarNames, outerToAccAliases, out);
+			case EBinary(Match, lhs, _):
+				collectLhsAssignedAccumulators(lhs, accVarNames, outerToAccAliases, out);
+			case EReceiverEffect(effect) if (effect.resultShape == UpdatedReceiverAndValue):
+				var acc = resolveAccName(effect.receiver.name, accVarNames, outerToAccAliases);
+				if (acc != null)
+					out.set(acc, true);
+			case EBlock(exprs) | EDo(exprs):
+				if (exprs != null)
+					for (expr in exprs)
+						collectAssignedAccumulators(expr, accVarNames, outerToAccAliases, out);
+			case EIf(_, thenBranch, elseBranch):
+				collectAssignedAccumulators(thenBranch, accVarNames, outerToAccAliases, out);
+				if (elseBranch != null)
+					collectAssignedAccumulators(elseBranch, accVarNames, outerToAccAliases, out);
+			case EUnless(_, branch, elseBranch):
+				collectAssignedAccumulators(branch, accVarNames, outerToAccAliases, out);
+				if (elseBranch != null)
+					collectAssignedAccumulators(elseBranch, accVarNames, outerToAccAliases, out);
+			case ECase(_, branches):
+				if (branches != null)
+					for (branch in branches)
+						collectAssignedAccumulators(branch.body, accVarNames, outerToAccAliases, out);
+			case ECond(clauses):
+				if (clauses != null)
+					for (clause in clauses)
+						collectAssignedAccumulators(clause.body, accVarNames, outerToAccAliases, out);
+			case ETry(tryBody, rescueClauses, catchClauses, afterBlock, elseBlock):
+				collectAssignedAccumulators(tryBody, accVarNames, outerToAccAliases, out);
+				if (rescueClauses != null)
+					for (r in rescueClauses)
+						collectAssignedAccumulators(r.body, accVarNames, outerToAccAliases, out);
+				if (catchClauses != null)
+					for (c in catchClauses)
+						collectAssignedAccumulators(c.body, accVarNames, outerToAccAliases, out);
+				if (afterBlock != null)
+					collectAssignedAccumulators(afterBlock, accVarNames, outerToAccAliases, out);
+				if (elseBlock != null)
+					collectAssignedAccumulators(elseBlock, accVarNames, outerToAccAliases, out);
+			default:
+		}
+	}
+
+	/**
+	 * Decide whether accumulator assignments in `exprs` must stay materialized as Elixir rebindings
+	 * instead of being elided into a deferred `localUpdates` map.
+	 *
+	 * WHAT
+	 * - Returns true when any non-tuple statement in `exprs` owns a `try` or reducer control transfer
+	 *   (such as an early-return `if`/`case` producing `{:halt, {:__reflaxe_return__, ...}}` or
+	 *   `{:cont, ...}`), when the same accumulator is assigned twice, or when a later statement
+	 *   reads or branches on a previously assigned accumulator.
+	 *
+	 * WHY
+	 * - Nested `EIf`, `ECase`, and `ETry` with control transfers switch recursive traversal to
+	 *   `preserveAssignments = true` and skip `applyAccumulatorUpdates`. Eliding an earlier
+	 *   accumulator assignment before them drops the update silently (e.g. `n++; if (x > 5) return ...`).
+	 * - A subsequent condition, return expression, or second update that reads the accumulator
+	 *   likewise needs the binding materialized in source order.
+	 */
+	static function shouldPreserveAssignmentsInBlock(exprs:Array<ElixirAST>, accVarNames:Array<String>, outerToAccAliases:Map<String, String>,
+			resolveAccumulatorName:String->Null<String>):Bool {
+		if (exprs == null || exprs.length == 0)
+			return false;
+
+		var pendingAccs:Map<String, Bool> = new Map();
+		var pendingNames:Map<String, Bool> = new Map();
+		var hasPending = false;
+
+		function recordPending(accName:String, rawName:String):Void {
+			pendingAccs.set(accName, true);
+			pendingNames.set(accName, true);
+			if (rawName != null && rawName.length > 0)
+				pendingNames.set(rawName, true);
+			if (outerToAccAliases != null) {
+				for (outer => mapped in outerToAccAliases) {
+					if (mapped == accName)
+						pendingNames.set(outer, true);
+				}
+			}
+			hasPending = true;
+		}
+
+		function readsPending(node:ElixirAST):Bool {
+			if (!hasPending || node == null)
+				return false;
+			for (name in pendingNames.keys()) {
+				if (VarUseAnalyzer.stmtUsesVar(node, name))
+					return true;
+			}
+			return false;
+		}
+
+		for (expr in exprs) {
+			if (expr == null || expr.def == null)
+				continue;
+
+			var coreExpr = unwrapParens(expr);
+			if (coreExpr == null || coreExpr.def == null)
+				continue;
+
+			if (!isDirectControlTuple(coreExpr)) {
+				switch (coreExpr.def) {
+					case ETry(_, _, _, _, _):
+						return true;
+					default:
+						if (containsReducerControlTransfer(coreExpr))
+							return true;
+				}
+			}
+
+			var assignedAcc:Null<String> = null;
+			var assignedRaw:Null<String> = null;
+			var rhsToCheck:Null<ElixirAST> = null;
+			switch (coreExpr.def) {
+				case EReceiverEffect(effect) if (effect.resultShape == UpdatedReceiverAndValue):
+					var acc = resolveAccumulatorName(effect.receiver.name);
+					if (acc != null) {
+						assignedAcc = acc;
+						assignedRaw = effect.receiver.name;
+						rhsToCheck = effect.operation;
+					}
+				case EMatch(PTuple([PVar(varName), PVar(_)]), {def: ETuple([updatedValue, expressionValue])}):
+					var acc = resolveAccumulatorName(varName);
+					if (acc != null) {
+						assignedAcc = acc;
+						assignedRaw = varName;
+						rhsToCheck = makeAST(ETuple([updatedValue, expressionValue]));
+					}
+				case EBinary(Match, {def: ETuple([{def: EVar(varName)}, {def: EVar(_)}])}, {def: ETuple([updatedValue, expressionValue])}):
+					var acc = resolveAccumulatorName(varName);
+					if (acc != null) {
+						assignedAcc = acc;
+						assignedRaw = varName;
+						rhsToCheck = makeAST(ETuple([updatedValue, expressionValue]));
+					}
+				case EMatch(PVar(varName), value):
+					var acc = resolveAccumulatorName(varName);
+					if (acc != null) {
+						assignedAcc = acc;
+						assignedRaw = varName;
+						rhsToCheck = value;
+					}
+				case EBinary(Match, {def: EVar(varName)}, value):
+					var acc = resolveAccumulatorName(varName);
+					if (acc != null) {
+						assignedAcc = acc;
+						assignedRaw = varName;
+						rhsToCheck = value;
+					}
+				default:
+			}
+
+			if (assignedAcc != null) {
+				if (pendingAccs.exists(assignedAcc) || readsPending(rhsToCheck))
+					return true;
+				recordPending(assignedAcc, assignedRaw);
+			} else if (!isDirectControlTuple(coreExpr)) {
+				if (hasPending && readsPending(coreExpr))
+					return true;
+				var nestedWrites:Map<String, Bool> = new Map();
+				collectAssignedAccumulators(coreExpr, accVarNames, outerToAccAliases, nestedWrites);
+				var hadPendingBefore = hasPending;
+				for (writtenAcc in nestedWrites.keys()) {
+					if (hadPendingBefore)
+						return true;
+					recordPending(writtenAcc, writtenAcc);
+				}
+			}
+		}
+
+		return false;
+	}
+
 	static function containsReducerControlTransfer(node:ElixirAST):Bool {
-		if (node == null)
+		if (node == null || node.def == null)
 			return false;
 
 		switch (node.def) {
+			case EParen(inner):
+				return containsReducerControlTransfer(inner);
+
 			case ETuple([atom, _]):
 				// Check if this is a {:cont/:halt, acc} tuple
 				switch (atom.def) {
@@ -784,11 +1113,13 @@ class ReduceWhileAccumulatorTransform {
 						false;
 				};
 
-			case EBlock(exprs):
+			case EBlock(exprs) | EDo(exprs):
 				// Check if any expression in the block is a return tuple
-				for (expr in exprs) {
-					if (containsReducerControlTransfer(expr)) {
-						return true;
+				if (exprs != null) {
+					for (expr in exprs) {
+						if (containsReducerControlTransfer(expr)) {
+							return true;
+						}
 					}
 				}
 
@@ -799,11 +1130,47 @@ class ReduceWhileAccumulatorTransform {
 				if (elseBranch != null && containsReducerControlTransfer(elseBranch))
 					return true;
 
+			case EUnless(_, branch, elseBranch):
+				if (containsReducerControlTransfer(branch))
+					return true;
+				if (elseBranch != null && containsReducerControlTransfer(elseBranch))
+					return true;
+
 			case ECase(_, branches):
-				for (branch in branches) {
-					if (containsReducerControlTransfer(branch.body))
-						return true;
+				if (branches != null) {
+					for (branch in branches) {
+						if (containsReducerControlTransfer(branch.body))
+							return true;
+					}
 				}
+
+			case ECond(clauses):
+				if (clauses != null) {
+					for (clause in clauses) {
+						if (containsReducerControlTransfer(clause.body))
+							return true;
+					}
+				}
+
+			case ETry(tryBody, rescueClauses, catchClauses, afterBlock, elseBlock):
+				if (containsReducerControlTransfer(tryBody))
+					return true;
+				if (rescueClauses != null) {
+					for (r in rescueClauses) {
+						if (containsReducerControlTransfer(r.body))
+							return true;
+					}
+				}
+				if (catchClauses != null) {
+					for (c in catchClauses) {
+						if (containsReducerControlTransfer(c.body))
+							return true;
+					}
+				}
+				if (afterBlock != null && containsReducerControlTransfer(afterBlock))
+					return true;
+				if (elseBlock != null && containsReducerControlTransfer(elseBlock))
+					return true;
 
 			default:
 		}
@@ -828,64 +1195,11 @@ class ReduceWhileAccumulatorTransform {
 	static function checkForAccumulatorAssignments(node:ElixirAST, accVarNames:Array<String>, outerToAccAliases:Map<String, String>):Bool {
 		if (node == null)
 			return false;
-
-		switch (node.def) {
-			case EMatch(PVar(varName), _):
-				if (accVarNames.indexOf(varName) >= 0)
-					return true;
-				if (outerToAccAliases != null
-					&& outerToAccAliases.exists(varName)
-					&& accVarNames.indexOf(outerToAccAliases.get(varName)) >= 0)
-					return true;
-				return false;
-			case EBinary(Match, {def: EVar(varName)}, _):
-				if (accVarNames.indexOf(varName) >= 0)
-					return true;
-				if (outerToAccAliases != null
-					&& outerToAccAliases.exists(varName)
-					&& accVarNames.indexOf(outerToAccAliases.get(varName)) >= 0)
-					return true;
-				return false;
-			case EBlock(exprs):
-				for (expr in exprs) {
-					if (checkForAccumulatorAssignments(expr, accVarNames, outerToAccAliases)) {
-						return true;
-					}
-				}
-				return false;
-			case EDo(exprsDo):
-				for (exprDo in exprsDo) {
-					if (checkForAccumulatorAssignments(exprDo, accVarNames, outerToAccAliases))
-						return true;
-				}
-				return false;
-			case EIf(_, thenBranch, elseBranch):
-				return checkForAccumulatorAssignments(thenBranch, accVarNames, outerToAccAliases)
-					|| (elseBranch != null && checkForAccumulatorAssignments(elseBranch, accVarNames, outerToAccAliases));
-			case ECase(_, branches):
-				for (branch in branches)
-					if (checkForAccumulatorAssignments(branch.body, accVarNames, outerToAccAliases))
-						return true;
-				return false;
-			case ETry(tryBody, rescueClauses, catchClauses, afterBlock, elseBlock):
-				if (checkForAccumulatorAssignments(tryBody, accVarNames, outerToAccAliases))
-					return true;
-				if (rescueClauses != null)
-					for (r in rescueClauses)
-						if (checkForAccumulatorAssignments(r.body, accVarNames, outerToAccAliases))
-							return true;
-				if (catchClauses != null)
-					for (c in catchClauses)
-						if (checkForAccumulatorAssignments(c.body, accVarNames, outerToAccAliases))
-							return true;
-				if (afterBlock != null && checkForAccumulatorAssignments(afterBlock, accVarNames, outerToAccAliases))
-					return true;
-				if (elseBlock != null && checkForAccumulatorAssignments(elseBlock, accVarNames, outerToAccAliases))
-					return true;
-				return false;
-			default:
-				return false;
-		}
+		var written:Map<String, Bool> = new Map();
+		collectAssignedAccumulators(node, accVarNames, outerToAccAliases, written);
+		for (_ in written.keys())
+			return true;
+		return false;
 	}
 
 	/**
@@ -913,7 +1227,8 @@ class ReduceWhileAccumulatorTransform {
 		if (node == null)
 			return null;
 
-		switch (node.def) {
+		var core = unwrapParens(node);
+		switch (core.def) {
 			case EMatch(PVar(varName), _):
 				if (accVarNames.indexOf(varName) >= 0)
 					return varName;
@@ -999,18 +1314,20 @@ class ReduceWhileAccumulatorTransform {
 		if (node == null)
 			return null;
 
-		switch (node.def) {
+		var core = unwrapParens(node);
+		switch (core.def) {
 			case EMatch(PVar(name), value) if (name == varName):
 				return value;
 			case EBinary(Match, {def: EVar(name)}, value) if (name == varName):
 				return value;
-			case EBlock(exprs):
+			case EBlock(exprs) | EDo(exprs):
 				// Preserve any prefix statements required to compute the assigned value.
 				// We return a block that evaluates the prefix, then yields the RHS as the
 				// final expression (or yields the accumulator var unchanged if no assignment).
 				var prefix:Array<ElixirAST> = [];
 				for (expr in exprs) {
-					switch (expr.def) {
+					var coreExpr = unwrapParens(expr);
+					switch (coreExpr.def) {
 						case EMatch(PVar(name2), value2) if (name2 == varName):
 							return makeAST(EBlock(prefix.concat([value2])));
 						case EBinary(Match, {def: EVar(name3)}, value3) if (name3 == varName):

@@ -18,6 +18,7 @@ import reflaxe.elixir.ast.transformers.ShadowedInitAssignPruneTransforms;
 import reflaxe.elixir.ast.transformers.IfConstSimplifyTransforms;
 import reflaxe.elixir.ast.transformers.UnderscorePromoteByUseLateTransforms;
 import reflaxe.elixir.ast.transformers.CaseTupleBinderUnshadowTransforms;
+import reflaxe.elixir.ast.transformers.ReduceWhileAccumulatorTransform;
 
 /** Focused executable contracts for warning-producing upstream stdlib AST shapes. */
 @:nullSafety(Off)
@@ -61,6 +62,7 @@ class TestStdlibWarningTransforms {
 		testSimplifyProvableIsNilHandlesNullTryClauses();
 		testCaseBinderArgCollisionAvoidUnrewritableRefs();
 		testExportCallerReassignmentsPreservesTrailingBinaryMatch();
+		testReduceWhileAccumulatorPreservesPreControlTransferAssignments();
 
 		Sys.println("Stdlib warning transform contracts passed");
 		return macro null;
@@ -1249,6 +1251,154 @@ class TestStdlibWarningTransforms {
 		var earlyReturnPrinted = ElixirASTPrinter.printAST(reflaxe.elixir.ast.transformers.ReceiverEffectLoweringTransforms.pass(earlyReturnProbe));
 		if (earlyReturnPrinted.indexOf("reflaxe_call_value_") != -1 || earlyReturnPrinted.indexOf("(fn ->") != -1)
 			fail('block with early return must not be wrapped in caller-export IIFE; got:\n${earlyReturnPrinted}');
+	}
+
+	static function testReduceWhileAccumulatorPreservesPreControlTransferAssignments():Void {
+		var contTag = makeAST(EAtom(reflaxe.elixir.ast.naming.ElixirAtom.raw("__reflaxe_continue__")));
+		var retTag = makeAST(EAtom(reflaxe.elixir.ast.naming.ElixirAtom.raw("__reflaxe_return__")));
+
+		// 1. Accumulator update before an early-return `if` must remain materialized.
+		var incStmt = makeAST(EMatch(PVar("n_acc"), makeAST(EBinary(Add, makeAST(EVar("n_acc")), makeAST(EInteger(1))))));
+		var earlyReturnIf = makeAST(EIf(makeAST(EBinary(Greater, makeAST(EVar("x")), makeAST(EInteger(5)))),
+			makeAST(ETuple([makeAST(EAtom("halt")), makeAST(ETuple([retTag, makeAST(EString("no"))]))])),
+			makeAST(ETuple([makeAST(EAtom("cont")), makeAST(ETuple([contTag, makeAST(EVar("n_acc"))]))]))));
+		var earlyReturnLoop = makeAST(ERemoteCall(makeAST(EVar("Enum")), "reduce_while", [
+			makeAST(EVar("xs")),
+			makeAST(ETuple([contTag, makeAST(EVar("n"))])),
+			makeAST(EFn([
+				{
+					args: [PVar("x"), PTuple([PLiteral(contTag), PVar("n_acc")])],
+					guard: null,
+					body: makeAST(EBlock([incStmt, earlyReturnIf]))
+				}
+			]))
+		]));
+		var earlyReturnResult = ReduceWhileAccumulatorTransform.reduceWhileAccumulatorPass(earlyReturnLoop);
+		var earlyReturnPrinted = ElixirASTPrinter.printAST(earlyReturnResult);
+		if (earlyReturnPrinted.indexOf("n_acc = n_acc + 1") < 0)
+			fail("ReduceWhileAccumulatorTransform dropped n_acc = n_acc + 1 before early-return if: " + earlyReturnPrinted);
+
+		// 2. Sequential updates to the same accumulator before {:cont, acc} must both remain materialized.
+		var addStmt = makeAST(EMatch(PVar("total_acc"), makeAST(EBinary(Add, makeAST(EVar("total_acc")), makeAST(EVar("x"))))));
+		var mulStmt = makeAST(EMatch(PVar("total_acc"), makeAST(EBinary(Multiply, makeAST(EVar("total_acc")), makeAST(EInteger(2))))));
+		var seqLoop = makeAST(ERemoteCall(makeAST(EVar("Enum")), "reduce_while", [
+			makeAST(EVar("xs")),
+			makeAST(EVar("total")),
+			makeAST(EFn([
+				{
+					args: [PVar("x"), PVar("total_acc")],
+					guard: null,
+					body: makeAST(EBlock([
+						addStmt,
+						mulStmt,
+						makeAST(ETuple([makeAST(EAtom("cont")), makeAST(EVar("total_acc"))]))
+					]))
+				}
+			]))
+		]));
+		var seqResult = ReduceWhileAccumulatorTransform.reduceWhileAccumulatorPass(seqLoop);
+		var seqPrinted = ElixirASTPrinter.printAST(seqResult);
+		if (seqPrinted.indexOf("total_acc = total_acc + x") < 0 || seqPrinted.indexOf("total_acc = total_acc * 2") < 0)
+			fail("ReduceWhileAccumulatorTransform must preserve sequential updates to the same accumulator: " + seqPrinted);
+
+		// 3. A flat single update followed directly by {:cont, acc} keeps inline substitution.
+		var flatLoop = makeAST(ERemoteCall(makeAST(EVar("Enum")), "reduce_while", [
+			makeAST(EVar("xs")),
+			makeAST(EVar("n")),
+			makeAST(EFn([
+				{
+					args: [PVar("x"), PVar("n_acc")],
+					guard: null,
+					body: makeAST(EBlock([incStmt, makeAST(ETuple([makeAST(EAtom("cont")), makeAST(EVar("n_acc"))]))]))
+				}
+			]))
+		]));
+		var flatResult = ReduceWhileAccumulatorTransform.reduceWhileAccumulatorPass(flatLoop);
+		var flatPrinted = ElixirASTPrinter.printAST(flatResult);
+		if (flatPrinted.indexOf("{:cont, n_acc + 1}") < 0)
+			fail("ReduceWhileAccumulatorTransform should keep inline {:cont, n_acc + 1} for flat single-update blocks: " + flatPrinted);
+
+		// 4. Parenthesized control tuple after an update must still apply the update (never drop it).
+		var parenTupleLoop = makeAST(ERemoteCall(makeAST(EVar("Enum")), "reduce_while", [
+			makeAST(EVar("xs")),
+			makeAST(EVar("n")),
+			makeAST(EFn([
+				{
+					args: [PVar("x"), PVar("n_acc")],
+					guard: null,
+					body: makeAST(EBlock([
+						incStmt,
+						makeAST(EParen(makeAST(ETuple([makeAST(EAtom("cont")), makeAST(EVar("n_acc"))]))))
+					]))
+				}
+			]))
+		]));
+		var parenTupleResult = ReduceWhileAccumulatorTransform.reduceWhileAccumulatorPass(parenTupleLoop);
+		var parenTuplePrinted = ElixirASTPrinter.printAST(parenTupleResult);
+		if (parenTuplePrinted.indexOf("n_acc + 1") < 0)
+			fail("ReduceWhileAccumulatorTransform dropped n_acc + 1 before EParen({:cont, n_acc}): " + parenTuplePrinted);
+
+		// 5. EDo reducer body with early-return if must preserve the preceding assignment and EDo shape.
+		var doEarlyReturnLoop = makeAST(ERemoteCall(makeAST(EVar("Enum")), "reduce_while", [
+			makeAST(EVar("xs")),
+			makeAST(ETuple([contTag, makeAST(EVar("n"))])),
+			makeAST(EFn([
+				{
+					args: [PVar("x"), PTuple([PLiteral(contTag), PVar("n_acc")])],
+					guard: null,
+					body: makeAST(EDo([incStmt, earlyReturnIf]))
+				}
+			]))
+		]));
+		var doEarlyReturnResult = ReduceWhileAccumulatorTransform.reduceWhileAccumulatorPass(doEarlyReturnLoop);
+		var doEarlyReturnPrinted = ElixirASTPrinter.printAST(doEarlyReturnResult);
+		if (doEarlyReturnPrinted.indexOf("n_acc = n_acc + 1") < 0)
+			fail("ReduceWhileAccumulatorTransform dropped n_acc = n_acc + 1 inside EDo body: " + doEarlyReturnPrinted);
+
+		// 6. Nested EBlock accumulator write followed by a read must stay materialized.
+		var readAfterNested = makeAST(EMatch(PVar("y"), makeAST(EBinary(Add, makeAST(EVar("n_acc")), makeAST(EInteger(10))))));
+		var nestedWriteLoop = makeAST(ERemoteCall(makeAST(EVar("Enum")), "reduce_while", [
+			makeAST(EVar("xs")),
+			makeAST(EVar("n")),
+			makeAST(EFn([
+				{
+					args: [PVar("x"), PVar("n_acc")],
+					guard: null,
+					body: makeAST(EBlock([
+						makeAST(EBlock([incStmt])),
+						readAfterNested,
+						makeAST(ETuple([makeAST(EAtom("cont")), makeAST(EVar("n_acc"))]))
+					]))
+				}
+			]))
+		]));
+		var nestedWriteResult = ReduceWhileAccumulatorTransform.reduceWhileAccumulatorPass(nestedWriteLoop);
+		var nestedWritePrinted = ElixirASTPrinter.printAST(nestedWriteResult);
+		if (nestedWritePrinted.indexOf("n_acc = n_acc + 1") < 0)
+			fail("ReduceWhileAccumulatorTransform dropped nested EBlock write before later read: " + nestedWritePrinted);
+
+		// 7. Accumulator write before a tuple-pattern rebind must not clobber {:cont, {seen_acc}}.
+		var setSeen = makeAST(EMatch(PVar("seen_acc"), makeAST(EBoolean(true))));
+		var tupleRebind = makeAST(EMatch(PTuple([PVar("ok"), PVar("seen_acc")]), makeAST(ECall(null, "next_pair", []))));
+		var tupleOverwriteLoop = makeAST(ERemoteCall(makeAST(EVar("Enum")), "reduce_while", [
+			makeAST(EVar("xs")),
+			makeAST(ETuple([makeAST(EVar("seen"))])),
+			makeAST(EFn([
+				{
+					args: [PVar("x"), PTuple([PVar("seen_acc")])],
+					guard: null,
+					body: makeAST(EBlock([
+						setSeen,
+						tupleRebind,
+						makeAST(ETuple([makeAST(EAtom("cont")), makeAST(ETuple([makeAST(EVar("seen_acc"))]))]))
+					]))
+				}
+			]))
+		]));
+		var tupleOverwriteResult = ReduceWhileAccumulatorTransform.reduceWhileAccumulatorPass(tupleOverwriteLoop);
+		var tupleOverwritePrinted = ElixirASTPrinter.printAST(tupleOverwriteResult);
+		if (tupleOverwritePrinted.indexOf("{:cont, {true}}") >= 0 || tupleOverwritePrinted.indexOf("{:cont, {seen_acc}}") < 0)
+			fail("ReduceWhileAccumulatorTransform clobbered tuple-rebound accumulator in {:cont, {seen_acc}}: " + tupleOverwritePrinted);
 	}
 
 	static function assertNode(actual:ElixirASTNode, expectedDef:ElixirASTDef, message:String):Void {
