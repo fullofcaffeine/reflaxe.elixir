@@ -48,13 +48,9 @@ defmodule Main do
     results = []
     {_j, _results} = Enum.reduce_while(Stream.iterate(0, fn n -> n + 1 end), {j, results}, fn _, {acc_j, acc_results} ->
       try do
-        if (acc_j < 3) do
-          acc_results = [acc_j | acc_results]
-          acc_j = acc_j + 1
-          {:cont, {acc_j, acc_results}}
-        else
-          {:halt, {acc_j, Enum.reverse(acc_results)}}
-        end
+        acc_results = [acc_j | acc_results]
+        acc_j = acc_j + 1
+        if (acc_j < 3), do: {:cont, {acc_j, acc_results}}, else: {:halt, {acc_j, Enum.reverse(acc_results)}}
       catch
         :throw, {:break, break_state} ->
           {:halt, break_state}

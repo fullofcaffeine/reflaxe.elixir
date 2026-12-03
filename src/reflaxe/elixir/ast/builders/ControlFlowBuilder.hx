@@ -1004,11 +1004,19 @@ class ControlFlowBuilder {
 	 *
 	 * Regression fixture: `regression/short_circuit_condition_assignment`.
 	 */
-	static function buildIfKeepingTestBindings(condition:ElixirAST, thenBranch:ElixirAST, elseBranch:Null<ElixirAST>):ElixirASTDef {
+	public static function buildIfKeepingTestBindings(condition:ElixirAST, thenBranch:ElixirAST, elseBranch:Null<ElixirAST>):ElixirASTDef {
 		var test = withoutParentheses(condition);
 		if (!testBindsInShortCircuitScope(test))
 			return EIf(condition, thenBranch, elseBranch);
 		return switch (test.def) {
+			case EBlock(stmts) if (stmts != null && stmts.length > 0):
+				var prefix = stmts.slice(0, stmts.length - 1);
+				prefix.push(makeAST(buildIfKeepingTestBindings(stmts[stmts.length - 1], thenBranch, elseBranch)));
+				EBlock(prefix);
+			case EDo(stmts) if (stmts != null && stmts.length > 0):
+				var prefix = stmts.slice(0, stmts.length - 1);
+				prefix.push(makeAST(buildIfKeepingTestBindings(stmts[stmts.length - 1], thenBranch, elseBranch)));
+				EDo(prefix);
 			case EBinary(And | AndAlso, left, right):
 				buildIfKeepingTestBindings(left, makeAST(buildIfKeepingTestBindings(right, thenBranch, elseBranch)), elseBranch);
 			case EBinary(Or | OrElse, left, right):
@@ -1023,8 +1031,9 @@ class ControlFlowBuilder {
 
 	/**
 	 * Returns true when `test` binds a variable in a place that Elixir does not
-	 * export: on the right side of `and`, `or`, `&&` or `||`, also below `not`
-	 * and on the left side of another such operator.
+	 * export: on the right side of `and`, `or`, `&&` or `||`, also below `not`,
+	 * inside a block-valued condition (`{ var idx = i; ... }`), and on the left
+	 * side of another such operator.
 	 *
 	 * In `a and (v = f()) > 0` the match is on the right side, so `v` is not
 	 * visible after the test. In `(v = f()) > 0 and a` it is on the left side,
@@ -1033,6 +1042,11 @@ class ControlFlowBuilder {
 	static function testBindsInShortCircuitScope(test:ElixirAST):Bool {
 		var operand = withoutParentheses(test);
 		return switch (operand.def) {
+			case EBlock(stmts) | EDo(stmts) if (stmts != null && stmts.length > 0):
+				for (i in 0...stmts.length - 1)
+					if (conditionBindsVariable(stmts[i]))
+						return true;
+				testBindsInShortCircuitScope(stmts[stmts.length - 1]);
 			case EBinary(And | AndAlso | Or | OrElse, left, right): conditionBindsVariable(right) || testBindsInShortCircuitScope(left);
 			case EUnary(Not, negated):
 				testBindsInShortCircuitScope(negated);
@@ -1064,7 +1078,8 @@ class ControlFlowBuilder {
 	 * builder uses this check to keep binding tests as nested `if` expressions.
 	 *
 	 * Anonymous functions have their own scope, so a match inside one does not
-	 * count.
+	 * count. Single-use compiler dispatch receiver temps (`reflaxe_dispatch_receiver_*`)
+	 * stay local to their call block, though their RHS is still inspected for user bindings.
 	 */
 	static function conditionBindsVariable(condition:ElixirAST):Bool {
 		var binds = false;
@@ -1074,7 +1089,13 @@ class ControlFlowBuilder {
 			switch (node.def) {
 				case EFn(_):
 					return;
-				case EMatch(_, _) | EBinary(Match, _, _):
+				case EMatch(PVar(name), rhs) if (StringTools.startsWith(name, "reflaxe_dispatch_receiver_")):
+					visit(rhs);
+					return;
+				case EBinary(Match, {def: EVar(name)}, rhs) if (StringTools.startsWith(name, "reflaxe_dispatch_receiver_")):
+					visit(rhs);
+					return;
+				case EMatch(_, _) | EBinary(Match, _, _) | EReceiverEffect(_):
 					binds = true;
 					return;
 				default:

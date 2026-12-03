@@ -124,6 +124,26 @@ class LocalAssignUnusedUnderscoreScopedTransforms {
 			case EDo(stmts):
 				makeASTWithMeta(EDo(rewriteStatementsInBlock(stmts, scope, usedAfterScope)), node.metadata, node.pos);
 
+			case EIf(cond, thenBranch, elseBranch):
+				var condUsedAfter = cloneScope(usedAfterScope);
+				collectIncomingReads(thenBranch, condUsedAfter);
+				if (elseBranch != null)
+					collectIncomingReads(elseBranch, condUsedAfter);
+				var newCond = rewriteWithScope(cond, scope, condUsedAfter);
+				var newThen = rewriteWithScope(thenBranch, cloneScope(scope), usedAfterScope);
+				var newElse = elseBranch != null ? rewriteWithScope(elseBranch, cloneScope(scope), usedAfterScope) : null;
+				makeASTWithMeta(EIf(newCond, newThen, newElse), node.metadata, node.pos);
+
+			case EUnless(cond, body, elseBranch):
+				var condUsedAfter = cloneScope(usedAfterScope);
+				collectIncomingReads(body, condUsedAfter);
+				if (elseBranch != null)
+					collectIncomingReads(elseBranch, condUsedAfter);
+				var newCond = rewriteWithScope(cond, scope, condUsedAfter);
+				var newBody = rewriteWithScope(body, cloneScope(scope), usedAfterScope);
+				var newElse = elseBranch != null ? rewriteWithScope(elseBranch, cloneScope(scope), usedAfterScope) : null;
+				makeASTWithMeta(EUnless(newCond, newBody, newElse), node.metadata, node.pos);
+
 			case ECase(expr, clauses):
 				var newExpr = rewriteWithScope(expr, scope, usedAfterScope);
 				var newClauses = rewriteClauses(clauses, scope, usedAfterScope);
