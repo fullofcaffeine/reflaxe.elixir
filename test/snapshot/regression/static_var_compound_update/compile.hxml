@@ -1,0 +1,10 @@
+-cp .
+-cp ../../../../src
+-cp ../../../../std
+-cp ../../../../std/elixir/_std
+-cp ../../../../vendor/reflaxe/src
+-D reflaxe=4.0.0-beta
+-D reflaxe_runtime
+-D elixir_output=out
+--macro reflaxe.elixir.CompilerInit.Start()
+-main Main

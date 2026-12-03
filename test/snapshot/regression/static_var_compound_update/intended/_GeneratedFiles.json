@@ -1,0 +1,156 @@
+{
+	"filesGenerated": [
+		"type.ex",
+		"sys.ex",
+		"string_tools.ex",
+		"std.ex",
+		"reflaxe/exception.ex",
+		"reflaxe/elixir/runtime/standard_output.ex",
+		"reflaxe/elixir/runtime/standard_input.ex",
+		"reflaxe/elixir/haxe_throw.ex",
+		"reflaxe/elixir/haxe_int.ex",
+		"reflaxe/elixir/haxe_float.ex",
+		"main.ex",
+		"int_iterator.ex",
+		"haxe/iterators/string_key_value_iterator.ex",
+		"haxe/iterators/string_iterator.ex",
+		"haxe/iterators/array_key_value_iterator.ex",
+		"haxe/iterators/array_iterator.ex",
+		"haxe/io/output.ex",
+		"haxe/io/input.ex",
+		"haxe/io/fp_helper.ex",
+		"haxe/io/error.ex",
+		"haxe/io/eof.ex",
+		"haxe/io/encoding.ex",
+		"haxe/io/bytes_buffer.ex",
+		"haxe/io/bytes.ex",
+		"haxe/int64_helper.ex",
+		"haxe/exceptions/pos_exception.ex",
+		"haxe/exceptions/not_implemented_exception.ex",
+		"haxe/_call_stack/call_stack_impl_.ex",
+		"counter.ex"
+	],
+	"protocol": "reflaxe-elixir/generated-output",
+	"id": 1,
+	"wasCached": false,
+	"version": 2,
+	"ownedFiles": [
+		{
+			"path": "counter.ex",
+			"sha256": "d495cea083186f5a17100670279223f03d12f2c25a871e195fd70bcf1b8a1b64"
+		},
+		{
+			"path": "haxe/_call_stack/call_stack_impl_.ex",
+			"sha256": "c77b161d05e1094665a37413ce6e0af07159fcdbc2f2cd20c19ceec25be5d818"
+		},
+		{
+			"path": "haxe/exceptions/not_implemented_exception.ex",
+			"sha256": "1626a1b4284a0b7534ead4d0fb87bb1c11bb0675ed467ffe2c3ec94706733863"
+		},
+		{
+			"path": "haxe/exceptions/pos_exception.ex",
+			"sha256": "1bf19747702bbde341c3a92e2fc6f137f2e04508952fc452a0ae73aa61b2b1dd"
+		},
+		{
+			"path": "haxe/int64_helper.ex",
+			"sha256": "0643b886c61627b39d0d5d821e77f1b19a77dbc5c5065864c1e69e6a5656054b"
+		},
+		{
+			"path": "haxe/io/bytes.ex",
+			"sha256": "11425e6fd7aa22effb29f0185cbdaa5dc1b22853a2f4d3fdba1427f096dc2aa4"
+		},
+		{
+			"path": "haxe/io/bytes_buffer.ex",
+			"sha256": "0962445091a69c1e1334a2925e6e6ccd39bd1cc179c50ef0f137adfcd1feadbd"
+		},
+		{
+			"path": "haxe/io/encoding.ex",
+			"sha256": "aed9a161edd05cdbf4dd2f3c14646b8d615b3d3b783c31543cfdc4c337bb55d3"
+		},
+		{
+			"path": "haxe/io/eof.ex",
+			"sha256": "209a67120806bddd55fd2677ef52bc750f52e377be130a1bc58a9c73edcdd967"
+		},
+		{
+			"path": "haxe/io/error.ex",
+			"sha256": "5eba0b04b02433b84f6c421a2b5af49845386b9e549c4fb3d862f57b18ce16c0"
+		},
+		{
+			"path": "haxe/io/fp_helper.ex",
+			"sha256": "5a654064f9fdd84290acc42f14b75158ae20de2f9ee2ea2de8c0fcaf0b017b4c"
+		},
+		{
+			"path": "haxe/io/input.ex",
+			"sha256": "ce7ae7dcfe6a446ab144615f48374c7290e33a84f196cdfc92c35fa5c408a10e"
+		},
+		{
+			"path": "haxe/io/output.ex",
+			"sha256": "b04b4b74b345ba5721c316763f0ae3b5b20e29f422081904a191661ec39c218b"
+		},
+		{
+			"path": "haxe/iterators/array_iterator.ex",
+			"sha256": "3186b41d2124063a790c08804f1bfb9c3a7508de7f6a99ad2cdb1687f1c2b82d"
+		},
+		{
+			"path": "haxe/iterators/array_key_value_iterator.ex",
+			"sha256": "7c2a5a2cc281bb9a1c5ed1bb56e351bdb68b53a7d048fa70decc5bfdd527419e"
+		},
+		{
+			"path": "haxe/iterators/string_iterator.ex",
+			"sha256": "20bd3ff0fd134f5e8a6fac6c24d0c2fa555806e7b3e48aa6faa6aacc71f21298"
+		},
+		{
+			"path": "haxe/iterators/string_key_value_iterator.ex",
+			"sha256": "351d0ee44f673cfdf517a8a9d3bbcd476890675cc07f59c2065a52c7750c5ea8"
+		},
+		{
+			"path": "int_iterator.ex",
+			"sha256": "ccad9bbf2c0dd81202fc7919321d15c91c990aa36d882b399c22e7d05f27d40c"
+		},
+		{
+			"path": "main.ex",
+			"sha256": "933a2d1278577d2980e95523936f59382a4c160a67e41135fbea4cfee45b6805"
+		},
+		{
+			"path": "reflaxe/elixir/haxe_float.ex",
+			"sha256": "6786d5bfb513f44365615186bd6c8f2589222501729873f517d82d2ee23822f4"
+		},
+		{
+			"path": "reflaxe/elixir/haxe_int.ex",
+			"sha256": "61392d67ec3807b64ea717b125498909d6fb903f8600b77dc18a17a65a955515"
+		},
+		{
+			"path": "reflaxe/elixir/haxe_throw.ex",
+			"sha256": "4118c571eee08edcfc6d1e167f0bcb2174d66c903266acd8fa8bb116b60f25b0"
+		},
+		{
+			"path": "reflaxe/elixir/runtime/standard_input.ex",
+			"sha256": "ff4b2895ee62102003e5de9528431485ef1b6ea0bcc694ecf5187f277f0672d6"
+		},
+		{
+			"path": "reflaxe/elixir/runtime/standard_output.ex",
+			"sha256": "5ed341db9d972fa4ba4fb8d3f853e0d841be88bad852322a0c22ca23b9375ae9"
+		},
+		{
+			"path": "reflaxe/exception.ex",
+			"sha256": "0a933096bd71c3832467fc32117c622f2f3bea788bb303dd07873603cf2257ee"
+		},
+		{
+			"path": "std.ex",
+			"sha256": "8a84e0a9ac56b570713a432d5e9d2de5bc2a0cb19aacdc3a80284a6a439bcf97"
+		},
+		{
+			"path": "string_tools.ex",
+			"sha256": "5caed888cea7f9daa26268cf69a0ef1a5945014bd506a36e60ee998015baac6f"
+		},
+		{
+			"path": "sys.ex",
+			"sha256": "5f69862e2b785964668eda9171c65d7e01803f8d3492e3588957799d810f7c32"
+		},
+		{
+			"path": "type.ex",
+			"sha256": "7050c5def57907bbb793022fe8e1bf8d07865bcab165fff31af4e14b05bbab2b"
+		}
+	],
+	"generation": "6e12d52307cc189c783b93ad9b2a2a4be5ae0949417245b953da464c94d59cfa"
+}
