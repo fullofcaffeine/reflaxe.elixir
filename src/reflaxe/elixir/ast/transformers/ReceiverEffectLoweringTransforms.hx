@@ -568,6 +568,9 @@ class ReceiverEffectLoweringTransforms {
 			return {prelude: [], value: rebuild(flattened)};
 
 		if (!sawPrelude) {
+			if (finalUse == Discarded || containsEarlyReturn(flattened))
+				return {prelude: [], value: rebuild(flattened)};
+
 			var callerReassignments = callerVisibleReassignmentNames(flattened);
 			if (callerReassignments.length == 0)
 				return {prelude: [], value: rebuild(flattened)};
@@ -620,11 +623,14 @@ class ReceiverEffectLoweringTransforms {
 	 * while the emitted pattern supplies the final Elixir variable name.
 	 */
 	static function callerVisibleReassignmentNames(statements:Array<ElixirAST>):Array<String> {
+		if (statements == null || statements.length < 2)
+			return [];
+
 		var declaredHere:Map<String, Bool> = new Map();
 		var seen:Map<String, Bool> = new Map();
 		var result:Array<String> = [];
 
-		for (i in 0...statements.length - 1) {
+		for (i in 0...statements.length) {
 			var statement = statements[i];
 			var binder = directBinderName(statement);
 			if (binder == null)
@@ -648,8 +654,24 @@ class ReceiverEffectLoweringTransforms {
 	static function exportCallerReassignments(statements:Array<ElixirAST>, names:Array<String>):ExprPlan {
 		var valueName = 'reflaxe_call_value_${tempCounter++}';
 		var innerStatements = statements.slice(0, statements.length - 1);
+		var lastStatement = statements[statements.length - 1];
+		var unwrappedLast = unwrapParens(lastStatement);
+		var lastValue:ElixirAST = switch (unwrappedLast != null ? unwrappedLast.def : null) {
+			case EMatch(PVar(lhs), _) | EBinary(Match, {def: EVar(lhs)}, _) if (lhs != null && lhs.length > 0 && !StringTools.startsWith(lhs, "_")):
+				// Execute a trailing reassignment before building the exported tuple so
+				// every exported variable reads its post-assignment value and downstream
+				// tuple-assignment extraction or nested-assign collapse never drops the binding.
+				innerStatements.push(unwrappedLast);
+				makeAST(EVar(lhs));
+			case _ if (containsMatchOrReassignment(lastStatement)):
+				var innerValueName = 'reflaxe_call_value_${tempCounter++}';
+				innerStatements.push(makeAST(EMatch(PVar(innerValueName), lastStatement)));
+				makeAST(EVar(innerValueName));
+			default:
+				lastStatement;
+		};
 		var tupleValues = [for (name in names) makeAST(EVar(name))];
-		tupleValues.push(statements[statements.length - 1]);
+		tupleValues.push(lastValue);
 		innerStatements.push(makeAST(ETuple(tupleValues)));
 
 		var body = makeAST(EBlock(innerStatements));
@@ -663,17 +685,94 @@ class ReceiverEffectLoweringTransforms {
 		};
 	}
 
+	static function unwrapParens(node:ElixirAST):Null<ElixirAST> {
+		var current = node;
+		while (current != null && current.def != null) {
+			switch (current.def) {
+				case EParen(inner):
+					current = inner;
+				default:
+					return current;
+			}
+		}
+		return current;
+	}
+
+	static function containsEarlyReturn(statements:Array<ElixirAST>):Bool {
+		if (statements == null || statements.length == 0)
+			return false;
+		var found = false;
+		function scan(node:ElixirAST):Void {
+			if (found || node == null || node.def == null)
+				return;
+			switch (node.def) {
+				case EFn(_) | EDef(_, _, _, _) | EDefp(_, _, _, _):
+					return;
+				default:
+			}
+			if (node.metadata != null && node.metadata.fromReturn == true) {
+				found = true;
+				return;
+			}
+			reflaxe.elixir.ast.ElixirASTTransformer.iterateAST(node, scan);
+		}
+		for (statement in statements) {
+			scan(statement);
+			if (found)
+				return true;
+		}
+		return false;
+	}
+
+	static function containsMatchOrReassignment(node:ElixirAST):Bool {
+		if (node == null || node.def == null)
+			return false;
+		var found = false;
+		function scan(current:ElixirAST):Void {
+			if (found || current == null || current.def == null)
+				return;
+			switch (current.def) {
+				case EMatch(_, _) | EBinary(Match, _, _):
+					found = true;
+					return;
+				case EFn(_) | EDef(_, _, _, _) | EDefp(_, _, _, _):
+					// Bindings inside an anonymous function are scoped to the closure, not the enclosing IIFE.
+					return;
+				default:
+			}
+			reflaxe.elixir.ast.ElixirASTTransformer.iterateAST(current, scan);
+		}
+		scan(node);
+		return found;
+	}
+
 	static function directBinderName(statement:ElixirAST):Null<String> {
-		return switch (statement.def) {
+		var unwrapped = unwrapParens(statement);
+		if (unwrapped == null || unwrapped.def == null)
+			return null;
+		return switch (unwrapped.def) {
 			case EMatch(PVar(name), _): name;
+			case EBinary(Match, {def: EVar(name)}, _): name;
 			default: null;
 		}
 	}
 
+	static function sourceExprOf(statement:ElixirAST):Null<TypedExpr> {
+		if (statement == null)
+			return null;
+		if (statement.metadata != null && statement.metadata.sourceExpr != null)
+			return statement.metadata.sourceExpr;
+		var unwrapped = unwrapParens(statement);
+		if (unwrapped != null && unwrapped != statement && unwrapped.metadata != null)
+			return unwrapped.metadata.sourceExpr;
+		return null;
+	}
+
 	static function isSourceLocalDeclaration(statement:ElixirAST):Bool {
-		if (statement == null || statement.metadata == null || statement.metadata.sourceExpr == null)
+		var sourceExpr = sourceExprOf(statement);
+		if (sourceExpr == null)
 			return false;
-		return switch (statement.metadata.sourceExpr.expr) {
+		return switch (sourceExpr.expr) {
 			case TVar(_, _): true;
 			default: false;
 		}
@@ -699,7 +798,8 @@ class ReceiverEffectLoweringTransforms {
 	}
 
 	static function isSourceLocalReassignment(statement:ElixirAST):Bool {
-		if (statement == null || statement.metadata == null || statement.metadata.sourceExpr == null)
+		var sourceExpr = sourceExprOf(statement);
+		if (sourceExpr == null)
 			return false;
 
 		function isLocalTarget(expr:TypedExpr):Bool {
@@ -715,7 +815,7 @@ class ReceiverEffectLoweringTransforms {
 			}
 		}
 
-		return switch (statement.metadata.sourceExpr.expr) {
+		return switch (sourceExpr.expr) {
 			case TBinop(OpAssign, lhs, _) | TBinop(OpAssignOp(_), lhs, _):
 				isLocalTarget(lhs);
 			default:
