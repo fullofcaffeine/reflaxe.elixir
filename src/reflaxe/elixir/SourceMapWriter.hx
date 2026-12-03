@@ -7,7 +7,9 @@
 package reflaxe.elixir;
 
 #if (macro || reflaxe_runtime)
+import haxe.macro.Context;
 import haxe.macro.Expr.Position;
+import sys.FileSystem;
 import sys.io.File;
 import haxe.Json;
 
@@ -57,6 +59,11 @@ class SourceMapWriter {
 	// Last position that was mapped (for debugging)
 	private var lastMappedPos:Null<Position> = null;
 
+	// Per-writer cache of 0-based codepoint line-start offsets keyed by resolved
+	// source file path, avoiding Haxe's server-global Lexer line table when
+	// multiple workspaces share a compilation server with identical relative paths.
+	private var lineStartsByFile:Map<String, Null<Array<Int>>> = new Map();
+
 	/**
 	 * Create a new source map writer for the specified generated file
 	 * @param generatedFile Path to the generated .ex file
@@ -80,10 +87,12 @@ class SourceMapWriter {
 
 		lastMappedPos = pos;
 
-		var sourceFile = pos.getFile();
+		var posInfos = Context.getPosInfos(pos);
+		var sourceFile = posInfos.file;
 		var sourceIndex = getOrCreateSourceIndex(sourceFile);
-		var sourceLine = pos.line() - 1; // Convert to 0-based
-		var sourceColumn = pos.column();
+		var resolved = resolveLineAndColumn(pos, posInfos.file, posInfos.min);
+		var sourceLine = resolved.line; // 0-based
+		var sourceColumn = resolved.column; // 1-based, matching PositionTools.toLocation
 
 		// Add comma separator if not the first mapping
 		if (printComma) {
@@ -192,6 +201,66 @@ class SourceMapWriter {
 		File.saveContent(sourceMapPath, renderSourceMap());
 
 		return sourceMapPath;
+	}
+
+	/**
+	 * Resolves a 0-based line and 1-based column from the actual file on disk
+	 * relative to the active request's working directory, matching
+	 * `PositionTools.toLocation` semantics while staying isolated from Haxe's
+	 * server-global Lexer line table across workspaces.
+	 */
+	private function resolveLineAndColumn(pos:Position, file:String, offset:Int):{line:Int, column:Int} {
+		if (file != null && file.length > 0 && offset >= 0) {
+			var lineStarts = getLineStarts(file);
+			if (lineStarts != null && lineStarts.length > 0) {
+				var low = 0;
+				var high = lineStarts.length - 1;
+				while (low < high) {
+					var mid = (low + high + 1) >> 1;
+					if (lineStarts[mid] <= offset) {
+						low = mid;
+					} else {
+						high = mid - 1;
+					}
+				}
+				return {line: low, column: (offset - lineStarts[low]) + 1};
+			}
+		}
+		return {line: pos.line() - 1, column: pos.column()};
+	}
+
+	private function getLineStarts(file:String):Null<Array<Int>> {
+		var resolvedPath = try FileSystem.fullPath(file) catch (_:haxe.Exception) null;
+		if (resolvedPath == null)
+			return null;
+		if (lineStartsByFile.exists(resolvedPath))
+			return lineStartsByFile.get(resolvedPath);
+		var starts:Null<Array<Int>> = try {
+			if (!FileSystem.exists(resolvedPath) || FileSystem.isDirectory(resolvedPath)) {
+				null;
+			} else {
+				var content = File.getContent(resolvedPath);
+				var len = content.length;
+				var offsets = [0];
+				var i = 0;
+				while (i < len) {
+					var code = StringTools.fastCodeAt(content, i);
+					if (code == 10) {
+						offsets.push(i + 1);
+					} else if (code == 13) {
+						if (i + 1 < len && StringTools.fastCodeAt(content, i + 1) == 10)
+							i++;
+						offsets.push(i + 1);
+					}
+					i++;
+				}
+				offsets;
+			}
+		} catch (_:haxe.Exception) {
+			null;
+		};
+		lineStartsByFile.set(resolvedPath, starts);
+		return starts;
 	}
 
 	/**
