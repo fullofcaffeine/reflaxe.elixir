@@ -87,7 +87,7 @@ class ReduceCanonicalize {
 		inline function isAlias(name:String):Bool {
 			return name == accName || ReduceAccAliasUnifyTransforms.isAccumulatorAlias(body, name, binderName);
 		}
-		return ElixirASTTransformer.transformNode(body, function(x:ElixirAST):ElixirAST {
+		return ElixirASTTransformer.transformNodeUntil(body, function(x:ElixirAST):ElixirAST {
 			return switch (x.def) {
 				// lhs = Enum.concat(lhs, list) → acc = Enum.concat(acc, list)
 				case EBinary(Match, left, {def: ERemoteCall(_, "concat", cargs)}) if (accName != null && cargs != null && cargs.length == 2):
@@ -114,6 +114,9 @@ class ReduceCanonicalize {
 				default:
 					x;
 			}
+		}, x -> switch (x.def) {
+			case EFn(_): true;
+			default: false;
 		});
 	}
 
