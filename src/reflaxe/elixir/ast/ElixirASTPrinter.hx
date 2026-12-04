@@ -1285,14 +1285,14 @@ class ElixirASTPrinter {
 						var key = print(p.key, 0);
 						var value = p.value;
 
-						// Check if value is an inline if-else that needs parentheses
+						// Check if value is an inline if-else (or match whose RHS is one) that needs parentheses
 						var valueStr = switch (value.def) {
 							case EBlock(exprs) if (exprs.length > 1):
 								// Fallback: ensure single expression in map field
 								// Wrap multi-statement block in zero-arity anonymous function call
 								wrapIifeBody(print(value, 0));
-							case EIf(cond, thenBranch, elseBranch) if (elseBranch != null && isSimpleExpression(thenBranch) && isSimpleExpression(elseBranch)):
-								// Wrap inline if-else in parentheses for map context
+							case _ if (isInlineIfOrMatchInlineIf(value)):
+								// Wrap inline if-else (or inline match to one) in parentheses for map context
 								'(' + print(value, 0) + ')';
 							case _:
 								print(value, 0);
@@ -1325,13 +1325,13 @@ class ElixirASTPrinter {
 					for (f in fields) {
 						var value = f.value;
 
-						// Check if value is an inline if-else that needs parentheses
+						// Check if value is an inline if-else (or match whose RHS is one) that needs parentheses
 						var valueStr = switch (value.def) {
 							case EBlock(exprs) if (exprs.length > 1):
 								// Fallback for multi-statement in struct field
 								wrapIifeBody(print(value, 0));
-							case EIf(cond, thenBranch, elseBranch) if (elseBranch != null && isSimpleExpression(thenBranch) && isSimpleExpression(elseBranch)):
-								// Wrap inline if-else in parentheses for struct context
+							case _ if (isInlineIfOrMatchInlineIf(value)):
+								// Wrap inline if-else (or inline match to one) in parentheses for struct context
 								'(' + print(value, 0) + ')';
 							case _:
 								print(value, 0);
@@ -1347,12 +1347,12 @@ class ElixirASTPrinter {
 					for (f in fields) {
 						var value = f.value;
 
-						// Check if value is an inline if-else that needs parentheses
+						// Check if value is an inline if-else (or match whose RHS is one) that needs parentheses
 						var valueStr = switch (value.def) {
 							case EBlock(exprs) if (exprs.length > 1):
 								wrapIifeBody(print(value, 0));
-							case EIf(cond, thenBranch, elseBranch) if (elseBranch != null && isSimpleExpression(thenBranch) && isSimpleExpression(elseBranch)):
-								// Wrap inline if-else in parentheses for struct update context
+							case _ if (isInlineIfOrMatchInlineIf(value)):
+								// Wrap inline if-else (or inline match to one) in parentheses for struct update context
 								'(' + print(value, 0) + ')';
 							case _:
 								print(value, 0);
@@ -1367,12 +1367,12 @@ class ElixirASTPrinter {
 					for (p in pairs) {
 						var value = p.value;
 
-						// Check if value is an inline if-else that needs parentheses
+						// Check if value is an inline if-else (or match whose RHS is one) that needs parentheses
 						var valueStr = switch (value.def) {
 							case EBlock(exprs) if (exprs.length > 1):
 								wrapIifeBody(print(value, 0));
-							case EIf(cond, thenBranch, elseBranch) if (elseBranch != null && isSimpleExpression(thenBranch) && isSimpleExpression(elseBranch)):
-								// Wrap inline if-else in parentheses for keyword list context
+							case _ if (isInlineIfOrMatchInlineIf(value)):
+								// Wrap inline if-else (or inline match to one) in parentheses for keyword list context
 								'(' + print(value, 0) + ')';
 							case _:
 								print(value, 0);
@@ -2400,11 +2400,8 @@ class ElixirASTPrinter {
 							'use ' + module + ', ' + [
 								for (p in pairs) {
 									var value = switch (p.value.def) {
-										case EIf(cond, thenBranch, elseBranch)
-											if (elseBranch != null && isSimpleExpression(thenBranch) && isSimpleExpression(elseBranch)):
-											'('
-											+ print(p.value, 0)
-											+ ')';
+										case _ if (isInlineIfOrMatchInlineIf(p.value)):
+											'(' + print(p.value, 0) + ')';
 										case _:
 											print(p.value, 0);
 									};
@@ -3876,6 +3873,18 @@ class ElixirASTPrinter {
 			default:
 				return print(arg, indentLevel);
 		}
+	}
+
+	static function isInlineIfOrMatchInlineIf(expr:ElixirAST):Bool {
+		if (expr == null || expr.def == null)
+			return false;
+		return switch (expr.def) {
+			case EIf(_, thenBranch, elseBranch): elseBranch != null && isSimpleExpression(thenBranch) && isSimpleExpression(elseBranch);
+			case EMatch(_, rhs) | EBinary(Match, _, rhs):
+				isInlineIfOrMatchInlineIf(rhs);
+			default:
+				false;
+		};
 	}
 
 	static function maybeWrapRawMultilineRhs(expr:ElixirAST, printed:String):String {

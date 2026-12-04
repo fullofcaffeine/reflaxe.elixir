@@ -559,6 +559,97 @@ class Main {
 		return parts.join(",") + "/" + count;
 	}
 
+	static function shortCircuitInnerLiftInCallArg(first:Bool, second:Bool):String {
+		var v = 1;
+		return pair(1, first && (pair(if (second) {
+			v = 9;
+			1;
+		} else 2, v) == "1:9"));
+	}
+
+	static function shortCircuitRhsAssignInCallArg(first:Bool, shouldThrow:Bool):String {
+		var v = 1;
+		return pair(1, first && ((v = maybeBoomInt(shouldThrow)) > 0));
+	}
+
+	static function chained3SiblingReadsOuter(c:Bool):String {
+		var a = 1;
+		var b = 1;
+		var out = pair(b = a = if (c) {
+			a = 6;
+			10;
+		} else 20, b);
+		return out + "/" + a + "/" + b;
+	}
+
+	static function chained3TailDeadInner(c:Bool):String {
+		var a = 1;
+		var b = 1;
+		return pair(b = a = if (c) {
+			a = 6;
+			10;
+		} else 20, b);
+	}
+
+	static function chained3TopLevelAllLive(c:Bool):String {
+		var v = 1;
+		var a = 0;
+		var b = 0;
+		var d = b = a = if (c) {
+			v = 6;
+			10;
+		} else 20;
+		return a + "," + b + "," + d + "/" + v;
+	}
+
+	static function chainedInCallArgTail(c:Bool):String {
+		var a = 1;
+		return pair(a, a = if (c) {
+			a = 6;
+			10;
+		} else 20);
+	}
+
+	static function chainedInBinopTail(c:Bool):Int {
+		var a = 1;
+		return a + (a = if (c) {
+			a = 6;
+			10;
+		} else 20);
+	}
+
+	static function chainedInCallArgReturnOut(c:Bool):String {
+		var a = 1;
+		var out = pair(a, a = if (c) {
+			a = 6;
+			10;
+		} else 20);
+		return out;
+	}
+
+	static function shortCircuitDeadLHSAssign(first:Bool, shouldThrow:Bool, second:Bool):Bool {
+		var v = 1;
+		return first && (((v = maybeBoomInt(shouldThrow)) > 0) && second);
+	}
+
+	static function shortCircuitListAssignDead(first:Bool, shouldThrow:Bool):Bool {
+		var v = 1;
+		return first && ([v = maybeBoomInt(shouldThrow)][0] > 0);
+	}
+
+	static function subexprBeforeCaseShadowBinder(c:Bool, flag:Bool):String {
+		var v = 100;
+		var a = wrap(if (c) {
+			v = 200;
+			"x";
+		} else "y");
+		var b = switch (mkOpt(flag, 7)) {
+			case Some(v): "binder:" + v;
+			case None: "none";
+		};
+		return a + ":" + b;
+	}
+
 	static function main() {
 		run("callArgIf_t", () -> callArgIf(true));
 		run("callArgIf_f", () -> callArgIf(false));
@@ -662,5 +753,30 @@ class Main {
 		run("returnExprItselfWithSideEffect_t", () -> returnExprItselfWithSideEffect(true));
 		run("returnExprItselfWithSideEffect_f", () -> returnExprItselfWithSideEffect(false));
 		run("loopWithCallArgAssign", () -> loopWithCallArgAssign([true, false, true]));
+		run("shortCircuitInnerLiftInCallArg_ft", () -> shortCircuitInnerLiftInCallArg(false, true));
+		run("shortCircuitInnerLiftInCallArg_tt", () -> shortCircuitInnerLiftInCallArg(true, true));
+		run("shortCircuitInnerLiftInCallArg_tf", () -> shortCircuitInnerLiftInCallArg(true, false));
+		run("shortCircuitRhsAssignInCallArg_ft", () -> shortCircuitRhsAssignInCallArg(false, true));
+		run("shortCircuitRhsAssignInCallArg_tf", () -> shortCircuitRhsAssignInCallArg(true, false));
+		run("chained3SiblingReadsOuter_t", () -> chained3SiblingReadsOuter(true));
+		run("chained3SiblingReadsOuter_f", () -> chained3SiblingReadsOuter(false));
+		run("chained3TailDeadInner_t", () -> chained3TailDeadInner(true));
+		run("chained3TailDeadInner_f", () -> chained3TailDeadInner(false));
+		run("chained3TopLevelAllLive_t", () -> chained3TopLevelAllLive(true));
+		run("chained3TopLevelAllLive_f", () -> chained3TopLevelAllLive(false));
+		run("chainedInCallArgTail_t", () -> chainedInCallArgTail(true));
+		run("chainedInCallArgTail_f", () -> chainedInCallArgTail(false));
+		run("chainedInBinopTail_t", () -> chainedInBinopTail(true));
+		run("chainedInBinopTail_f", () -> chainedInBinopTail(false));
+		run("chainedInCallArgReturnOut_t", () -> chainedInCallArgReturnOut(true));
+		run("chainedInCallArgReturnOut_f", () -> chainedInCallArgReturnOut(false));
+		run("shortCircuitDeadLHSAssign_ftf", () -> shortCircuitDeadLHSAssign(false, true, false));
+		run("shortCircuitDeadLHSAssign_tft", () -> shortCircuitDeadLHSAssign(true, false, true));
+		run("shortCircuitDeadLHSAssign_tff", () -> shortCircuitDeadLHSAssign(true, false, false));
+		run("shortCircuitListAssignDead_ft", () -> shortCircuitListAssignDead(false, true));
+		run("shortCircuitListAssignDead_tf", () -> shortCircuitListAssignDead(true, false));
+		run("subexprBeforeCaseShadowBinder_tt", () -> subexprBeforeCaseShadowBinder(true, true));
+		run("subexprBeforeCaseShadowBinder_tf", () -> subexprBeforeCaseShadowBinder(true, false));
+		run("subexprBeforeCaseShadowBinder_ft", () -> subexprBeforeCaseShadowBinder(false, true));
 	}
 }

@@ -227,14 +227,18 @@ class ControlFlowStateHoistTransforms {
 				makeASTWithMeta(ECase(newExpr, newClauses), node.metadata, node.pos);
 
 			case ECond(clauses):
-				var newClauses = [];
-				for (cl in clauses) {
-					newClauses.push({
-						condition: rewriteInScope(cl.condition, bound, true),
-						body: rewriteBodyExpr(cl.body, clone(bound), true)
-					});
+				if (condHasControlFlowCondition(clauses)) {
+					rewriteInScope(desugarCondToIf(clauses, node), bound, valueUsed, scopeEnd);
+				} else {
+					var newClauses = [];
+					for (cl in clauses) {
+						newClauses.push({
+							condition: rewriteInScope(cl.condition, bound, true),
+							body: rewriteBodyExpr(cl.body, clone(bound), true)
+						});
+					}
+					makeASTWithMeta(ECond(newClauses), node.metadata, node.pos);
 				}
-				makeASTWithMeta(ECond(newClauses), node.metadata, node.pos);
 
 			case EWith(clauses, doBlock, elseBlock):
 				var withBound = clone(bound);
@@ -391,7 +395,8 @@ class ControlFlowStateHoistTransforms {
 			var stmtValueUsed = blockValueUsed && (i == stmts.length - 1);
 			var newStmt = rewriteInScope(stmt, localBound, stmtValueUsed, scopeEnd && i == stmts.length - 1);
 			var scopeResult = scopeEnd && i == stmts.length - 2 ? stmts[i + 1] : null;
-			var stmtLiveAfter = computeStmtLiveAfter(localBound, stmtValueUsed, scopeResult);
+			var remainingTail = scopeEnd && !stmtValueUsed && i + 1 < stmts.length ? stmts.slice(i + 1) : null;
+			var stmtLiveAfter = computeStmtLiveAfter(localBound, stmtValueUsed, remainingTail);
 			var prelude:Array<ElixirAST> = [];
 
 			// Lift value-position control flows (and short-circuit RHS updates) out of
@@ -666,12 +671,13 @@ class ControlFlowStateHoistTransforms {
 	 * Computes which currently bound variables may still be read after the
 	 * current statement finishes.
 	 */
-	static function computeStmtLiveAfter(bound:Map<String, Bool>, stmtValueUsed:Bool, scopeResult:Null<ElixirAST>):Map<String, Bool> {
+	static function computeStmtLiveAfter(bound:Map<String, Bool>, stmtValueUsed:Bool, remainingTail:Null<Array<ElixirAST>>):Map<String, Bool> {
 		var live = new Map<String, Bool>();
 		if (stmtValueUsed)
 			return live;
+		var tailBlock = remainingTail != null ? makeAST(EBlock(remainingTail)) : null;
 		for (name in bound.keys()) {
-			if (!endsUnread(name, scopeResult))
+			if (tailBlock == null || mayReadVar(tailBlock, name))
 				live.set(name, true);
 		}
 		return live;
@@ -851,7 +857,7 @@ class ControlFlowStateHoistTransforms {
 				return newLeft == left ? expr : makeASTWithMeta(EBinary(op, newLeft, right), expr.metadata, expr.pos);
 
 			case EBinary(Match, left, rhs):
-				var liftedMatch = maybeLiftSubexprMatch(matchVarNameFromExpr(left), rhs, expr, bound, liveAfter, prelude);
+				var liftedMatch = maybeLiftSubexprMatch(expr, bound, liveAfter, prelude);
 				if (liftedMatch != null)
 					return liftedMatch;
 				var rhsLive = liveAfterWithoutMatchTarget(liveAfter, left);
@@ -859,7 +865,7 @@ class ControlFlowStateHoistTransforms {
 				return newRhs == rhs ? expr : makeASTWithMeta(EBinary(Match, left, newRhs), expr.metadata, expr.pos);
 
 			case EMatch(pat, rhs):
-				var liftedMatch = maybeLiftSubexprMatch(matchVarNameFromPattern(pat), rhs, expr, bound, liveAfter, prelude);
+				var liftedMatch = maybeLiftSubexprMatch(expr, bound, liveAfter, prelude);
 				if (liftedMatch != null)
 					return liftedMatch;
 				var rhsLive = liveAfterWithoutPattern(liveAfter, pat);
@@ -1031,7 +1037,7 @@ class ControlFlowStateHoistTransforms {
 
 	/**
 	 * Lifts subexpression control flows across a left-to-right ordered list of
-	 * sibling expressions. Returns `null` when nothing in `items` lifts.
+	 * sibling expressions. Returns `null` when nothing in `items` changes.
 	 *
 	 * Any non-literal sibling before the last lifting sibling is captured into a
 	 * temporary first so reads and side effects observe pre-update state.
@@ -1050,15 +1056,18 @@ class ControlFlowStateHoistTransforms {
 			if (willLiftExpr(items[idx], bound, childLive))
 				lastLiftIdx = idx;
 		}
-		if (lastLiftIdx == -1)
-			return null;
 
-		// For each sibling before the last lifted one, record all bound variables
-		// written by subsequent siblings up through `lastLiftIdx` so plain variable
-		// reads are captured only when a later lifted sibling may mutate them.
+		// Always rewrite each item even when `lastLiftIdx == -1`, because an item
+		// may rewrite in place (for example, desugaring a short-circuit RHS or
+		// dropping a dead chained match target) without emitting into `prelude`.
+		// Capture earlier siblings only when a later sibling lifts into `prelude`.
 		var rewritten:Array<ElixirAST> = [];
+		var changed = false;
 		for (idx in 0...items.length) {
-			var cur = liftExpr(items[idx], bound, itemLives[idx], prelude);
+			var orig = items[idx];
+			var cur = liftExpr(orig, bound, itemLives[idx], prelude);
+			if (cur != orig)
+				changed = true;
 			if (idx < lastLiftIdx) {
 				var laterWrites = new Map<String, Bool>();
 				for (laterIdx in (idx + 1)...(lastLiftIdx + 1)) {
@@ -1069,11 +1078,12 @@ class ControlFlowStateHoistTransforms {
 					var argTemp = freshCaptureName("arg");
 					prelude.push(makeAST(EMatch(PVar(argTemp), cur)));
 					cur = makeASTWithMeta(EVar(argTemp), cur.metadata, cur.pos);
+					changed = true;
 				}
 			}
 			rewritten.push(cur);
 		}
-		return rewritten;
+		return changed ? rewritten : null;
 	}
 
 	/**
@@ -1118,10 +1128,20 @@ class ControlFlowStateHoistTransforms {
 					liveAfter).length > 0;
 			case EBinary(op, left, right) if (isShortCircuitOp(op)): willLiftExpr(left, bound,
 					liveAfterWithExprs(liveAfter, bound, [right])) || collectNeededUpdates([right], bound, liveAfter).length > 0;
-			case EBinary(Match, left, rhs): var targetName = matchVarNameFromExpr(left); var rhsLive = liveAfterWithoutMatchTarget(liveAfter,
-					left); willLiftSubexprMatch(targetName, rhs, bound, liveAfter, rhsLive) || willLiftExpr(rhs, bound, rhsLive);
-			case EMatch(pat, rhs): var targetName = matchVarNameFromPattern(pat); var rhsLive = liveAfterWithoutPattern(liveAfter,
-					pat); willLiftSubexprMatch(targetName, rhs, bound, liveAfter, rhsLive) || willLiftExpr(rhs, bound, rhsLive);
+			case EBinary(Match, left, rhs):
+				var chain = collectSimpleMatchChain(expr, bound);
+				if (chain != null) {
+					willLiftSimpleMatchChain(chain, bound, liveAfter);
+				} else {
+					willLiftExpr(rhs, bound, liveAfterWithoutMatchTarget(liveAfter, left));
+				}
+			case EMatch(pat, rhs):
+				var chain = collectSimpleMatchChain(expr, bound);
+				if (chain != null) {
+					willLiftSimpleMatchChain(chain, bound, liveAfter);
+				} else {
+					willLiftExpr(rhs, bound, liveAfterWithoutPattern(liveAfter, pat));
+				}
 			case EBinary(_, left, right) | EPipe(left, right) | EAccess(left, right) | ECons(left, right) | ESend(left, right):
 				willLiftList([left, right], bound, liveAfter);
 			case EUnary(_, inner) | EField(inner, _) | EThrow(inner):
@@ -1229,7 +1249,29 @@ class ControlFlowStateHoistTransforms {
 		if (rewritten == null || rewritten.def == null)
 			return rewritten;
 		switch (rewritten.def) {
-			case EBlock(_) | EDo(_) | EIf(_, _, _) | EUnless(_, _, _) | ECase(_, _) | ECond(_) | ETry(_, _, _, _, _):
+			case EBlock(stmts) if (stmts != null && stmts.length > 0):
+				var last = stmts[stmts.length - 1];
+				var tailPrelude:Array<ElixirAST> = [];
+				var cleanLast = extractInlineSimpleMatches(last, tailPrelude);
+				if (tailPrelude.length == 0)
+					return rewritten;
+				var rebuilt = stmts.slice(0, stmts.length - 1);
+				for (stmt in tailPrelude)
+					rebuilt.push(stmt);
+				rebuilt.push(cleanLast);
+				return makeASTWithMeta(EBlock(rebuilt), rewritten.metadata, rewritten.pos);
+			case EDo(stmts) if (stmts != null && stmts.length > 0):
+				var last = stmts[stmts.length - 1];
+				var tailPrelude:Array<ElixirAST> = [];
+				var cleanLast = extractInlineSimpleMatches(last, tailPrelude);
+				if (tailPrelude.length == 0)
+					return rewritten;
+				var rebuilt = stmts.slice(0, stmts.length - 1);
+				for (stmt in tailPrelude)
+					rebuilt.push(stmt);
+				rebuilt.push(cleanLast);
+				return makeASTWithMeta(EDo(rebuilt), rewritten.metadata, rewritten.pos);
+			case ECond(_) | ETry(_, _, _, _, _):
 				return rewritten;
 			default:
 		}
@@ -1259,12 +1301,34 @@ class ControlFlowStateHoistTransforms {
 				var cleanRhs = extractInlineSimpleMatches(rhs, prelude);
 				prelude.push(makeASTWithMeta(EMatch(PVar(name), cleanRhs), expr.metadata, expr.pos));
 				makeASTWithMeta(EVar(name), expr.metadata, expr.pos);
-			case EBinary(op, left, right) if (!isShortCircuitOp(op)):
+			case EBinary(op, left, right) if (isShortCircuitOp(op)):
+				// Only `left` executes unconditionally; never extract from short-circuited `right`.
+				var cleanLeft = extractInlineSimpleMatches(left, prelude);
+				cleanLeft == left ? expr : makeASTWithMeta(EBinary(op, cleanLeft, right), expr.metadata, expr.pos);
+			case EBinary(op, left, right):
 				var pair = extractInlineSimpleMatchList([left, right], prelude);
 				pair == null ? expr : makeASTWithMeta(EBinary(op, pair[0], pair[1]), expr.metadata, expr.pos);
+			case EPipe(left, right):
+				var pair = extractInlineSimpleMatchList([left, right], prelude);
+				pair == null ? expr : makeASTWithMeta(EPipe(pair[0], pair[1]), expr.metadata, expr.pos);
 			case EUnary(op, inner):
 				var cleanInner = extractInlineSimpleMatches(inner, prelude);
 				cleanInner == inner ? expr : makeASTWithMeta(EUnary(op, cleanInner), expr.metadata, expr.pos);
+			case EField(target, fieldName):
+				var cleanTarget = extractInlineSimpleMatches(target, prelude);
+				cleanTarget == target ? expr : makeASTWithMeta(EField(cleanTarget, fieldName), expr.metadata, expr.pos);
+			case EAccess(target, key):
+				var pair = extractInlineSimpleMatchList([target, key], prelude);
+				pair == null ? expr : makeASTWithMeta(EAccess(pair[0], pair[1]), expr.metadata, expr.pos);
+			case EIf(cond, thenB, elseB):
+				var cleanCond = extractInlineSimpleMatches(cond, prelude);
+				cleanCond == cond ? expr : makeASTWithMeta(EIf(cleanCond, thenB, elseB), expr.metadata, expr.pos);
+			case EUnless(cond, body, elseB):
+				var cleanCond = extractInlineSimpleMatches(cond, prelude);
+				cleanCond == cond ? expr : makeASTWithMeta(EUnless(cleanCond, body, elseB), expr.metadata, expr.pos);
+			case ECase(subject, clauses):
+				var cleanSubject = extractInlineSimpleMatches(subject, prelude);
+				cleanSubject == subject ? expr : makeASTWithMeta(ECase(cleanSubject, clauses), expr.metadata, expr.pos);
 			case ECall(target, fnName, args) if (immediateClosureBody(expr) == null):
 				if (target == null || isStaticModuleRef(target)) {
 					var cleanArgs = extractInlineSimpleMatchList(args, prelude);
@@ -1281,6 +1345,99 @@ class ControlFlowStateHoistTransforms {
 					var items = extractInlineSimpleMatchList([module].concat(args), prelude);
 					items == null ? expr : makeASTWithMeta(ERemoteCall(items[0], fnName, items.slice(1)), expr.metadata, expr.pos);
 				}
+			case EList(elems):
+				var cleanElems = extractInlineSimpleMatchList(elems, prelude);
+				cleanElems == null ? expr : makeASTWithMeta(EList(cleanElems), expr.metadata, expr.pos);
+			case ECons(head, tail):
+				var pair = extractInlineSimpleMatchList([head, tail], prelude);
+				pair == null ? expr : makeASTWithMeta(ECons(pair[0], pair[1]), expr.metadata, expr.pos);
+			case ETuple(elems):
+				var cleanElems = extractInlineSimpleMatchList(elems, prelude);
+				cleanElems == null ? expr : makeASTWithMeta(ETuple(cleanElems), expr.metadata, expr.pos);
+			case EKeywordList(pairs):
+				var cleanVals = extractInlineSimpleMatchList([for (p in pairs) p.value], prelude);
+				cleanVals == null ? expr : makeASTWithMeta(EKeywordList([for (idx in 0...pairs.length) {key: pairs[idx].key, value: cleanVals[idx]}]),
+					expr.metadata, expr.pos);
+			case EMap(pairs):
+				var flat:Array<ElixirAST> = [];
+				for (p in pairs) {
+					flat.push(p.key);
+					flat.push(p.value);
+				}
+				var cleanFlat = extractInlineSimpleMatchList(flat, prelude);
+				if (cleanFlat == null) expr; else {
+					var newPairs:Array<EMapPair> = [];
+					for (idx in 0...pairs.length)
+						newPairs.push({key: cleanFlat[idx * 2], value: cleanFlat[idx * 2 + 1]});
+					makeASTWithMeta(EMap(newPairs), expr.metadata, expr.pos);
+				}
+			case EStruct(module, fields):
+				var cleanVals = extractInlineSimpleMatchList([for (f in fields) f.value], prelude);
+				cleanVals == null ? expr : makeASTWithMeta(EStruct(module, [for (idx in 0...fields.length) {key: fields[idx].key, value: cleanVals[idx]}]),
+					expr.metadata, expr.pos);
+			case EStructUpdate(base, fields):
+				var cleanItems = extractInlineSimpleMatchList([base].concat([for (f in fields) f.value]), prelude);
+				cleanItems == null ? expr : makeASTWithMeta(EStructUpdate(cleanItems[0], [
+					for (idx in 0...fields.length)
+						{key: fields[idx].key, value: cleanItems[idx + 1]}
+				]), expr.metadata, expr.pos);
+			case ERange(start, end, exclusive, step):
+				var items = step != null ? [start, end, step] : [start, end];
+				var cleanItems = extractInlineSimpleMatchList(items, prelude);
+				cleanItems == null ? expr : makeASTWithMeta(ERange(cleanItems[0], cleanItems[1], exclusive, step != null ? cleanItems[2] : null),
+					expr.metadata, expr.pos);
+			case EBitstring(segments):
+				var items:Array<ElixirAST> = [];
+				var hasSize:Array<Bool> = [];
+				for (seg in segments) {
+					items.push(seg.value);
+					if (seg.size != null) {
+						items.push(seg.size);
+						hasSize.push(true);
+					} else {
+						hasSize.push(false);
+					}
+				}
+				var cleanItems = extractInlineSimpleMatchList(items, prelude);
+				if (cleanItems == null) expr; else {
+					var newSegments:Array<EBinarySegment> = [];
+					var cursor = 0;
+					for (idx in 0...segments.length) {
+						var seg = segments[idx];
+						var newVal = cleanItems[cursor++];
+						var newSize = hasSize[idx] ? cleanItems[cursor++] : null;
+						var rebuilt:EBinarySegment = {value: newVal};
+						if (newSize != null)
+							rebuilt.size = newSize;
+						if (seg.type != null)
+							rebuilt.type = seg.type;
+						if (seg.modifiers != null)
+							rebuilt.modifiers = seg.modifiers;
+						newSegments.push(rebuilt);
+					}
+					makeASTWithMeta(EBitstring(newSegments), expr.metadata, expr.pos);
+				}
+			case ESend(target, message):
+				var pair = extractInlineSimpleMatchList([target, message], prelude);
+				pair == null ? expr : makeASTWithMeta(ESend(pair[0], pair[1]), expr.metadata, expr.pos);
+			case ERaise(exception, attributes):
+				if (attributes != null) {
+					if (isStaticModuleRef(exception)) {
+						var cleanAttr = extractInlineSimpleMatches(attributes, prelude);
+						cleanAttr == attributes ? expr : makeASTWithMeta(ERaise(exception, cleanAttr), expr.metadata, expr.pos);
+					} else {
+						var pair = extractInlineSimpleMatchList([exception, attributes], prelude);
+						pair == null ? expr : makeASTWithMeta(ERaise(pair[0], pair[1]), expr.metadata, expr.pos);
+					}
+				} else if (isStaticModuleRef(exception)) {
+					expr;
+				} else {
+					var cleanExc = extractInlineSimpleMatches(exception, prelude);
+					cleanExc == exception ? expr : makeASTWithMeta(ERaise(cleanExc, null), expr.metadata, expr.pos);
+				}
+			case EThrow(value):
+				var cleanVal = extractInlineSimpleMatches(value, prelude);
+				cleanVal == value ? expr : makeASTWithMeta(EThrow(cleanVal), expr.metadata, expr.pos);
 			default:
 				expr;
 		};
@@ -1316,30 +1473,56 @@ class ControlFlowStateHoistTransforms {
 			case EParen(inner): containsInlineSimpleMatch(inner);
 			case EBinary(Match, {def: EVar(name)}, _) if (isBindableName(name)): true;
 			case EMatch(PVar(name), _) if (isBindableName(name)): true;
-			case EBinary(op, left, right) if (!isShortCircuitOp(op)): containsInlineSimpleMatch(left) || containsInlineSimpleMatch(right);
-			case EUnary(_, inner): containsInlineSimpleMatch(inner);
+			case EBinary(op, left, _) if (isShortCircuitOp(op)): containsInlineSimpleMatch(left);
+			case EBinary(_, left, right) | EPipe(left, right) | EAccess(left, right) | ECons(left, right) | ESend(left, right): containsInlineSimpleMatch(left) || containsInlineSimpleMatch(right);
+			case EUnary(_, inner) | EField(inner, _) | EThrow(inner): containsInlineSimpleMatch(inner);
+			case EIf(cond, _, _) | EUnless(cond, _, _) | ECase(cond, _): containsInlineSimpleMatch(cond);
 			case ECall(target, _, args) if (immediateClosureBody(expr) == null):
 				if (target != null && !isStaticModuleRef(target) && containsInlineSimpleMatch(target))
 					return true;
-				var hit = false;
-				for (a in args)
-					if (containsInlineSimpleMatch(a)) {
-						hit = true;
-						break;
-					}
-				hit;
+				containsInlineSimpleMatchInList(args);
 			case ERemoteCall(module, _, args):
 				if (!isStaticModuleRef(module) && containsInlineSimpleMatch(module))
 					return true;
+				containsInlineSimpleMatchInList(args);
+			case EList(elems) | ETuple(elems): containsInlineSimpleMatchInList(elems);
+			case EKeywordList(pairs): containsInlineSimpleMatchInList([for (p in pairs) p.value]);
+			case EMap(pairs):
 				var hit = false;
-				for (a in args)
-					if (containsInlineSimpleMatch(a)) {
+				for (p in pairs) {
+					if (containsInlineSimpleMatch(p.key) || containsInlineSimpleMatch(p.value)) {
 						hit = true;
 						break;
 					}
+				}
 				hit;
+			case EStruct(_, fields): containsInlineSimpleMatchInList([for (f in fields) f.value]);
+			case EStructUpdate(base, fields): containsInlineSimpleMatch(base) || containsInlineSimpleMatchInList([for (f in fields) f.value]);
+			case ERange(start, end, _, step): containsInlineSimpleMatch(start) || containsInlineSimpleMatch(end) || (step != null
+					&& containsInlineSimpleMatch(step));
+			case EBitstring(segments):
+				var hit = false;
+				for (seg in segments) {
+					if (containsInlineSimpleMatch(seg.value) || (seg.size != null && containsInlineSimpleMatch(seg.size))) {
+						hit = true;
+						break;
+					}
+				}
+				hit;
+			case ERaise(exception, attributes): (!isStaticModuleRef(exception) && containsInlineSimpleMatch(exception)) || (attributes != null
+					&& containsInlineSimpleMatch(attributes));
 			default: false;
 		};
+	}
+
+	static function containsInlineSimpleMatchInList(items:Array<ElixirAST>):Bool {
+		if (items == null)
+			return false;
+		for (item in items) {
+			if (containsInlineSimpleMatch(item))
+				return true;
+		}
+		return false;
 	}
 
 	static function matchVarNameFromPattern(pattern:EPattern):Null<String> {
@@ -1368,48 +1551,114 @@ class ControlFlowStateHoistTransforms {
 		};
 	}
 
-	static function willLiftSubexprMatch(targetName:Null<String>, rhs:ElixirAST, bound:Map<String, Bool>, liveAfter:Map<String, Bool>,
-			rhsLive:Map<String, Bool>):Bool {
-		if (targetName == null || !isControlFlowOrDesugaredShortCircuitRhs(rhs, bound, rhsLive))
-			return false;
-		if (bound.exists(targetName) && liveAfter.exists(targetName))
+	/**
+	 * Collects a chain of simple subexpression assignments `t1 = t2 = ... = leaf`
+	 * targeting already-bound locals (`bound.exists(name)`). Returns `null` when
+	 * the outermost expression is not a simple match to a bound local.
+	 */
+	static function collectSimpleMatchChain(expr:ElixirAST, bound:Map<String, Bool>):Null<{targets:Array<String>, leaf:ElixirAST}> {
+		var targets:Array<String> = [];
+		var seen = new Map<String, Bool>();
+		var cur = expr;
+		while (cur != null && cur.def != null) {
+			switch (cur.def) {
+				case EParen(inner) if (targets.length > 0):
+					cur = inner;
+				case EBinary(Match, left, rhs):
+					var name = matchVarNameFromExpr(left);
+					if (name == null || !bound.exists(name))
+						break;
+					if (!seen.exists(name)) {
+						seen.set(name, true);
+						targets.push(name);
+					}
+					cur = rhs;
+				case EMatch(pat, rhs):
+					var name = matchVarNameFromPattern(pat);
+					if (name == null || !bound.exists(name))
+						break;
+					if (!seen.exists(name)) {
+						seen.set(name, true);
+						targets.push(name);
+					}
+					cur = rhs;
+				default:
+					break;
+			}
+		}
+		if (targets.length == 0 || cur == null || cur.def == null)
+			return null;
+		return {targets: targets, leaf: cur};
+	}
+
+	static function liveAfterWithoutNames(liveAfter:Map<String, Bool>, names:Array<String>):Map<String, Bool> {
+		var result = clone(liveAfter);
+		for (name in names)
+			result.remove(name);
+		return result;
+	}
+
+	static function collectLiveTargets(targets:Array<String>, liveAfter:Map<String, Bool>):Array<String> {
+		var live:Array<String> = [];
+		for (name in targets) {
+			if (liveAfter.exists(name))
+				live.push(name);
+		}
+		return live;
+	}
+
+	static function willLiftSimpleMatchChain(chain:{targets:Array<String>, leaf:ElixirAST}, bound:Map<String, Bool>, liveAfter:Map<String, Bool>):Bool {
+		var leafLive = liveAfterWithoutNames(liveAfter, chain.targets);
+		var leafIsCf = isControlFlowOrDesugaredShortCircuitRhs(chain.leaf, bound, leafLive);
+		var leafWillLift = willLiftExpr(chain.leaf, bound, leafLive);
+		if (collectLiveTargets(chain.targets, liveAfter).length > 0 && (leafIsCf || leafWillLift))
 			return true;
-		var bodies = valueBranchBodies(rhs);
-		if (bodies != null && collectNeededUpdates(bodies, bound, rhsLive).length > 0)
-			return true;
-		return switch (rhs.def) {
-			case EParen(inner): willLiftSubexprMatch(targetName, inner, bound, liveAfter, rhsLive);
-			case EBinary(op, _, right) if (isShortCircuitOp(op)): collectNeededUpdates([right], bound, rhsLive).length > 0;
-			default: false;
-		};
+		return leafWillLift;
 	}
 
 	/**
-	 * Lifts a subexpression assignment `name = <control-flow>` (such as inside a
-	 * call argument, binary operand, or chained match) into `prelude` when `name`
-	 * or any other variable updated by `<control-flow>` is live afterward.
+	 * Lifts a chained subexpression assignment `t1 = t2 = ... = <leaf>` when
+	 * `<leaf>` is a value-position control flow (or lifts into `prelude`).
+	 * Dead targets are dropped so Elixir does not warn on unused inline bindings;
+	 * live targets are bound in `prelude` before returning the primary target.
 	 */
-	static function maybeLiftSubexprMatch(targetName:Null<String>, rhs:ElixirAST, original:ElixirAST, bound:Map<String, Bool>, liveAfter:Map<String, Bool>,
-			prelude:Array<ElixirAST>):Null<ElixirAST> {
-		var rhsLive = targetName != null ? {
-			var copy = clone(liveAfter);
-			copy.remove(targetName);
-			copy;
-		} : liveAfter;
-		if (targetName == null || !willLiftSubexprMatch(targetName, rhs, bound, liveAfter, rhsLive))
+	static function maybeLiftSubexprMatch(original:ElixirAST, bound:Map<String, Bool>, liveAfter:Map<String, Bool>, prelude:Array<ElixirAST>):Null<ElixirAST> {
+		var chain = collectSimpleMatchChain(original, bound);
+		if (chain == null)
 			return null;
-		var preparedRhs = liftMatchRhs(rhs, bound, rhsLive, prelude);
-		var bodies = valueBranchBodies(preparedRhs);
-		var updates = bodies != null ? collectNeededUpdates(bodies, bound, rhsLive) : [];
-		if (updates.length > 0) {
-			var scope = hoistScope(bodies, prelude);
-			var newRhs = rewriteValueScopes(returnValueWithUpdates(preparedRhs, updates, outerReads(updates), scope, null), bound);
-			var pattern = PTuple([PVar(targetName)].concat([for (name in updates) PVar(name)]));
-			prelude.push(makeASTWithMeta(EMatch(pattern, newRhs), original.metadata, original.pos));
-		} else {
-			prelude.push(makeASTWithMeta(EMatch(PVar(targetName), preparedRhs), original.metadata, original.pos));
+		var leafLive = liveAfterWithoutNames(liveAfter, chain.targets);
+		var leafIsCf = isControlFlowOrDesugaredShortCircuitRhs(chain.leaf, bound, leafLive);
+		var leafWillLift = willLiftExpr(chain.leaf, bound, leafLive);
+		if (!leafIsCf && !leafWillLift)
+			return null;
+
+		var liveTargets = collectLiveTargets(chain.targets, liveAfter);
+		if (liveTargets.length == 0) {
+			return liftExpr(chain.leaf, bound, leafLive, prelude);
 		}
-		return makeASTWithMeta(EVar(targetName), original.metadata, original.pos);
+
+		var primary = liveTargets[0];
+		if (leafIsCf) {
+			var preparedLeaf = liftMatchRhs(chain.leaf, bound, leafLive, prelude);
+			var bodies = valueBranchBodies(preparedLeaf);
+			var updates = bodies != null ? collectNeededUpdates(bodies, bound, leafLive) : [];
+			if (updates.length > 0) {
+				var scope = hoistScope(bodies, prelude);
+				var newRhs = rewriteValueScopes(returnValueWithUpdates(preparedLeaf, updates, outerReads(updates), scope, null), bound);
+				var pattern = PTuple([PVar(primary)].concat([for (name in updates) PVar(name)]));
+				prelude.push(makeASTWithMeta(EMatch(pattern, newRhs), original.metadata, original.pos));
+			} else {
+				prelude.push(makeASTWithMeta(EMatch(PVar(primary), preparedLeaf), original.metadata, original.pos));
+			}
+		} else {
+			var liftedLeaf = liftExpr(chain.leaf, bound, leafLive, prelude);
+			prelude.push(makeASTWithMeta(EMatch(PVar(primary), liftedLeaf), original.metadata, original.pos));
+		}
+
+		for (idx in 1...liveTargets.length) {
+			prelude.push(makeASTWithMeta(EMatch(PVar(liveTargets[idx]), makeAST(EVar(primary))), original.metadata, original.pos));
+		}
+		return makeASTWithMeta(EVar(primary), original.metadata, original.pos);
 	}
 
 	static function condHasControlFlowCondition(clauses:Array<ECondClause>):Bool {
@@ -1433,6 +1682,8 @@ class ControlFlowStateHoistTransforms {
 				case EFn(_):
 					return;
 				case EIf(_, _, _) | EUnless(_, _, _) | ECase(_, _) | ECond(_) | ETry(_, _, _, null, null) | EBlock(_) | EDo(_):
+					found = true;
+				case EBinary(op, _, right) if (isShortCircuitOp(op) && containsInlineSimpleMatch(right)):
 					found = true;
 				case ECall(_, "", []) if (immediateClosureBody(cur) != null):
 					found = true;
@@ -1632,12 +1883,22 @@ class ControlFlowStateHoistTransforms {
 				case EVar(v):
 					if (v == name)
 						found = true;
-				case EString(text) if (text != null && text.indexOf("#{") != -1):
+				case EString(text) | ECharlist(text) if (text != null && text.indexOf("#{") != -1):
 					if (interpolatedSegmentsMentionIdent(text, name))
 						found = true;
-				case ESigil(_, content, _) if (content != null && content.indexOf("#{") != -1):
-					if (interpolatedSegmentsMentionIdent(content, name))
-						found = true;
+				case ESigil(sigil, content, _):
+					if (cur.metadata != null && cur.metadata.heexAST != null) {
+						for (child in cur.metadata.heexAST)
+							walk(child);
+					}
+					if (content != null) {
+						if (sigil == "H") {
+							if (containsIdentifier(content, name))
+								found = true;
+						} else if (content.indexOf("#{") != -1 && interpolatedSegmentsMentionIdent(content, name)) {
+							found = true;
+						}
+					}
 				case ERaw(code) if (code != null):
 					if (containsIdentifier(code, name))
 						found = true;
@@ -1647,7 +1908,21 @@ class ControlFlowStateHoistTransforms {
 						return;
 					}
 					walk(rhs);
-				case EBinary(Match, _, rhs):
+				case EBinary(Match, left, rhs):
+					function walkPinnedReads(patExpr:ElixirAST):Void {
+						if (found || patExpr == null || patExpr.def == null)
+							return;
+						switch (patExpr.def) {
+							case EPin(inner):
+								walk(inner);
+							default:
+								ElixirASTTransformer.transformAST(patExpr, function(child:ElixirAST):ElixirAST {
+									walkPinnedReads(child);
+									return child;
+								});
+						}
+					}
+					walkPinnedReads(left);
 					walk(rhs);
 				case EBlock(stmts) | EDo(stmts) if (stmts != null):
 					for (stmt in stmts) {

@@ -1484,6 +1484,39 @@ class TestStdlibWarningTransforms {
 		var interpTailPrinted = ElixirASTPrinter.printAST(ControlFlowStateHoistTransforms.pass(interpTailFn));
 		if (interpTailPrinted.indexOf("reflaxe_outer_val_") >= 0)
 			fail("ControlFlowStateHoistTransforms must not false-positive on literal substring text outside #{...}: " + interpTailPrinted);
+
+		// 7. ECond with control-flow condition inside a call argument desugars even when updates are dead.
+		var condInCallArgFn = makeAST(EDef("cond_in_call_arg", [PVar("first"), PVar("c")], null,
+			makeAST(EBlock([initV, makeAST(ECall(null, "pair", [makeAST(EInteger(1)), condWithIf]))]))));
+		var condInCallArgPrinted = ElixirASTPrinter.printAST(ControlFlowStateHoistTransforms.pass(condInCallArgFn));
+		if (condInCallArgPrinted.indexOf("cond do") >= 0)
+			fail("ControlFlowStateHoistTransforms must desugar ECond with control-flow condition inside call arguments: " + condInCallArgPrinted);
+
+		// 8. Printer wraps EMatch/EBinary(Match) whose RHS is an inline if inside maps, structs, struct updates, and keyword lists.
+		var inlineIfMatch = makeAST(EBinary(Match, makeAST(EVar("a")), makeAST(EIf(makeAST(EVar("c")), makeAST(EInteger(10)), makeAST(EInteger(20))))));
+		var mapPrinted = ElixirASTPrinter.printAST(makeAST(EMap([{key: makeAST(EAtom("k")), value: inlineIfMatch}])));
+		var structPrinted = ElixirASTPrinter.printAST(makeAST(EStruct("Foo", [{key: "k", value: inlineIfMatch}])));
+		var structUpdatePrinted = ElixirASTPrinter.printAST(makeAST(EStructUpdate(makeAST(EVar("s")), [{key: "k", value: inlineIfMatch}])));
+		var kwPrinted = ElixirASTPrinter.printAST(makeAST(EKeywordList([{key: "k", value: inlineIfMatch}])));
+		for (rendered in [mapPrinted, structPrinted, structUpdatePrinted, kwPrinted]) {
+			if (rendered.indexOf("k: (a = if") < 0)
+				fail("ElixirASTPrinter must wrap match-to-inline-if values in parentheses in map/struct/keyword contexts; got: " + rendered);
+		}
+
+		// 9. Multi-level chained subexpression match lifts both targets into prelude when live.
+		var initA = makeAST(EMatch(PVar("a"), makeAST(EInteger(1))));
+		var initB = makeAST(EMatch(PVar("b"), makeAST(EInteger(1))));
+		var chained3 = makeAST(EBinary(Match, makeAST(EVar("b")),
+			makeAST(EBinary(Match, makeAST(EVar("a")), makeAST(EIf(makeAST(EVar("c")), makeAST(EInteger(10)), makeAST(EInteger(20))))))));
+		var chained3Fn = makeAST(EDef("chained_three", [PVar("c")], null, makeAST(EBlock([
+			initA,
+			initB,
+			makeAST(EMatch(PVar("out"), makeAST(ECall(null, "pair", [chained3, makeAST(EVar("b"))])))),
+			makeAST(ETuple([makeAST(EVar("out")), makeAST(EVar("a")), makeAST(EVar("b"))]))
+		]))));
+		var chained3Printed = ElixirASTPrinter.printAST(ControlFlowStateHoistTransforms.pass(chained3Fn));
+		if (chained3Printed.indexOf("b = if") < 0 || chained3Printed.indexOf("a = b") < 0 || chained3Printed.indexOf("pair(b, b)") < 0)
+			fail("ControlFlowStateHoistTransforms must hoist multi-level chained subexpression matches cleanly: " + chained3Printed);
 	}
 
 	static function assertNode(actual:ElixirASTNode, expectedDef:ElixirASTDef, message:String):Void {
