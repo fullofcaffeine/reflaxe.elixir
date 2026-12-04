@@ -1052,6 +1052,12 @@ class CallExprBuilder {
 								return makeAST(EList([single]));
 							}
 
+							function argMayMutateLocalReceiver(local:Null<TVar>, argTypedExpr:Null<TypedExpr>):Bool {
+								if (local == null || argTypedExpr == null)
+									return false;
+								return reflaxe.elixir.helpers.MutabilityDetector.isVariableMutated(local.id, argTypedExpr);
+							}
+
 							switch (methodName) {
 								case "copy":
 									return receiverAst.def;
@@ -1072,19 +1078,134 @@ class CallExprBuilder {
 									return buildArrayIndexOf(receiverAst, argASTs[0], argASTs[1], args != null && args.length > 1, context);
 
 								case "push" if (argASTs != null && argASTs.length == 1):
-									// Haxe: mutates array in-place; Elixir: rebind to appended list.
-									// Special-case: instance-field arrays in class method context should update the struct field.
+									// Haxe Array.push mutates the array in-place and returns the new length.
+									// Emit an EReceiverEffect so statement position lowers cleanly to plain
+									// list rebinding while value position evaluates to `length(updated)`.
 									if (context.isInClassMethodContext
 										&& receiverVarName != null
 										&& !isFunctionParam(receiverLocal)
 										&& isCurrentClassInstanceField(receiverVarName)) {
-										return structUpdateFieldAppend(receiverVarName, argASTs[0]);
+										var structVar = makeAST(EVar("struct"));
+										var structPushOp = if (argMayMutateLocalReceiver(receiverLocal, args != null && args.length > 0 ? args[0] : null)) {
+											var pushItemName = 'array_push_item_${context != null ? context.generateNodeId() : "item"}';
+											var newValue = makeAST(EBinary(Concat, makeAST(EField(structVar, receiverVarName)),
+												listOf(makeAST(EVar(pushItemName)))));
+											makeAST(EBlock([
+												makeAST(EMatch(PVar(pushItemName), argASTs[0])),
+												makeAST(EStructUpdate(structVar, [{key: receiverVarName, value: newValue}]))
+											]));
+										} else {
+											var newValue = makeAST(EBinary(Concat, makeAST(EField(structVar, receiverVarName)), listOf(argASTs[0])));
+											makeAST(EStructUpdate(structVar, [{key: receiverVarName, value: newValue}]));
+										};
+										return makeAST(EReceiverEffect({
+											receiver: {varId: -1, name: "struct"},
+											operation: structPushOp,
+											resultShape: UpdatedReceiver,
+											valueProjection: ReceiverFieldLength(receiverVarName),
+											writeback: Always
+										})).def;
 									}
 
-									var appended = makeAST(EBinary(Concat, receiverAst, listOf(argASTs[0])));
-									if (receiverVarName != null)
-										return EMatch(PVar(receiverVarName), appended);
-									return appended.def;
+									if (receiverVarName != null) {
+										var pushOperation = if (argMayMutateLocalReceiver(receiverLocal, args != null && args.length > 0 ? args[0] : null)) {
+											// Evaluate effectful arguments before reading the receiver so
+											// nested mutations such as `arr.push(arr.push(3))` append to
+											// the post-argument list rather than a frozen pre-argument copy.
+											var pushItemName = 'array_push_item_${context != null ? context.generateNodeId() : "item"}';
+											makeAST(EBlock([
+												makeAST(EMatch(PVar(pushItemName), argASTs[0])),
+												makeAST(EBinary(Concat, receiverAst, listOf(makeAST(EVar(pushItemName)))))
+											]));
+										} else {
+											makeAST(EBinary(Concat, receiverAst, listOf(argASTs[0])));
+										};
+										return makeAST(EReceiverEffect({
+											receiver: {varId: receiverLocal != null ? receiverLocal.id : -1, name: receiverVarName},
+											operation: pushOperation,
+											resultShape: UpdatedReceiver,
+											valueProjection: ReceiverLength,
+											writeback: Always
+										})).def;
+									}
+									var nonLocalAppended = makeAST(EBinary(Concat, receiverAst, listOf(argASTs[0])));
+									// Keep `struct.field ++ [item]` unwrapped so StructUpdateTransform
+									// continues to rewrite `this.field.push(item)` into struct updates.
+									var isStructFieldReceiver = switch (receiverAst != null ? receiverAst.def : null) {
+										case EField({def: EVar("struct")}, _): true;
+										default: false;
+									};
+									return isStructFieldReceiver ? nonLocalAppended.def : makeAST(EReceiverEffect({
+										receiver: {varId: -1, name: ""},
+										operation: nonLocalAppended,
+										resultShape: UpdatedReceiver,
+										valueProjection: ReceiverLength,
+										writeback: Never
+									})).def;
+
+								case "pop" if (argASTs == null || argASTs.length == 0):
+									// Haxe Array.pop removes and returns the last element (or null when empty).
+									if (receiverVarName != null) {
+										var popId = context != null ? context.generateNodeId() : "pop";
+										var poppedName = 'array_pop_value_${popId}';
+										var restName = 'array_pop_rest_${popId}';
+										var popCall = makeAST(ERemoteCall(makeAST(EVar("List")), "pop_at", [receiverAst, makeAST(EInteger(-1))]));
+										return makeAST(EReceiverEffect({
+											receiver: {varId: receiverLocal != null ? receiverLocal.id : -1, name: receiverVarName},
+											operation: makeAST(EBlock([
+												makeAST(EMatch(PTuple([PVar(poppedName), PVar(restName)]), popCall)),
+												makeAST(ETuple([makeAST(EVar(restName)), makeAST(EVar(poppedName))]))
+											])),
+											resultShape: UpdatedReceiverAndValue,
+											valueProjection: CompanionValue,
+											writeback: Always
+										})).def;
+									}
+									return ERemoteCall(makeAST(EVar("List")), "last", [receiverAst]);
+
+								case "shift" if (argASTs == null || argASTs.length == 0):
+									// Haxe Array.shift removes and returns the first element (or null when empty).
+									// Use `List.pop_at(list, 0)` instead of `case [h | t] / []` so Elixir's
+									// static type checker never warns on statically known non-empty/empty lists.
+									if (receiverVarName != null) {
+										var shiftId = context != null ? context.generateNodeId() : "shift";
+										var headName = 'array_shift_head_${shiftId}';
+										var tailName = 'array_shift_tail_${shiftId}';
+										var shiftCall = makeAST(ERemoteCall(makeAST(EVar("List")), "pop_at", [receiverAst, makeAST(EInteger(0))]));
+										return makeAST(EReceiverEffect({
+											receiver: {varId: receiverLocal != null ? receiverLocal.id : -1, name: receiverVarName},
+											operation: makeAST(EBlock([
+												makeAST(EMatch(PTuple([PVar(headName), PVar(tailName)]), shiftCall)),
+												makeAST(ETuple([makeAST(EVar(tailName)), makeAST(EVar(headName))]))
+											])),
+											resultShape: UpdatedReceiverAndValue,
+											valueProjection: CompanionValue,
+											writeback: Always
+										})).def;
+									}
+									return ERemoteCall(makeAST(EVar("List")), "first", [receiverAst]);
+
+								case "unshift" if (argASTs != null && argASTs.length == 1):
+									// Haxe Array.unshift prepends one element and returns Void.
+									if (receiverVarName != null) {
+										var unshiftOperation = if (argMayMutateLocalReceiver(receiverLocal, args != null && args.length > 0 ? args[0] : null)) {
+											var unshiftItemName = 'array_unshift_item_${context != null ? context.generateNodeId() : "item"}';
+											makeAST(EBlock([
+												makeAST(EMatch(PVar(unshiftItemName), argASTs[0])),
+												makeAST(ECons(makeAST(EVar(unshiftItemName)), receiverAst))
+											]));
+										} else {
+											makeAST(ECons(argASTs[0], receiverAst));
+										};
+										return makeAST(EReceiverEffect({
+											receiver: {varId: receiverLocal != null ? receiverLocal.id : -1, name: receiverVarName},
+											operation: unshiftOperation,
+											resultShape: UpdatedReceiver,
+											valueProjection: NoValue,
+											writeback: Always
+										})).def;
+									}
+									return ECons(argASTs[0], receiverAst);
 
 								case "remove" if (argASTs != null && argASTs.length == 1 && receiverVarName != null):
 									// Haxe Array.remove mutates the receiver and returns whether an item was removed.

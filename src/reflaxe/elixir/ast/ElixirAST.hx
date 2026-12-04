@@ -65,6 +65,8 @@ enum ReceiverValueProjection {
 	ReceiverValue;
 	CompanionValue;
 	NoValue;
+	ReceiverLength;
+	ReceiverFieldLength(fieldName:String);
 }
 
 enum ReceiverWriteback {

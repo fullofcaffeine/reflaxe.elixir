@@ -30,12 +30,7 @@ defmodule Main do
     {found, _index} = Enum.reduce_while(Stream.iterate(0, fn n -> n + 1 end), {found, index}, fn _, {acc_found, acc_index} ->
       try do
         if (acc_index < StringTools.haxe_length(source)) do
-          acc_found = if (StringTools.haxe_char_at(source, acc_index) == wanted) do
-            acc_found = acc_found + 1
-            acc_found
-          else
-            acc_found
-          end
+          acc_found = if (StringTools.haxe_char_at(source, acc_index) == wanted), do: acc_found + 1, else: acc_found
           acc_index = acc_index + 1
           {:cont, {acc_found, acc_index}}
         else
