@@ -1,3 +1,23 @@
+class FieldBox {
+	public var items:Array<Int>;
+
+	public function new(items:Array<Int>) {
+		this.items = items;
+	}
+
+	public function pushAndReturnLen(v:Int):Int {
+		return this.items.push(v);
+	}
+
+	public function mutateAndSummary():String {
+		var len = this.items.push(30);
+		this.items.unshift(5);
+		var last = this.items.pop();
+		var first = this.items.shift();
+		return len + ":" + last + ":" + first + ":" + this.items.join(",");
+	}
+}
+
 class Main {
 	static function lp5(xs:Array<Int>):String {
 		var total = 0;
@@ -104,13 +124,110 @@ class Main {
 			+ tmpShift + ":" + tmpPush;
 	}
 
+	static function returnPush():Int {
+		var a = [1, 2, 3];
+		return a.push(99);
+	}
+
+	static function returnPop():Int {
+		var a = [1, 2, 3];
+		return a.pop();
+	}
+
+	static function returnShift():Int {
+		var a = [1, 2, 3];
+		return a.shift();
+	}
+
+	static function earlyReturnMutators(c:Bool):Int {
+		var a = [10, 20];
+		if (c)
+			return a.pop();
+		return a.push(99);
+	}
+
+	static function freshAndSelfUnshift():String {
+		var fresh = [1, 2];
+		fresh.unshift(0);
+
+		var looped:Array<Int> = [];
+		for (i in 0...3)
+			looped.unshift(i);
+
+		var aPop = [1, 2, 3];
+		aPop.unshift(aPop.pop());
+
+		var aShift = [1, 2, 3];
+		aShift.unshift(aShift.shift());
+
+		var aPush = [1, 2];
+		aPush.unshift(aPush.push(99));
+
+		var aBlock = [1, 2];
+		aBlock.push({
+			aBlock.unshift(0);
+			99;
+		});
+
+		return fresh.join(",")
+			+ "|"
+			+ looped.join(",")
+			+ "|"
+			+ aPop.join(",")
+			+ "|"
+			+ aShift.join(",")
+			+ "|"
+			+ aPush.join(",")
+			+ "|"
+			+ aBlock.join(",");
+	}
+
+	static function consumeString(s:String):String {
+		return "[" + s + "]";
+	}
+
+	static function nestedLocalAndCallerBlock():String {
+		var outerCount = 0;
+		var out = consumeString({
+			var localArr = [1];
+			localArr.push({
+				var tmp = 40;
+				outerCount = outerCount + 1;
+				tmp + 2;
+			});
+			localArr.join(",");
+		});
+		return outerCount + ":" + out;
+	}
+
+	static function makeArr():Array<Int> {
+		return [1, 2];
+	}
+
+	static function discardedNonLocalMutators():String {
+		makeArr().push(9);
+		makeArr().unshift(0);
+		return "ok";
+	}
+
 	static function main():Void {
 		Sys.println("lp5:" + lp5([1, 2, 3]));
 		for (c in [true, false]) {
 			Sys.println("mt2:" + c + ":" + mt2(c));
 			Sys.println("mt3:" + c + ":" + mt3(c));
 			Sys.println("mt10:" + c + ":" + mt10(c));
+			Sys.println("earlyRet:" + c + ":" + earlyReturnMutators(c));
 		}
+		Sys.println("retPush:" + returnPush());
+		Sys.println("retPop:" + returnPop());
+		Sys.println("retShift:" + returnShift());
+		Sys.println("unshift:" + freshAndSelfUnshift());
+		Sys.println("nestedBlock:" + nestedLocalAndCallerBlock());
+		Sys.println("nonLocal:" + discardedNonLocalMutators());
+		var box = new FieldBox([10, 20]);
+		Sys.println("boxLen:" + box.pushAndReturnLen(25));
+		var box2 = new FieldBox([10, 20]);
+		Sys.println("boxMut:" + box2.mutateAndSummary());
 		Sys.println("extra:" + popShiftEmptyAndLoops());
 	}
 }

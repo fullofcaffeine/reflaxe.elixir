@@ -165,13 +165,18 @@ class ReceiverEffectLoweringTransforms {
 					afterBlock != null ? lowerStatementScope(afterBlock, Discarded, cloneBound(bound)) : null,
 					elseBlock != null ? lowerStatementScope(elseBlock, branchUse, cloneBound(bound)) : null), node.metadata, node.pos);
 			default:
-				var plan = lowerExpression(node, use, bound);
-				if (use == Discarded && isNil(plan.value) && plan.prelude.length > 0) {
+				var effectiveUse = isFromReturnNode(node) ? Value : use;
+				var plan = lowerExpression(node, effectiveUse, bound);
+				if (effectiveUse == Discarded && isNil(plan.value) && plan.prelude.length > 0) {
 					plan.prelude.length == 1 ? plan.prelude[0] : makeASTWithMeta(EBlock(plan.prelude), node.metadata, node.pos);
 				} else {
 					materialize(plan.prelude, plan.value, node);
 				}
 		}
+	}
+
+	static function isFromReturnNode(node:Null<ElixirAST>):Bool {
+		return node != null && node.metadata != null && node.metadata.fromReturn == true;
 	}
 
 	static function branchBodyUse(use:ExpressionUse):ExpressionUse {
@@ -185,7 +190,7 @@ class ReceiverEffectLoweringTransforms {
 		var out:Array<ElixirAST> = [];
 		var currentBound = cloneBound(bound);
 		for (i in 0...statements.length) {
-			var statementUse = i == statements.length - 1 ? finalUse : Discarded;
+			var statementUse = isFromReturnNode(statements[i]) ? Value : (i == statements.length - 1 ? finalUse : Discarded);
 			var plan = lowerExpression(statements[i], statementUse, currentBound);
 			for (preludeStatement in plan.prelude) {
 				out.push(preludeStatement);
@@ -636,11 +641,13 @@ class ReceiverEffectLoweringTransforms {
 	}
 
 	static function lowerReceiverEffect(effect:ReceiverEffectData, use:ExpressionUse, source:ElixirAST, bound:Map<String, Bool>):ExprPlan {
+		var effectiveUse = isFromReturnNode(source) ? Value : use;
 		var operationPlan = lowerExpression(effect.operation, Value, bound);
+		var preludeMeta = withoutFromReturn(source != null ? source.metadata : null);
 		var shouldWriteBack = switch (effect.writeback) {
 			case Never: false;
 			case Always: true;
-			case WhenDiscarded: use == Discarded;
+			case WhenDiscarded: effectiveUse == Discarded;
 		};
 
 		return switch (effect.resultShape) {
@@ -648,19 +655,27 @@ class ReceiverEffectLoweringTransforms {
 				var prelude = operationPlan.prelude.copy();
 				var receiverValue = operationPlan.value;
 				if (shouldWriteBack) {
-					prelude.push(makeASTWithMeta(EMatch(PVar(effect.receiver.name), receiverValue), source.metadata, source.pos));
-					receiverValue = use == Discarded ? makeAST(ENil) : makeAST(EVar(effect.receiver.name));
+					prelude.push(makeASTWithMeta(EMatch(PVar(effect.receiver.name), receiverValue), preludeMeta, source.pos));
+					receiverValue = effectiveUse == Discarded ? makeAST(ENil) : makeAST(EVar(effect.receiver.name));
 				}
 				var projectedUpdated = shouldWriteBack ? makeAST(EVar(effect.receiver.name)) : receiverValue;
-				{
-					prelude: prelude,
-					value: use == Discarded ? (shouldWriteBack ? makeAST(ENil) : receiverValue) : projectValue(effect.valueProjection, projectedUpdated,
-						receiverValue, makeAST(ENil))
+				var finalValue = if (effectiveUse == Discarded) {
+					if (shouldWriteBack) {
+						makeAST(ENil);
+					} else {
+						discardedNonWritebackValue(receiverValue, preludeMeta, source.pos);
+					}
+				} else {
+					preserveReturnMeta(projectValue(effect.valueProjection, projectedUpdated, receiverValue, makeAST(ENil)), source);
 				};
+				{prelude: prelude, value: finalValue};
 			case UpdatedReceiverAndValue:
 				var prelude = operationPlan.prelude.copy();
 				var tempId = tempCounter++;
-				if (use == Discarded && shouldWriteBack && effect.receiver.varId == -1 && effect.valueProjection == CompanionValue) {
+				if (effectiveUse == Discarded
+					&& shouldWriteBack
+					&& effect.receiver.varId == -1
+					&& effect.valueProjection == CompanionValue) {
 					switch (operationPlan.value.def) {
 						case ETuple(items) if (items.length == 2):
 							// Local postfix mutations such as `score++` produce `{updated, old}` so
@@ -668,18 +683,49 @@ class ReceiverEffectLoweringTransforms {
 							// value is unused, and matching `{score, old}` inside an `if` branch makes
 							// Elixir warn about a shadowing pattern. Assign only the updated binding so
 							// later control-flow passes can hoist the state change correctly.
-							prelude.push(makeASTWithMeta(EMatch(PVar(effect.receiver.name), items[0]), source.metadata, source.pos));
+							prelude.push(makeASTWithMeta(EMatch(PVar(effect.receiver.name), items[0]), preludeMeta, source.pos));
 							return {prelude: prelude, value: makeAST(ENil)};
 						default:
 					}
 				}
 				var updatedName = shouldWriteBack ? effect.receiver.name : 'reflaxe_receiver_updated_${tempId}';
 				var companionName = 'reflaxe_receiver_value_${tempId}';
-				prelude.push(makeASTWithMeta(EMatch(PTuple([PVar(updatedName), PVar(companionName)]), operationPlan.value), source.metadata, source.pos));
+				prelude.push(makeASTWithMeta(EMatch(PTuple([PVar(updatedName), PVar(companionName)]), operationPlan.value), preludeMeta, source.pos));
 				var updatedValue = makeAST(EVar(updatedName));
 				var companionValue = makeAST(EVar(companionName));
-				{prelude: prelude, value: use == Discarded ? makeAST(ENil) : projectValue(effect.valueProjection, updatedValue, updatedValue, companionValue)};
+				var finalValue = effectiveUse == Discarded ? makeAST(ENil) : preserveReturnMeta(projectValue(effect.valueProjection, updatedValue,
+					updatedValue, companionValue), source);
+				{prelude: prelude, value: finalValue};
 		}
+	}
+
+	static function withoutFromReturn(meta:Null<ElixirMetadata>):ElixirMetadata {
+		if (meta == null)
+			return {};
+		var copy = Reflect.copy(meta);
+		copy.fromReturn = null;
+		return copy;
+	}
+
+	static function preserveReturnMeta(node:ElixirAST, source:Null<ElixirAST>):ElixirAST {
+		if (node == null || source == null || source.metadata == null || source.metadata.fromReturn != true)
+			return node;
+		var meta = node.metadata != null ? Reflect.copy(node.metadata) : {};
+		meta.fromReturn = true;
+		return makeASTWithMeta(node.def, meta, source.pos);
+	}
+
+	static function discardedNonWritebackValue(value:ElixirAST, meta:ElixirMetadata, pos:haxe.macro.Expr.Position):ElixirAST {
+		if (value == null || value.def == null)
+			return value;
+		// Suppress Elixir 1.18's "result of evaluating operator '++'/2 is ignored"
+		// warning when a non-local `push`/`unshift` runs in statement position.
+		return switch (value.def) {
+			case EBinary(Concat, _, _):
+				makeASTWithMeta(EMatch(PWildcard, value), meta, pos);
+			default:
+				value;
+		};
 	}
 
 	static function projectValue(projection:ReceiverValueProjection, updatedValue:ElixirAST, receiverValue:ElixirAST, companionValue:ElixirAST):ElixirAST {
@@ -716,51 +762,84 @@ class ReceiverEffectLoweringTransforms {
 		return {prelude: prelude, value: rebuild(values)};
 	}
 
-	static function collectScopedReceiverEffectTargets(node:ElixirAST, out:Array<String>):Void {
-		if (node == null || node.def == null)
-			return;
-		switch (node.def) {
-			case EFn(_) | EDef(_, _, _, _) | EDefp(_, _, _, _):
+	static function collectPreludeCallerBinders(prelude:Array<ElixirAST>):Array<String> {
+		var out:Array<String> = [];
+		var seen:Map<String, Bool> = new Map();
+		function recordName(name:Null<String>):Void {
+			if (name == null
+				|| name.length == 0
+				|| StringTools.startsWith(name, "_")
+				|| StringTools.startsWith(name, "reflaxe_")
+				|| StringTools.startsWith(name, "array_"))
 				return;
-			case EReceiverEffect(effect):
-				if (effect.writeback != Never && effect.receiver != null && effect.receiver.name != null)
-					out.push(effect.receiver.name);
-				collectScopedReceiverEffectTargets(effect.operation, out);
-				return;
-			default:
-				reflaxe.elixir.ast.ElixirASTTransformer.iterateAST(node, function(child) {
-					collectScopedReceiverEffectTargets(child, out);
-				});
+			if (!seen.exists(name)) {
+				seen.set(name, true);
+				out.push(name);
+			}
 		}
+		function walkPattern(pattern:Null<EPattern>):Void {
+			if (pattern == null)
+				return;
+			switch (pattern) {
+				case PPin(_):
+					return;
+				case PVar(name):
+					recordName(name);
+				case PAlias(name, inner):
+					recordName(name);
+					walkPattern(inner);
+				default:
+					ElixirPatternChildren.forEachImmediate(pattern, _ -> {}, walkPattern);
+			}
+		}
+		for (stmt in prelude) {
+			var unwrapped = unwrapParens(stmt);
+			if (unwrapped == null || unwrapped.def == null)
+				continue;
+			switch (unwrapped.def) {
+				case EMatch(pattern, _):
+					walkPattern(pattern);
+				case EBinary(Match, lhs, _):
+					var unwrappedLhs = unwrapParens(lhs);
+					if (unwrappedLhs != null) {
+						switch (unwrappedLhs.def) {
+							case EVar(name): recordName(name);
+							default:
+						}
+					}
+				default:
+			}
+		}
+		return out;
 	}
 
 	static function lowerBlockExpression(statements:Array<ElixirAST>, finalUse:ExpressionUse, bound:Map<String, Bool>,
 			rebuild:Array<ElixirAST>->ElixirAST):ExprPlan {
 		var flattened:Array<ElixirAST> = [];
 		var declaredHere:Map<String, Bool> = new Map();
+		var hasLocalDecls = false;
 		var sawCallerPrelude = false;
 		var currentBound = cloneBound(bound);
 		for (i in 0...statements.length) {
 			var stmt = statements[i];
 			if (isSourceLocalDeclaration(stmt)) {
 				var declBinder = directBinderName(stmt);
-				if (declBinder != null)
+				if (declBinder != null) {
 					declaredHere.set(declBinder, true);
+					hasLocalDecls = true;
+				}
 			}
-			var stmtTargets:Array<String> = [];
-			collectScopedReceiverEffectTargets(stmt, stmtTargets);
 
 			var statementUse = i == statements.length - 1 ? finalUse : Discarded;
 			var plan = lowerExpression(stmt, statementUse, currentBound);
 			if (plan.prelude.length > 0) {
-				if (stmtTargets.length == 0) {
-					// Prelude came from a nested block's exported caller reassignments.
+				var preludeBinders = collectPreludeCallerBinders(plan.prelude);
+				if (!hasLocalDecls) {
 					sawCallerPrelude = true;
-				} else {
-					for (targetName in stmtTargets) {
-						if (!declaredHere.exists(targetName))
-							sawCallerPrelude = true;
-					}
+				}
+				for (binderName in preludeBinders) {
+					if (!declaredHere.exists(binderName))
+						sawCallerPrelude = true;
 				}
 			}
 			for (preludeStatement in plan.prelude) {
@@ -1411,7 +1490,7 @@ class ReceiverEffectLoweringTransforms {
 
 	static function bindOrderedValue(value:ElixirAST, prelude:Array<ElixirAST>):ElixirAST {
 		var name = 'reflaxe_call_value_${tempCounter++}';
-		prelude.push(makeASTWithMeta(EMatch(PVar(name), value), value != null ? value.metadata : null, value != null ? value.pos : null));
+		prelude.push(makeASTWithMeta(EMatch(PVar(name), value), withoutFromReturn(value != null ? value.metadata : null), value != null ? value.pos : null));
 		return makeAST(EVar(name));
 	}
 

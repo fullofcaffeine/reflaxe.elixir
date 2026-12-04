@@ -26,7 +26,7 @@ defmodule GenServerOptionBuilder do
     else
       options
     end
-    Map.get(options, :debug) ++ [:trace]
+    _ = Map.get(options, :debug) ++ [:trace]
     options
   end
   def with_log(options \\ nil) do
@@ -36,7 +36,7 @@ defmodule GenServerOptionBuilder do
     else
       options
     end
-    Map.get(options, :debug) ++ [:log]
+    _ = Map.get(options, :debug) ++ [:log]
     options
   end
   def with_statistics(options \\ nil) do
@@ -46,7 +46,7 @@ defmodule GenServerOptionBuilder do
     else
       options
     end
-    Map.get(options, :debug) ++ [:statistics]
+    _ = Map.get(options, :debug) ++ [:statistics]
     options
   end
 end

@@ -2,7 +2,7 @@ defmodule Main do
   def basic_array_ops() do
     numbers = [1, 2, 3, 4, 5]
     numbers = numbers ++ [6]
-    numbers = [0 | numbers]
+    numbers = [0] ++ numbers
     {array_pop_value_node_0, array_pop_rest_node_0} = List.pop_at(numbers, -1)
     {numbers, reflaxe_receiver_value_0} = {array_pop_rest_node_0, array_pop_value_node_0}
     _popped = reflaxe_receiver_value_0
