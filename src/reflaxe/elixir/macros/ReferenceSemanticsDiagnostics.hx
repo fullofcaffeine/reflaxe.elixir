@@ -26,6 +26,7 @@ private enum LostThisWriteContext {
 	MethodReturn;
 	LoopBody;
 	NestedFunction;
+	AliasBinding;
 }
 
 private typedef LostThisFieldWrite = {
@@ -36,7 +37,18 @@ private typedef LostThisFieldWrite = {
 
 private typedef ThisLiveState = {
 	var thisLive:Bool;
+	var mayContinueLoop:Bool;
 	final liveLocals:Map<Int, Bool>;
+}
+
+private typedef ThisAliasSets = {
+	final gthisIds:Map<Int, Bool>;
+	final userAliasIds:Map<Int, Bool>;
+}
+
+private typedef ThisFieldWriteTarget = {
+	final fieldName:String;
+	final isUserAlias:Bool;
 }
 
 /**
@@ -159,9 +171,9 @@ class ReferenceSemanticsDiagnostics {
 		var scannedFields = new Map<String, Bool>();
 		final checkLostThisWrites = !classType.isExtern && !classType.isInterface && !classType.meta.has(":exunit");
 		for (field in classType.fields.get()) {
-			scanFieldExpression(field, scannedFields);
-			if (checkLostThisWrites) {
-				scanInstanceMethodForLostThisWrites(classType, field);
+			var fieldExpr = scanFieldExpression(field, scannedFields);
+			if (checkLostThisWrites && fieldExpr != null) {
+				scanInstanceMethodForLostThisWrites(classType, field, fieldExpr);
 			}
 		}
 		for (field in classType.statics.get()) {
@@ -181,11 +193,11 @@ class ReferenceSemanticsDiagnostics {
 	}
 
 	/** Scans each class expression once, including constructors that Haxe stores separately. */
-	static function scanFieldExpression(field:ClassField, scannedFields:Map<String, Bool>):Void {
+	static function scanFieldExpression(field:ClassField, scannedFields:Map<String, Bool>):Null<TypedExpr> {
 		var position = Context.getPosInfos(field.pos);
 		var key = '${position.file}:${position.min}:${position.max}:${field.name}';
 		if (scannedFields.exists(key)) {
-			return;
+			return null;
 		}
 		scannedFields.set(key, true);
 
@@ -193,6 +205,7 @@ class ReferenceSemanticsDiagnostics {
 		if (expression != null) {
 			scanExpression(expression);
 		}
+		return expression;
 	}
 
 	/** Scans each typed block independently so candidate state never crosses a control-flow boundary. */
@@ -493,7 +506,7 @@ class ReferenceSemanticsDiagnostics {
 	 * stays local to the method (or loop/closure body) unless the updated `this`
 	 * flows into a return value.
 	 */
-	static function scanInstanceMethodForLostThisWrites(classType:ClassType, field:ClassField):Void {
+	static function scanInstanceMethodForLostThisWrites(classType:ClassType, field:ClassField, fieldExpr:TypedExpr):Void {
 		switch (field.kind) {
 			case FMethod(MethNormal | MethInline | MethDynamic):
 			case _:
@@ -502,51 +515,91 @@ class ReferenceSemanticsDiagnostics {
 		if (ReceiverReturnConventions.forClassMethod(classType, field.name) != PureValue) {
 			return;
 		}
-		var fieldExpr = field.expr();
-		if (fieldExpr == null) {
-			return;
-		}
 		switch (unwrap(fieldExpr).expr) {
 			case TFunction(func):
-				var capturedThisIds = collectCapturedThisIds(func.expr);
+				var aliases = collectThisAliasSets(func.expr);
 				var lostWrites:Array<LostThisFieldWrite> = [];
-				scanFunctionForLostThisWrites(classType, func, capturedThisIds, false, lostWrites);
+				scanFunctionForLostThisWrites(classType, func, aliases, false, lostWrites);
 				reportLostThisFieldWrites(classType, field.name, lostWrites);
 			case _:
 		}
 	}
 
 	/**
-	 * Records local variables initialized directly from `this` (including Haxe's
-	 * synthetic `_gthis = this` capture for closures inside instance methods).
+	 * Separates Haxe's synthetic closure capture (`var _gthis = this`) from
+	 * user-declared local aliases of `this` (`var self = this`, `self = this`,
+	 * and transitive copies) to a fixpoint across the method body.
+	 *
+	 * Inside closures, `_gthis` acts as the closure's own `this` binding, while
+	 * writes through user aliases never update `struct` (and Haxe's analyzer
+	 * copy-propagates reads of single-assignment aliases back to `this`).
 	 */
-	static function collectCapturedThisIds(root:TypedExpr):Map<Int, Bool> {
-		var ids = new Map<Int, Bool>();
-		function visit(expr:TypedExpr):Void {
-			switch (expr.expr) {
-				case TVar(variable, initializer) if (initializer != null):
-					switch (unwrap(initializer).expr) {
-						case TConst(TThis):
-							ids.set(variable.id, true);
-						case TLocal(other) if (ids.exists(other.id)):
-							ids.set(variable.id, true);
-						case _:
-					}
-				case _:
+	static function collectThisAliasSets(root:TypedExpr):ThisAliasSets {
+		var gthisIds = new Map<Int, Bool>();
+		var userAliasIds = new Map<Int, Bool>();
+		var changed = true;
+		while (changed) {
+			changed = false;
+			function visit(expr:TypedExpr):Void {
+				switch (expr.expr) {
+					case TVar(variable, initializer) if (initializer != null):
+						if (variable.name == "`this" && unwrap(initializer).expr.match(TConst(TThis))) {
+							if (!gthisIds.exists(variable.id)) {
+								gthisIds.set(variable.id, true);
+								changed = true;
+							}
+						} else if (exprMayYieldThisAlias(initializer, gthisIds, userAliasIds)) {
+							if (!gthisIds.exists(variable.id) && !userAliasIds.exists(variable.id)) {
+								userAliasIds.set(variable.id, true);
+								changed = true;
+							}
+						}
+					case TBinop(OpAssign, lhs, rhs):
+						var assignedLocal = directLocal(lhs);
+						if (assignedLocal != null
+							&& !gthisIds.exists(assignedLocal.id)
+							&& !userAliasIds.exists(assignedLocal.id)
+							&& exprMayYieldThisAlias(rhs, gthisIds, userAliasIds)) {
+							userAliasIds.set(assignedLocal.id, true);
+							changed = true;
+						}
+					case _:
+				}
+				TypedExprTools.iter(expr, visit);
 			}
-			TypedExprTools.iter(expr, visit);
+			visit(root);
 		}
-		visit(root);
-		return ids;
+		return {
+			gthisIds: gthisIds,
+			userAliasIds: userAliasIds
+		};
 	}
 
-	static function scanFunctionForLostThisWrites(owner:ClassType, func:TFunc, capturedThisIds:Map<Int, Bool>, inNestedFunction:Bool,
+	static function exprMayYieldThisAlias(expr:TypedExpr, gthisIds:Map<Int, Bool>, userAliasIds:Map<Int, Bool>):Bool {
+		return switch (unwrap(expr).expr) {
+			case TConst(TThis): true;
+			case TLocal(other): gthisIds.exists(other.id) || userAliasIds.exists(other.id);
+			case TIf(_, eif, eelse): exprMayYieldThisAlias(eif, gthisIds,
+					userAliasIds) || (eelse != null && exprMayYieldThisAlias(eelse, gthisIds, userAliasIds));
+			case TSwitch(_, cases, edef): var matched = false; for (switchCase in cases) {
+					if (exprMayYieldThisAlias(switchCase.expr, gthisIds, userAliasIds)) {
+						matched = true;
+						break;
+					}
+				} matched || (edef != null && exprMayYieldThisAlias(edef, gthisIds, userAliasIds));
+			case TBinop(OpNullCoal, left, right): exprMayYieldThisAlias(left, gthisIds, userAliasIds) || exprMayYieldThisAlias(right, gthisIds, userAliasIds);
+			case TBlock(expressions) if (expressions.length > 0): exprMayYieldThisAlias(expressions[expressions.length - 1], gthisIds, userAliasIds);
+			case _: false;
+		};
+	}
+
+	static function scanFunctionForLostThisWrites(owner:ClassType, func:TFunc, aliases:ThisAliasSets, inNestedFunction:Bool,
 			lostWrites:Array<LostThisFieldWrite>):Void {
 		if (func.expr == null) {
 			return;
 		}
 		var returnsVoid = isVoidType(func.t);
-		scanThisLivenessBackward(func.expr, emptyThisLiveState(), owner, returnsVoid, capturedThisIds, inNestedFunction, false, lostWrites);
+		scanThisLivenessBackward(func.expr, emptyThisLiveState(), owner, returnsVoid, aliases, inNestedFunction, false, lostWrites);
 	}
 
 	/**
@@ -554,14 +607,14 @@ class ReferenceSemanticsDiagnostics {
 	 * iff the current value of `this` after `expr` finishes normally can still
 	 * reach a return expression that carries `this`.
 	 */
-	static function scanThisLivenessBackward(expr:TypedExpr, liveAfter:ThisLiveState, owner:ClassType, returnsVoid:Bool, capturedThisIds:Map<Int, Bool>,
+	static function scanThisLivenessBackward(expr:TypedExpr, liveAfter:ThisLiveState, owner:ClassType, returnsVoid:Bool, aliases:ThisAliasSets,
 			inNestedFunction:Bool, inLoop:Bool, lostWrites:Array<LostThisFieldWrite>):ThisLiveState {
 		return switch (expr.expr) {
 			case TBlock(expressions):
 				var state = liveAfter;
 				var index = expressions.length - 1;
 				while (index >= 0) {
-					state = scanThisLivenessBackward(expressions[index], state, owner, returnsVoid, capturedThisIds, inNestedFunction, inLoop, lostWrites);
+					state = scanThisLivenessBackward(expressions[index], state, owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
 					index--;
 				}
 				state;
@@ -570,73 +623,72 @@ class ReferenceSemanticsDiagnostics {
 				if (value == null) {
 					emptyThisLiveState();
 				} else if (returnsVoid) {
-					scanThisLivenessBackward(value, emptyThisLiveState(), owner, returnsVoid, capturedThisIds, inNestedFunction, inLoop, lostWrites);
+					scanThisLivenessBackward(value, emptyThisLiveState(), owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
 				} else {
-					scanValueFlowBackward(value, emptyThisLiveState(), owner, returnsVoid, capturedThisIds, inNestedFunction, inLoop, lostWrites);
+					scanValueFlowBackward(value, emptyThisLiveState(), owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
 				}
 
 			case TThrow(value):
-				var throwState = emptyThisLiveState();
-				addThisFlowFromExpr(value, throwState, owner, capturedThisIds, inNestedFunction);
-				scanThisLivenessBackward(value, throwState, owner, returnsVoid, capturedThisIds, inNestedFunction, inLoop, lostWrites);
+				scanValueFlowBackward(value, emptyThisLiveState(), owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
 
-			case TBreak | TContinue:
+			case TBreak:
 				emptyThisLiveState();
 
+			case TContinue:
+				emptyLoopContinueState();
+
 			case TIf(econd, eif, eelse):
-				var thenState = scanThisLivenessBackward(eif, cloneThisLiveState(liveAfter), owner, returnsVoid, capturedThisIds, inNestedFunction, inLoop,
-					lostWrites);
-				var elseState = eelse != null ? scanThisLivenessBackward(eelse, cloneThisLiveState(liveAfter), owner, returnsVoid, capturedThisIds,
-					inNestedFunction, inLoop, lostWrites) : cloneThisLiveState(liveAfter);
+				var thenState = scanThisLivenessBackward(eif, cloneThisLiveState(liveAfter), owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
+				var elseState = eelse != null ? scanThisLivenessBackward(eelse, cloneThisLiveState(liveAfter), owner, returnsVoid, aliases, inNestedFunction,
+					inLoop, lostWrites) : cloneThisLiveState(liveAfter);
 				var merged = joinThisLiveStates(thenState, elseState);
-				scanThisLivenessBackward(econd, merged, owner, returnsVoid, capturedThisIds, inNestedFunction, inLoop, lostWrites);
+				scanThisLivenessBackward(econd, merged, owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
 
 			case TSwitch(target, cases, edef):
 				var merged:Null<ThisLiveState> = null;
 				for (switchCase in cases) {
-					var caseState = scanThisLivenessBackward(switchCase.expr, cloneThisLiveState(liveAfter), owner, returnsVoid, capturedThisIds,
-						inNestedFunction, inLoop, lostWrites);
+					var caseState = scanThisLivenessBackward(switchCase.expr, cloneThisLiveState(liveAfter), owner, returnsVoid, aliases, inNestedFunction,
+						inLoop, lostWrites);
 					merged = merged == null ? caseState : joinThisLiveStates(merged, caseState);
 				}
 				if (edef != null) {
-					var defState = scanThisLivenessBackward(edef, cloneThisLiveState(liveAfter), owner, returnsVoid, capturedThisIds, inNestedFunction,
-						inLoop, lostWrites);
+					var defState = scanThisLivenessBackward(edef, cloneThisLiveState(liveAfter), owner, returnsVoid, aliases, inNestedFunction, inLoop,
+						lostWrites);
 					merged = merged == null ? defState : joinThisLiveStates(merged, defState);
 				} else {
 					var fallthroughState = cloneThisLiveState(liveAfter);
 					merged = merged == null ? fallthroughState : joinThisLiveStates(merged, fallthroughState);
 				}
-				scanThisLivenessBackward(target, merged, owner, returnsVoid, capturedThisIds, inNestedFunction, inLoop, lostWrites);
+				scanThisLivenessBackward(target, merged, owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
 
 			case TTry(body, catches):
-				var merged = scanThisLivenessBackward(body, cloneThisLiveState(liveAfter), owner, returnsVoid, capturedThisIds, inNestedFunction, inLoop,
-					lostWrites);
+				var merged = scanThisLivenessBackward(body, cloneThisLiveState(liveAfter), owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
 				for (handler in catches) {
-					var catchState = scanThisLivenessBackward(handler.expr, cloneThisLiveState(liveAfter), owner, returnsVoid, capturedThisIds,
-						inNestedFunction, inLoop, lostWrites);
+					var catchState = scanThisLivenessBackward(handler.expr, cloneThisLiveState(liveAfter), owner, returnsVoid, aliases, inNestedFunction,
+						inLoop, lostWrites);
 					merged = joinThisLiveStates(merged, catchState);
 				}
 				merged;
 
 			case TWhile(econd, ebody, _):
 				// Loops do not thread `struct` rebindings out of the loop body or across
-				// iterations on the Elixir target, so `thisLive` from after the loop
-				// cannot reach writes inside the loop body.
-				var loopExit:ThisLiveState = {thisLive: false, liveLocals: cloneLocalMap(liveAfter.liveLocals)};
-				var bodyState = scanThisLivenessBackward(ebody, loopExit, owner, returnsVoid, capturedThisIds, inNestedFunction, true, lostWrites);
-				var condState = scanThisLivenessBackward(econd,
-					joinThisLiveStates({thisLive: false, liveLocals: cloneLocalMap(liveAfter.liveLocals)}, bodyState), owner, returnsVoid, capturedThisIds,
-					inNestedFunction, true, lostWrites);
-				joinThisLiveStates(liveAfter, condState);
+				// iterations on the Elixir target: neither `this` nor any local assigned
+				// inside the loop carries mutations across iterations, and writes in
+				// `econd` reset on the next iteration even if `ebody` conditionally returns.
+				var bodyState = scanThisLivenessBackward(ebody, emptyLoopContinueState(), owner, returnsVoid, aliases, inNestedFunction, true, lostWrites);
+				var condState = scanThisLivenessBackward(econd, emptyLoopContinueState(), owner, returnsVoid, aliases, inNestedFunction, true, lostWrites);
+				var beforeLoop = joinThisLiveStates(liveAfter, joinThisLiveStates(bodyState, condState));
+				beforeLoop.mayContinueLoop = liveAfter.mayContinueLoop;
+				beforeLoop;
 
 			case TFor(_, eiter, ebody):
-				var loopExit:ThisLiveState = {thisLive: false, liveLocals: cloneLocalMap(liveAfter.liveLocals)};
-				var bodyState = scanThisLivenessBackward(ebody, loopExit, owner, returnsVoid, capturedThisIds, inNestedFunction, true, lostWrites);
+				var bodyState = scanThisLivenessBackward(ebody, emptyLoopContinueState(), owner, returnsVoid, aliases, inNestedFunction, true, lostWrites);
 				var beforeLoop = joinThisLiveStates(liveAfter, bodyState);
-				scanThisLivenessBackward(eiter, beforeLoop, owner, returnsVoid, capturedThisIds, inNestedFunction, inLoop, lostWrites);
+				beforeLoop.mayContinueLoop = liveAfter.mayContinueLoop;
+				scanThisLivenessBackward(eiter, beforeLoop, owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
 
 			case TFunction(innerFunc):
-				scanFunctionForLostThisWrites(owner, innerFunc, capturedThisIds, true, lostWrites);
+				scanFunctionForLostThisWrites(owner, innerFunc, aliases, true, lostWrites);
 				liveAfter;
 
 			case TVar(variable, initializer):
@@ -644,9 +696,9 @@ class ReferenceSemanticsDiagnostics {
 				if (initializer != null) {
 					if (state.liveLocals.exists(variable.id)) {
 						state.liveLocals.remove(variable.id);
-						scanValueFlowBackward(initializer, state, owner, returnsVoid, capturedThisIds, inNestedFunction, inLoop, lostWrites);
+						scanValueFlowBackward(initializer, state, owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
 					} else {
-						scanThisLivenessBackward(initializer, state, owner, returnsVoid, capturedThisIds, inNestedFunction, inLoop, lostWrites);
+						scanThisLivenessBackward(initializer, state, owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
 					}
 				} else {
 					state.liveLocals.remove(variable.id);
@@ -654,95 +706,77 @@ class ReferenceSemanticsDiagnostics {
 				}
 
 			case TBinop(OpAssign, lhs, rhs):
-				var writtenField = thisFieldWriteName(lhs, capturedThisIds, inNestedFunction);
-				if (writtenField != null) {
-					if (!liveAfter.thisLive) {
-						lostWrites.push({
-							fieldName: writtenField,
-							position: expr.pos,
-							writeContext: currentWriteContext(inNestedFunction, inLoop)
-						});
-					}
-					scanThisLivenessBackward(rhs, liveAfter, owner, returnsVoid, capturedThisIds, inNestedFunction, inLoop, lostWrites);
+				var writeTarget = thisFieldWriteTarget(lhs, aliases, inNestedFunction);
+				if (writeTarget != null) {
+					recordIfLostWrite(writeTarget, expr.pos, liveAfter, inNestedFunction, inLoop, lostWrites);
+					scanThisLivenessBackward(rhs, liveAfter, owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
 				} else {
 					var assignedLocal = directLocal(lhs);
 					if (assignedLocal != null) {
 						var state = cloneThisLiveState(liveAfter);
 						if (state.liveLocals.exists(assignedLocal.id)) {
 							state.liveLocals.remove(assignedLocal.id);
-							scanValueFlowBackward(rhs, state, owner, returnsVoid, capturedThisIds, inNestedFunction, inLoop, lostWrites);
+							scanValueFlowBackward(rhs, state, owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
 						} else {
-							scanThisLivenessBackward(rhs, state, owner, returnsVoid, capturedThisIds, inNestedFunction, inLoop, lostWrites);
+							scanThisLivenessBackward(rhs, state, owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
 						}
 					} else {
-						var state = scanThisLivenessBackward(rhs, liveAfter, owner, returnsVoid, capturedThisIds, inNestedFunction, inLoop, lostWrites);
-						scanThisLivenessBackward(lhs, state, owner, returnsVoid, capturedThisIds, inNestedFunction, inLoop, lostWrites);
+						var state = scanThisLivenessBackward(rhs, liveAfter, owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
+						scanThisLivenessBackward(lhs, state, owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
 					}
 				}
 
 			case TBinop(OpAssignOp(_), lhs, rhs):
-				var writtenField = thisFieldWriteName(lhs, capturedThisIds, inNestedFunction);
-				if (writtenField != null) {
-					if (!liveAfter.thisLive) {
-						lostWrites.push({
-							fieldName: writtenField,
-							position: expr.pos,
-							writeContext: currentWriteContext(inNestedFunction, inLoop)
-						});
-					}
-					scanThisLivenessBackward(rhs, liveAfter, owner, returnsVoid, capturedThisIds, inNestedFunction, inLoop, lostWrites);
+				var writeTarget = thisFieldWriteTarget(lhs, aliases, inNestedFunction);
+				if (writeTarget != null) {
+					recordIfLostWrite(writeTarget, expr.pos, liveAfter, inNestedFunction, inLoop, lostWrites);
+					scanThisLivenessBackward(rhs, liveAfter, owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
 				} else {
-					var state = scanThisLivenessBackward(rhs, liveAfter, owner, returnsVoid, capturedThisIds, inNestedFunction, inLoop, lostWrites);
-					scanThisLivenessBackward(lhs, state, owner, returnsVoid, capturedThisIds, inNestedFunction, inLoop, lostWrites);
+					var state = scanThisLivenessBackward(rhs, liveAfter, owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
+					scanThisLivenessBackward(lhs, state, owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
 				}
 
 			case TBinop(OpBoolAnd | OpBoolOr, left, right):
-				var rightState = scanThisLivenessBackward(right, cloneThisLiveState(liveAfter), owner, returnsVoid, capturedThisIds, inNestedFunction, inLoop,
+				var rightState = scanThisLivenessBackward(right, cloneThisLiveState(liveAfter), owner, returnsVoid, aliases, inNestedFunction, inLoop,
 					lostWrites);
 				var merged = joinThisLiveStates(liveAfter, rightState);
-				scanThisLivenessBackward(left, merged, owner, returnsVoid, capturedThisIds, inNestedFunction, inLoop, lostWrites);
+				scanThisLivenessBackward(left, merged, owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
 
 			case TBinop(_, left, right):
-				var state = scanThisLivenessBackward(right, liveAfter, owner, returnsVoid, capturedThisIds, inNestedFunction, inLoop, lostWrites);
-				scanThisLivenessBackward(left, state, owner, returnsVoid, capturedThisIds, inNestedFunction, inLoop, lostWrites);
+				var state = scanThisLivenessBackward(right, liveAfter, owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
+				scanThisLivenessBackward(left, state, owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
 
 			case TUnop(OpIncrement | OpDecrement, _, target):
-				var writtenField = thisFieldWriteName(target, capturedThisIds, inNestedFunction);
-				if (writtenField != null) {
-					if (!liveAfter.thisLive) {
-						lostWrites.push({
-							fieldName: writtenField,
-							position: expr.pos,
-							writeContext: currentWriteContext(inNestedFunction, inLoop)
-						});
-					}
+				var writeTarget = thisFieldWriteTarget(target, aliases, inNestedFunction);
+				if (writeTarget != null) {
+					recordIfLostWrite(writeTarget, expr.pos, liveAfter, inNestedFunction, inLoop, lostWrites);
 					liveAfter;
 				} else {
-					scanThisLivenessBackward(target, liveAfter, owner, returnsVoid, capturedThisIds, inNestedFunction, inLoop, lostWrites);
+					scanThisLivenessBackward(target, liveAfter, owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
 				}
 
 			case TUnop(_, _, inner) | TParenthesis(inner) | TCast(inner, _) | TMeta(_, inner) | TField(inner, _) | TEnumParameter(inner, _, _) |
 				TEnumIndex(inner):
-				scanThisLivenessBackward(inner, liveAfter, owner, returnsVoid, capturedThisIds, inNestedFunction, inLoop, lostWrites);
+				scanThisLivenessBackward(inner, liveAfter, owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
 
 			case TArray(arr, indexExpr):
-				var state = scanThisLivenessBackward(indexExpr, liveAfter, owner, returnsVoid, capturedThisIds, inNestedFunction, inLoop, lostWrites);
-				scanThisLivenessBackward(arr, state, owner, returnsVoid, capturedThisIds, inNestedFunction, inLoop, lostWrites);
+				var state = scanThisLivenessBackward(indexExpr, liveAfter, owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
+				scanThisLivenessBackward(arr, state, owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
 
 			case TCall(callee, args):
 				var state = liveAfter;
 				var index = args.length - 1;
 				while (index >= 0) {
-					state = scanThisLivenessBackward(args[index], state, owner, returnsVoid, capturedThisIds, inNestedFunction, inLoop, lostWrites);
+					state = scanThisLivenessBackward(args[index], state, owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
 					index--;
 				}
-				scanThisLivenessBackward(callee, state, owner, returnsVoid, capturedThisIds, inNestedFunction, inLoop, lostWrites);
+				scanThisLivenessBackward(callee, state, owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
 
 			case TNew(_, _, args) | TArrayDecl(args):
 				var state = liveAfter;
 				var index = args.length - 1;
 				while (index >= 0) {
-					state = scanThisLivenessBackward(args[index], state, owner, returnsVoid, capturedThisIds, inNestedFunction, inLoop, lostWrites);
+					state = scanThisLivenessBackward(args[index], state, owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
 					index--;
 				}
 				state;
@@ -751,7 +785,7 @@ class ReferenceSemanticsDiagnostics {
 				var state = liveAfter;
 				var index = fields.length - 1;
 				while (index >= 0) {
-					state = scanThisLivenessBackward(fields[index].expr, state, owner, returnsVoid, capturedThisIds, inNestedFunction, inLoop, lostWrites);
+					state = scanThisLivenessBackward(fields[index].expr, state, owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
 					index--;
 				}
 				state;
@@ -762,185 +796,203 @@ class ReferenceSemanticsDiagnostics {
 	}
 
 	/**
-	 * Scans a value expression flowing into a return or live local while keeping branch
-	 * precision on value-producing `if`, `switch`, `try`, and `block` forms so a `this`
-	 * value in one branch does not mask a lost write in a sibling branch.
+	 * Scans a value expression flowing into a return, throw, or live local in
+	 * exact right-to-left evaluation order so:
+	 * - branches of `if`, `switch`, `try`, and `block` stay separate, and
+	 * - writes in later call arguments or object/array elements evaluated after
+	 *   an earlier `this` capture (`pair(this, this.index++)`) are still reported.
 	 */
-	static function scanValueFlowBackward(value:TypedExpr, liveAfter:ThisLiveState, owner:ClassType, returnsVoid:Bool, capturedThisIds:Map<Int, Bool>,
+	static function scanValueFlowBackward(value:TypedExpr, liveAfter:ThisLiveState, owner:ClassType, returnsVoid:Bool, aliases:ThisAliasSets,
 			inNestedFunction:Bool, inLoop:Bool, lostWrites:Array<LostThisFieldWrite>):ThisLiveState {
+		if (isPrimitiveOrVoidType(value.t)) {
+			return scanThisLivenessBackward(value, liveAfter, owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
+		}
 		return switch (value.expr) {
 			case TParenthesis(inner) | TMeta(_, inner) | TCast(inner, _):
-				scanValueFlowBackward(inner, liveAfter, owner, returnsVoid, capturedThisIds, inNestedFunction, inLoop, lostWrites);
+				scanValueFlowBackward(inner, liveAfter, owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
+
+			case TConst(TThis | TSuper):
+				var state = cloneThisLiveState(liveAfter);
+				state.thisLive = true;
+				state;
+
+			case TLocal(variable):
+				var state = cloneThisLiveState(liveAfter);
+				if (inNestedFunction && aliases.gthisIds.exists(variable.id)) {
+					state.thisLive = true;
+				} else if (!isPrimitiveOrVoidType(variable.t)) {
+					state.liveLocals.set(variable.id, true);
+				}
+				state;
 
 			case TBlock(expressions) if (expressions.length > 0):
-				var state = scanValueFlowBackward(expressions[expressions.length - 1], liveAfter, owner, returnsVoid, capturedThisIds, inNestedFunction,
-					inLoop, lostWrites);
+				var state = scanValueFlowBackward(expressions[expressions.length - 1], liveAfter, owner, returnsVoid, aliases, inNestedFunction, inLoop,
+					lostWrites);
 				var index = expressions.length - 2;
 				while (index >= 0) {
-					state = scanThisLivenessBackward(expressions[index], state, owner, returnsVoid, capturedThisIds, inNestedFunction, inLoop, lostWrites);
+					state = scanThisLivenessBackward(expressions[index], state, owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
 					index--;
 				}
 				state;
 
 			case TIf(econd, eif, eelse):
-				var thenState = scanValueFlowBackward(eif, cloneThisLiveState(liveAfter), owner, returnsVoid, capturedThisIds, inNestedFunction, inLoop,
-					lostWrites);
-				var elseState = eelse != null ? scanValueFlowBackward(eelse, cloneThisLiveState(liveAfter), owner, returnsVoid, capturedThisIds,
-					inNestedFunction, inLoop, lostWrites) : cloneThisLiveState(liveAfter);
+				var thenState = scanValueFlowBackward(eif, cloneThisLiveState(liveAfter), owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
+				var elseState = eelse != null ? scanValueFlowBackward(eelse, cloneThisLiveState(liveAfter), owner, returnsVoid, aliases, inNestedFunction,
+					inLoop, lostWrites) : cloneThisLiveState(liveAfter);
 				var merged = joinThisLiveStates(thenState, elseState);
-				scanThisLivenessBackward(econd, merged, owner, returnsVoid, capturedThisIds, inNestedFunction, inLoop, lostWrites);
+				scanThisLivenessBackward(econd, merged, owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
 
 			case TSwitch(target, cases, edef):
 				var merged:Null<ThisLiveState> = null;
 				for (switchCase in cases) {
-					var caseState = scanValueFlowBackward(switchCase.expr, cloneThisLiveState(liveAfter), owner, returnsVoid, capturedThisIds,
-						inNestedFunction, inLoop, lostWrites);
+					var caseState = scanValueFlowBackward(switchCase.expr, cloneThisLiveState(liveAfter), owner, returnsVoid, aliases, inNestedFunction,
+						inLoop, lostWrites);
 					merged = merged == null ? caseState : joinThisLiveStates(merged, caseState);
 				}
 				if (edef != null) {
-					var defState = scanValueFlowBackward(edef, cloneThisLiveState(liveAfter), owner, returnsVoid, capturedThisIds, inNestedFunction, inLoop,
+					var defState = scanValueFlowBackward(edef, cloneThisLiveState(liveAfter), owner, returnsVoid, aliases, inNestedFunction, inLoop,
 						lostWrites);
 					merged = merged == null ? defState : joinThisLiveStates(merged, defState);
 				}
 				if (merged == null) {
 					merged = cloneThisLiveState(liveAfter);
 				}
-				scanThisLivenessBackward(target, merged, owner, returnsVoid, capturedThisIds, inNestedFunction, inLoop, lostWrites);
+				scanThisLivenessBackward(target, merged, owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
 
 			case TTry(body, catches):
-				var merged = scanValueFlowBackward(body, cloneThisLiveState(liveAfter), owner, returnsVoid, capturedThisIds, inNestedFunction, inLoop,
-					lostWrites);
+				var merged = scanValueFlowBackward(body, cloneThisLiveState(liveAfter), owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
 				for (handler in catches) {
-					var catchState = scanValueFlowBackward(handler.expr, cloneThisLiveState(liveAfter), owner, returnsVoid, capturedThisIds, inNestedFunction,
-						inLoop, lostWrites);
+					var catchState = scanValueFlowBackward(handler.expr, cloneThisLiveState(liveAfter), owner, returnsVoid, aliases, inNestedFunction, inLoop,
+						lostWrites);
 					merged = joinThisLiveStates(merged, catchState);
 				}
 				merged;
 
+			case TField(receiver, FClosure(_, _)):
+				if (isDirectThisReceiver(receiver, aliases, inNestedFunction)) {
+					var state = cloneThisLiveState(liveAfter);
+					state.thisLive = true;
+					state;
+				} else {
+					scanValueFlowBackward(receiver, liveAfter, owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
+				}
+
+			case TField(receiver, _):
+				if (isDirectThisReceiver(receiver, aliases, inNestedFunction)) {
+					// Reading a data field on `this` (`this.next`) does not carry `this`.
+					scanThisLivenessBackward(receiver, liveAfter, owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
+				} else {
+					scanValueFlowBackward(receiver, liveAfter, owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
+				}
+
+			case TCall(callee, args):
+				if (!typeCanCarryClass(value.t, owner)) {
+					scanThisLivenessBackward(value, liveAfter, owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
+				} else {
+					var state = cloneThisLiveState(liveAfter);
+					var receiverPassedAtCall = switch (unwrap(callee).expr) {
+						case TField(receiver, FInstance(_, _, _)) if (isDirectThisReceiver(receiver, aliases, inNestedFunction)):
+							// `this.method(args...)` and `super.method(args...)` evaluate arguments
+							// first and then pass the current `struct` into the target method.
+							state.thisLive = true;
+							true;
+						case _:
+							false;
+					};
+					var index = args.length - 1;
+					while (index >= 0) {
+						state = scanValueFlowBackward(args[index], state, owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
+						index--;
+					}
+					if (receiverPassedAtCall) {
+						state;
+					} else {
+						switch (unwrap(callee).expr) {
+							case TField(receiver, _):
+								if (isDirectThisReceiver(receiver, aliases, inNestedFunction)) {
+									scanThisLivenessBackward(receiver, state, owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
+								} else {
+									scanValueFlowBackward(receiver, state, owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
+								}
+							case _:
+								scanValueFlowBackward(callee, state, owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
+						}
+					}
+				}
+
+			case TNew(_, _, args) | TArrayDecl(args):
+				var state = cloneThisLiveState(liveAfter);
+				var index = args.length - 1;
+				while (index >= 0) {
+					state = scanValueFlowBackward(args[index], state, owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
+					index--;
+				}
+				state;
+
+			case TObjectDecl(fields):
+				var state = cloneThisLiveState(liveAfter);
+				var index = fields.length - 1;
+				while (index >= 0) {
+					state = scanValueFlowBackward(fields[index].expr, state, owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
+					index--;
+				}
+				state;
+
+			case TArray(arr, indexExpr):
+				var state = scanThisLivenessBackward(indexExpr, liveAfter, owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
+				scanValueFlowBackward(arr, state, owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
+
+			case TEnumParameter(enumExpr, _, _):
+				scanValueFlowBackward(enumExpr, liveAfter, owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
+
+			case TBinop(OpAssign, lhs, rhs):
+				var writeTarget = thisFieldWriteTarget(lhs, aliases, inNestedFunction);
+				if (writeTarget != null) {
+					recordIfLostWrite(writeTarget, value.pos, liveAfter, inNestedFunction, inLoop, lostWrites);
+					scanValueFlowBackward(rhs, liveAfter, owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
+				} else {
+					var assignedLocal = directLocal(lhs);
+					if (assignedLocal != null) {
+						var state = cloneThisLiveState(liveAfter);
+						state.liveLocals.remove(assignedLocal.id);
+						scanValueFlowBackward(rhs, state, owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
+					} else {
+						var state = scanValueFlowBackward(rhs, liveAfter, owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
+						scanThisLivenessBackward(lhs, state, owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
+					}
+				}
+
+			case TBinop(OpNullCoal, left, right):
+				var rightState = scanValueFlowBackward(right, cloneThisLiveState(liveAfter), owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
+				var merged = joinThisLiveStates(liveAfter, rightState);
+				scanValueFlowBackward(left, merged, owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
+
+			case TFunction(innerFunc):
+				scanFunctionForLostThisWrites(owner, innerFunc, aliases, true, lostWrites);
+				var state = cloneThisLiveState(liveAfter);
+				if (innerFunc.expr != null) {
+					addCapturedClosureFlow(innerFunc.expr, state, aliases, inNestedFunction);
+				}
+				state;
+
 			case _:
-				var valueState = cloneThisLiveState(liveAfter);
-				addThisFlowFromExpr(value, valueState, owner, capturedThisIds, inNestedFunction);
-				scanThisLivenessBackward(value, valueState, owner, returnsVoid, capturedThisIds, inNestedFunction, inLoop, lostWrites);
+				scanThisLivenessBackward(value, liveAfter, owner, returnsVoid, aliases, inNestedFunction, inLoop, lostWrites);
 		};
 	}
 
 	/**
-	 * Marks `state.thisLive` (or intermediate locals in `state.liveLocals`) when `expr`
-	 * produces a value that can carry `this` out to the caller. Reading a data field of
-	 * `this` (`this.offset`) or calling a method whose return type cannot carry `owner`
-	 * (`this.parseValue()`, `Std.string(this)`) does not carry `this`.
+	 * Marks locals captured by a returned closure. In an outer method, Haxe's
+	 * synthetic `_gthis = this` is hoisted at method entry (before any
+	 * `this.<field>` write), so `_gthis` must stay in `liveLocals` rather than
+	 * setting `thisLive = true` at the closure creation site.
 	 */
-	static function addThisFlowFromExpr(expr:TypedExpr, state:ThisLiveState, owner:ClassType, capturedThisIds:Map<Int, Bool>, inNestedFunction:Bool):Void {
-		var direct = unwrap(expr);
-		if (isPrimitiveOrVoidType(direct.t)) {
-			return;
-		}
-
-		switch (direct.expr) {
-			case TConst(TThis):
-				state.thisLive = true;
-
-			case TLocal(variable):
-				if (inNestedFunction && capturedThisIds.exists(variable.id)) {
-					state.thisLive = true;
-				} else if (!isPrimitiveOrVoidType(variable.t)) {
-					state.liveLocals.set(variable.id, true);
-				}
-
-			case TField(receiver, FClosure(_, _)):
-				if (isThisWriteReceiver(receiver, capturedThisIds, inNestedFunction)) {
-					state.thisLive = true;
-				} else {
-					addThisFlowFromExpr(receiver, state, owner, capturedThisIds, inNestedFunction);
-				}
-
-			case TField(receiver, _):
-				if (!isThisWriteReceiver(receiver, capturedThisIds, inNestedFunction)) {
-					addThisFlowFromExpr(receiver, state, owner, capturedThisIds, inNestedFunction);
-				}
-
-			case TCall(callee, args):
-				if (!typeCanCarryClass(direct.t, owner)) {
-					return;
-				}
-				switch (unwrap(callee).expr) {
-					case TField(receiver, FInstance(_, _, _)) if (isThisWriteReceiver(receiver, capturedThisIds, inNestedFunction)):
-						state.thisLive = true;
-					case TField(receiver, _):
-						if (!isThisWriteReceiver(receiver, capturedThisIds, inNestedFunction)) {
-							addThisFlowFromExpr(receiver, state, owner, capturedThisIds, inNestedFunction);
-						}
-					case _:
-						addThisFlowFromExpr(callee, state, owner, capturedThisIds, inNestedFunction);
-				}
-				for (arg in args) {
-					addThisFlowFromExpr(arg, state, owner, capturedThisIds, inNestedFunction);
-				}
-
-			case TNew(_, _, args) | TArrayDecl(args):
-				for (arg in args) {
-					addThisFlowFromExpr(arg, state, owner, capturedThisIds, inNestedFunction);
-				}
-
-			case TObjectDecl(fields):
-				for (field in fields) {
-					addThisFlowFromExpr(field.expr, state, owner, capturedThisIds, inNestedFunction);
-				}
-
-			case TArray(arr, _):
-				addThisFlowFromExpr(arr, state, owner, capturedThisIds, inNestedFunction);
-
-			case TEnumParameter(enumExpr, _, _):
-				addThisFlowFromExpr(enumExpr, state, owner, capturedThisIds, inNestedFunction);
-
-			case TBinop(OpAssign, _, rhs):
-				addThisFlowFromExpr(rhs, state, owner, capturedThisIds, inNestedFunction);
-
-			case TBinop(OpNullCoal, left, right):
-				addThisFlowFromExpr(left, state, owner, capturedThisIds, inNestedFunction);
-				addThisFlowFromExpr(right, state, owner, capturedThisIds, inNestedFunction);
-
-			case TIf(_, eif, eelse):
-				addThisFlowFromExpr(eif, state, owner, capturedThisIds, inNestedFunction);
-				if (eelse != null) {
-					addThisFlowFromExpr(eelse, state, owner, capturedThisIds, inNestedFunction);
-				}
-
-			case TSwitch(_, cases, edef):
-				for (switchCase in cases) {
-					addThisFlowFromExpr(switchCase.expr, state, owner, capturedThisIds, inNestedFunction);
-				}
-				if (edef != null) {
-					addThisFlowFromExpr(edef, state, owner, capturedThisIds, inNestedFunction);
-				}
-
-			case TTry(body, catches):
-				addThisFlowFromExpr(body, state, owner, capturedThisIds, inNestedFunction);
-				for (handler in catches) {
-					addThisFlowFromExpr(handler.expr, state, owner, capturedThisIds, inNestedFunction);
-				}
-
-			case TBlock(expressions) if (expressions.length > 0):
-				addThisFlowFromExpr(expressions[expressions.length - 1], state, owner, capturedThisIds, inNestedFunction);
-
-			case TFunction(innerFunc):
-				// A returned closure captures the current `struct`, so even reading
-				// `this.field` inside that closure observes earlier writes.
-				if (innerFunc.expr != null) {
-					addCapturedClosureFlow(innerFunc.expr, state, capturedThisIds);
-				}
-
-			case _:
-		}
-	}
-
-	static function addCapturedClosureFlow(closureBody:TypedExpr, state:ThisLiveState, capturedThisIds:Map<Int, Bool>):Void {
+	static function addCapturedClosureFlow(closureBody:TypedExpr, state:ThisLiveState, aliases:ThisAliasSets, inNestedFunction:Bool):Void {
 		function visit(expr:TypedExpr):Void {
 			switch (expr.expr) {
 				case TConst(TThis):
 					state.thisLive = true;
 				case TLocal(variable):
-					if (capturedThisIds.exists(variable.id)) {
+					if (inNestedFunction && aliases.gthisIds.exists(variable.id)) {
 						state.thisLive = true;
 					} else if (!isPrimitiveOrVoidType(variable.t)) {
 						state.liveLocals.set(variable.id, true);
@@ -952,11 +1004,27 @@ class ReferenceSemanticsDiagnostics {
 		visit(closureBody);
 	}
 
-	static function thisFieldWriteName(target:TypedExpr, capturedThisIds:Map<Int, Bool>, inNestedFunction:Bool):Null<String> {
+	static function recordIfLostWrite(writeTarget:ThisFieldWriteTarget, position:Position, liveAfter:ThisLiveState, inNestedFunction:Bool, inLoop:Bool,
+			lostWrites:Array<LostThisFieldWrite>):Void {
+		if (writeTarget.isUserAlias) {
+			lostWrites.push({
+				fieldName: writeTarget.fieldName,
+				position: position,
+				writeContext: AliasBinding
+			});
+		} else if (!liveAfter.thisLive || (inLoop && liveAfter.mayContinueLoop)) {
+			lostWrites.push({
+				fieldName: writeTarget.fieldName,
+				position: position,
+				writeContext: currentWriteContext(inNestedFunction, inLoop)
+			});
+		}
+	}
+
+	static function thisFieldWriteTarget(target:TypedExpr, aliases:ThisAliasSets, inNestedFunction:Bool):Null<ThisFieldWriteTarget> {
 		return switch (unwrap(target).expr) {
-			case TField(receiver, fa) if (isThisWriteReceiver(receiver, capturedThisIds, inNestedFunction)
-				&& !isHaxeTimerRunField(receiver, fa)):
-				switch (fa) {
+			case TField(receiver, fa) if (!isHaxeTimerRunField(receiver, fa)):
+				var fieldName = switch (fa) {
 					case FInstance(_, _, fieldRef):
 						var field = fieldRef.get();
 						switch (field.kind) {
@@ -967,16 +1035,29 @@ class ReferenceSemanticsDiagnostics {
 						name;
 					case _:
 						null;
+				};
+				if (fieldName == null) {
+					return null;
+				}
+				switch (unwrap(receiver).expr) {
+					case TConst(TThis | TSuper):
+						{fieldName: fieldName, isUserAlias: false};
+					case TLocal(variable) if (aliases.gthisIds.exists(variable.id)):
+						{fieldName: fieldName, isUserAlias: !inNestedFunction};
+					case TLocal(variable) if (aliases.userAliasIds.exists(variable.id)):
+						{fieldName: fieldName, isUserAlias: true};
+					case _:
+						null;
 				}
 			case _:
 				null;
 		};
 	}
 
-	static function isThisWriteReceiver(expr:TypedExpr, capturedThisIds:Map<Int, Bool>, inNestedFunction:Bool):Bool {
+	static function isDirectThisReceiver(expr:TypedExpr, aliases:ThisAliasSets, inNestedFunction:Bool):Bool {
 		return switch (unwrap(expr).expr) {
-			case TConst(TThis): true;
-			case TLocal(variable) if (inNestedFunction && capturedThisIds.exists(variable.id)): true;
+			case TConst(TThis | TSuper): true;
+			case TLocal(variable) if (inNestedFunction && aliases.gthisIds.exists(variable.id)): true;
 			case _: false;
 		};
 	}
@@ -1031,6 +1112,9 @@ class ReferenceSemanticsDiagnostics {
 				case NestedFunction:
 					'Updates to `this` inside a closure stay local to that closure and never update the enclosing object. ' +
 					'Pass state explicitly and return the updated value.';
+				case AliasBinding:
+					'Updates through a local alias of `this` do not update `this` in Elixir. ' +
+					'Pass state explicitly and return the updated value (or write to `this` directly in a fluent method that returns `this`).';
 				case MethodReturn:
 					'Pass state explicitly and return the updated value (or return `this` from a fluent method).';
 			};
@@ -1043,7 +1127,11 @@ class ReferenceSemanticsDiagnostics {
 	}
 
 	static function emptyThisLiveState():ThisLiveState {
-		return {thisLive: false, liveLocals: new Map<Int, Bool>()};
+		return {thisLive: false, mayContinueLoop: false, liveLocals: new Map<Int, Bool>()};
+	}
+
+	static function emptyLoopContinueState():ThisLiveState {
+		return {thisLive: false, mayContinueLoop: true, liveLocals: new Map<Int, Bool>()};
 	}
 
 	static function cloneLocalMap(source:Map<Int, Bool>):Map<Int, Bool> {
@@ -1055,7 +1143,11 @@ class ReferenceSemanticsDiagnostics {
 	}
 
 	static function cloneThisLiveState(source:ThisLiveState):ThisLiveState {
-		return {thisLive: source.thisLive, liveLocals: cloneLocalMap(source.liveLocals)};
+		return {
+			thisLive: source.thisLive,
+			mayContinueLoop: source.mayContinueLoop,
+			liveLocals: cloneLocalMap(source.liveLocals)
+		};
 	}
 
 	static function joinThisLiveStates(left:ThisLiveState, right:ThisLiveState):ThisLiveState {
@@ -1065,6 +1157,7 @@ class ReferenceSemanticsDiagnostics {
 		}
 		return {
 			thisLive: left.thisLive || right.thisLive,
+			mayContinueLoop: left.mayContinueLoop || right.mayContinueLoop,
 			liveLocals: locals
 		};
 	}

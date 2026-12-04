@@ -88,6 +88,56 @@ class Cursor {
 		index++;
 		return parseRest();
 	}
+	#elseif hoisted_gthis_closure_case
+	public function makeReader():Void->Int {
+		this.index = 99;
+		return () -> this.index;
+	}
+	#elseif loop_out_alias_case
+	public function advanceLoopOut():Cursor {
+		var out:Cursor = null;
+		var i = 0;
+		while (i < 3) {
+			this.index += 1;
+			out = this;
+			i++;
+		}
+		return out;
+	}
+	#elseif while_cond_write_case
+	public function scanLimit(limit:Int):Null<Cursor> {
+		while (this.index++ < limit) {
+			if (this.index == 2) {
+				return this;
+			}
+		}
+		return null;
+	}
+	#elseif user_alias_write_case
+	public function bumpViaAlias():Cursor {
+		var self = this;
+		self.index += 1;
+		return this;
+	}
+	#elseif closure_user_alias_case
+	public function bumpViaClosureAlias():Cursor {
+		var self:Cursor = null;
+		self = this;
+		var f = () -> {
+			self.index += 1;
+			return this;
+		};
+		return f();
+	}
+	#elseif pair_arg_order_case
+	static function pair(a:Cursor, b:Int):{a:Cursor, b:Int} {
+		return {a: a, b: b};
+	}
+
+	public function badOrder():{a:Cursor, b:Int} {
+		return pair(this, this.index++);
+	}
+	#elseif super_fluent_override_valid_case
 	#else
 	public function parseLiteral(expected:String, value:WireValue):ParseOutcome<WireValue, Array<String>> {
 		if (source.substr(index, expected.length) != expected) {
@@ -98,6 +148,26 @@ class Cursor {
 	}
 	#end
 }
+
+#if super_fluent_override_valid_case
+class BaseCounter {
+	public var x:Int = 0;
+
+	public function new() {}
+
+	public function inc():BaseCounter {
+		this.x += 1;
+		return this;
+	}
+}
+
+class SubCounter extends BaseCounter {
+	override public function inc():BaseCounter {
+		this.x += 10;
+		return super.inc();
+	}
+}
+#end
 
 class Main {
 	static function main():Void {
@@ -125,6 +195,27 @@ class Main {
 		#elseif non_carrying_chain_case
 		var cursor = new Cursor("[]");
 		cursor.parseArray();
+		#elseif hoisted_gthis_closure_case
+		var cursor = new Cursor("null");
+		cursor.makeReader();
+		#elseif loop_out_alias_case
+		var cursor = new Cursor("null");
+		cursor.advanceLoopOut();
+		#elseif while_cond_write_case
+		var cursor = new Cursor("null");
+		cursor.scanLimit(5);
+		#elseif user_alias_write_case
+		var cursor = new Cursor("null");
+		cursor.bumpViaAlias();
+		#elseif closure_user_alias_case
+		var cursor = new Cursor("null");
+		cursor.bumpViaClosureAlias();
+		#elseif pair_arg_order_case
+		var cursor = new Cursor("null");
+		cursor.badOrder();
+		#elseif super_fluent_override_valid_case
+		var sub = new SubCounter();
+		sub.inc();
 		#else
 		var cursor = new Cursor("null");
 		cursor.parseLiteral("null", WNull);

@@ -93,5 +93,19 @@ run_lost_write_case "a value-if branch returning null" -D value_if_lost_branch_c
 run_lost_write_case "a stale local alias of this" -D stale_local_alias_case
 run_lost_write_case "a same-class field read" -D same_class_field_read_case
 run_lost_write_case "a non-carrying method chain" -D non_carrying_chain_case
+run_lost_write_case "a returned closure capturing hoisted _gthis" -D hoisted_gthis_closure_case
+run_lost_write_case "a loop assigning this to an outer local" -D loop_out_alias_case
+run_lost_write_case "a while condition mutating this before a conditional return" -D while_cond_write_case
+run_lost_write_case "a write through a user local alias of this" -D user_alias_write_case
+run_lost_write_case "a closure write through a reassigned user alias of this" -D closure_user_alias_case
+run_lost_write_case "a composite call mutating this after capturing this" -D pair_arg_order_case
+
+: >"$LOG_FILE"
+if ! "$ROOT_DIR/scripts/with-timeout.sh" --secs 120 --cwd "$LOST_WRITE_FIXTURE_DIR" -- \
+  haxe -D super_fluent_override_valid_case compile.hxml >"$LOG_FILE" 2>&1; then
+  echo "[reference-diagnostic] expected fluent super.inc() override to compile cleanly" >&2
+  tail -n 80 "$LOG_FILE" >&2
+  exit 1
+fi
 
 echo "[reference-diagnostic] exact shared Array alias and lost this-field write diagnostics observed in all compiler profiles and source shapes"
