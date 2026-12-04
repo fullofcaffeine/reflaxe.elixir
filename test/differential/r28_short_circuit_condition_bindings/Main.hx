@@ -240,6 +240,50 @@ class Main {
 		return sum * 100 + n;
 	}
 
+	static function tryAssignInOr(flag:Bool):Int {
+		var n = 2;
+		var ok = flag || try {
+			n = 10;
+			true;
+		} catch (_:Dynamic) {
+			false;
+		};
+		return n * 100 + (ok ? 5 : 1);
+	}
+
+	static function tryPostIncrInOr(flag:Bool):Int {
+		var n = 2;
+		var ok = flag || try {
+			n++ == 2;
+		} catch (_:Dynamic) {
+			false;
+		};
+		return n * 100 + (ok ? 5 : 1);
+	}
+
+	static function orderedBlockWithControlFlow(cond:Bool):Int {
+		var n = 2;
+		var m = 1;
+		var r = n + {
+			var dummy = m++;
+			if (cond)
+				n = 10;
+			n + dummy;
+		};
+		return n * 100 + m * 10 + r;
+	}
+
+	static function underscoreUserLocalOr(flag:Bool, x:Int):Int {
+		var _n = 2;
+		var ok = flag || x == _n++;
+		return _n * 100 + (ok ? 5 : 1);
+	}
+
+	static function parenthesizedTailReturn(flag:Bool, x:Int):Bool {
+		var n = 2;
+		return (flag || x == n++);
+	}
+
 	static function main() {
 		run("valOrF", () -> valOrPostIncr(false, 2));
 		run("valOrT", () -> valOrPostIncr(true, 2));
@@ -299,5 +343,15 @@ class Main {
 		run("nilSwitchNone", () -> nilGuardSwitchShortCircuit(3, None));
 		run("forLoopSC", () -> forLoopShortCircuit());
 		run("whileLoopSC", () -> whileLoopNestedShortCircuit());
+		run("tryAssignOrF", () -> tryAssignInOr(false));
+		run("tryAssignOrT", () -> tryAssignInOr(true));
+		run("tryPostIncrOrF", () -> tryPostIncrInOr(false));
+		run("tryPostIncrOrT", () -> tryPostIncrInOr(true));
+		run("orderedBlockT", () -> orderedBlockWithControlFlow(true));
+		run("orderedBlockF", () -> orderedBlockWithControlFlow(false));
+		run("underscoreOrF", () -> underscoreUserLocalOr(false, 2));
+		run("underscoreOrT", () -> underscoreUserLocalOr(true, 2));
+		run("parenTailRetF", () -> parenthesizedTailReturn(false, 2));
+		run("parenTailRetT", () -> parenthesizedTailReturn(true, 2));
 	}
 }

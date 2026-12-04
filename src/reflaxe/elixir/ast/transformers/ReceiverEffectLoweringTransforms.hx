@@ -204,7 +204,11 @@ class ReceiverEffectLoweringTransforms {
 				lowerReceiverEffect(effect, use, node, bound);
 			case EParen(inner):
 				var plan = lowerExpression(inner, use, bound);
-				plan.prelude.length == 0 ? {prelude: [], value: makeASTWithMeta(EParen(plan.value), node.metadata, node.pos)} : plan;
+				if (plan.prelude.length == 0) {
+					{prelude: [], value: makeASTWithMeta(EParen(plan.value), node.metadata, node.pos)};
+				} else {
+					{prelude: plan.prelude, value: preserveReturnMeta(plan.value, node)};
+				}
 			case EBlock(statements):
 				lowerBlockExpression(statements, use, bound, function(lowered) return makeASTWithMeta(EBlock(lowered), node.metadata, node.pos));
 			case EDo(statements):
@@ -212,6 +216,9 @@ class ReceiverEffectLoweringTransforms {
 			case EMatch(pattern, expr):
 				var exprPlan = lowerExpression(expr, AssignmentRhs, bound);
 				{prelude: exprPlan.prelude, value: makeASTWithMeta(EMatch(pattern, exprPlan.value), node.metadata, node.pos)};
+			case EBinary(Match, left, right):
+				var rightPlan = lowerExpression(right, AssignmentRhs, bound);
+				{prelude: rightPlan.prelude, value: makeASTWithMeta(EBinary(Match, left, rightPlan.value), node.metadata, node.pos)};
 			case EWith(clauses, doBlock, elseBlock):
 				var prelude:Array<ElixirAST> = [];
 				var withBound = cloneBound(bound);
@@ -243,8 +250,15 @@ class ReceiverEffectLoweringTransforms {
 					prelude: prelude.concat(rightPlan.prelude),
 					value: makeASTWithMeta(EBinary(op, leftValue, rightPlan.value), node.metadata, node.pos)
 				};
-			case EBinary(op, left, right):
+			case EBinary(op = And | AndAlso | Or | OrElse, left, right):
 				lowerShortCircuitBinary(op, left, right, bound, node);
+			case EBinary(op, left, right):
+				var leftPlan = lowerExpression(left, Value, bound);
+				var rightPlan = lowerExpression(right, Value, boundAfter(bound, leftPlan.prelude, leftPlan.value));
+				{
+					prelude: leftPlan.prelude.concat(rightPlan.prelude),
+					value: makeASTWithMeta(EBinary(op, leftPlan.value, rightPlan.value), node.metadata, node.pos)
+				};
 			case EUnary(op, expr):
 				var plan = lowerExpression(expr, Value, bound);
 				{prelude: plan.prelude, value: makeASTWithMeta(EUnary(op, plan.value), node.metadata, node.pos)};
@@ -768,7 +782,7 @@ class ReceiverEffectLoweringTransforms {
 		if (rightValue != null && rightValue.def != null) {
 			switch (rightValue.def) {
 				case EBlock(blockStatements) | EDo(blockStatements)
-					if (blockStatements != null && blockStatements.length > 1 && !containsEarlyReturn(blockStatements)):
+					if (blockStatements != null && blockStatements.length >= 1 && !containsEarlyReturn(blockStatements)):
 					for (idx in 0...blockStatements.length - 1)
 						rightStatements.push(blockStatements[idx]);
 					rightValue = blockStatements[blockStatements.length - 1];
@@ -823,6 +837,22 @@ class ReceiverEffectLoweringTransforms {
 		return copy;
 	}
 
+	static function preserveReturnMeta(node:ElixirAST, source:Null<ElixirAST>):ElixirAST {
+		if (node == null || source == null || source.metadata == null || source.metadata.fromReturn != true)
+			return node;
+		var meta = node.metadata != null ? Reflect.copy(node.metadata) : {};
+		meta.fromReturn = true;
+		return makeASTWithMeta(node.def, meta, source.pos);
+	}
+
+	static function isExportableLocalName(name:Null<String>):Bool {
+		return name != null
+			&& name.length > 0
+			&& name != "_"
+			&& !StringTools.startsWith(name, "reflaxe_")
+			&& !StringTools.startsWith(name, "_reflaxe_");
+	}
+
 	/**
 	 * Collects caller-visible variable names bound while evaluating the right
 	 * operand of a short-circuit operator.
@@ -839,7 +869,7 @@ class ReceiverEffectLoweringTransforms {
 		var seen = new Map<String, Bool>();
 
 		function recordCandidate(name:Null<String>, declaredLocal:Map<String, Bool>):Void {
-			if (name == null || name.length == 0 || StringTools.startsWith(name, "_") || StringTools.startsWith(name, "reflaxe_"))
+			if (!isExportableLocalName(name))
 				return;
 			if (!outerBound.exists(name) || declaredLocal.exists(name) || seen.exists(name))
 				return;
@@ -898,6 +928,25 @@ class ReceiverEffectLoweringTransforms {
 						default:
 					}
 					return;
+				case EIf(cond, thenBranch, elseBranch):
+					scan(cond, declaredLocal);
+					scan(thenBranch, cloneBound(declaredLocal));
+					if (elseBranch != null)
+						scan(elseBranch, cloneBound(declaredLocal));
+					return;
+				case EUnless(cond, body, elseBranch):
+					scan(cond, declaredLocal);
+					scan(body, cloneBound(declaredLocal));
+					if (elseBranch != null)
+						scan(elseBranch, cloneBound(declaredLocal));
+					return;
+				case ECond(clauses):
+					for (clause in clauses) {
+						var clauseDeclared = cloneBound(declaredLocal);
+						scan(clause.condition, clauseDeclared);
+						scan(clause.body, clauseDeclared);
+					}
+					return;
 				case ECase(scrutinee, clauses):
 					scan(scrutinee, declaredLocal);
 					for (clause in clauses) {
@@ -926,6 +975,10 @@ class ReceiverEffectLoweringTransforms {
 						scan(elseBlock, cloneBound(declaredLocal));
 					return;
 				case ETry(body, rescueClauses, catchClauses, afterBlock, elseBlock):
+					// Only hoist outer writes from `try` forms that ControlFlowStateHoistTransforms
+					// supports in value position (`after` and `else` blocks stay scoped).
+					if (afterBlock != null || elseBlock != null)
+						return;
 					scan(body, cloneBound(declaredLocal));
 					for (clause in rescueClauses) {
 						var clauseDeclared = cloneBound(declaredLocal);
@@ -939,12 +992,10 @@ class ReceiverEffectLoweringTransforms {
 						addPatternVarName(clause.pattern, clauseDeclared);
 						scan(clause.body, clauseDeclared);
 					}
-					if (afterBlock != null)
-						scan(afterBlock, cloneBound(declaredLocal));
-					if (elseBlock != null)
-						scan(elseBlock, cloneBound(declaredLocal));
 					return;
-				case EFor(generators, filters, body, into, _):
+				case EFor(generators, filters, _, into, _):
+					// Elixir `for` bodies do not export variable rebindings; scan only
+					// generator sources, filters, and `:into` expressions.
 					var forDeclared = cloneBound(declaredLocal);
 					for (generator in generators) {
 						scan(generator.expr, forDeclared);
@@ -952,7 +1003,6 @@ class ReceiverEffectLoweringTransforms {
 					}
 					for (filter in filters)
 						scan(filter, forDeclared);
-					scan(body, forDeclared);
 					if (into != null)
 						scan(into, forDeclared);
 					return;
@@ -1004,10 +1054,10 @@ class ReceiverEffectLoweringTransforms {
 		switch (pattern) {
 			case PPin(_):
 				return;
-			case PVar(name) if (name != null && name.length > 0 && !StringTools.startsWith(name, "_")):
+			case PVar(name) if (name != null && name.length > 0 && name != "_"):
 				out.set(name, true);
 			case PAlias(name, inner):
-				if (name != null && name.length > 0 && !StringTools.startsWith(name, "_"))
+				if (name != null && name.length > 0 && name != "_")
 					out.set(name, true);
 				addPatternVarName(inner, out);
 			default:
@@ -1046,7 +1096,7 @@ class ReceiverEffectLoweringTransforms {
 				var unwrapped = unwrapParens(lhs);
 				if (unwrapped != null) {
 					switch (unwrapped.def) {
-						case EVar(name) if (name != null && name.length > 0 && !StringTools.startsWith(name, "_")):
+						case EVar(name) if (name != null && name.length > 0 && name != "_"):
 							out.set(name, true);
 						default:
 					}
@@ -1057,11 +1107,48 @@ class ReceiverEffectLoweringTransforms {
 		reflaxe.elixir.ast.ElixirASTTransformer.iterateAST(expr, child -> addTopLevelBindings(child, out));
 	}
 
+	/**
+	 * Collects every variable name bound anywhere inside `statements` (including
+	 * inside nested control-flow branches that ControlFlowStateHoistTransforms will
+	 * hoist, stopping only at nested function boundaries).
+	 */
+	static function collectAllAssignedNames(statements:Null<Array<ElixirAST>>, out:Map<String, Bool>):Void {
+		if (statements == null)
+			return;
+		function scan(node:ElixirAST):Void {
+			if (node == null || node.def == null)
+				return;
+			switch (node.def) {
+				case EFn(_) | EDef(_, _, _, _) | EDefp(_, _, _, _) | EDefmacro(_, _, _, _) | EDefmacrop(_, _, _, _):
+					return;
+				case EMatch(pattern, rhs):
+					scan(rhs);
+					addPatternVarName(pattern, out);
+					return;
+				case EBinary(Match, lhs, rhs):
+					scan(rhs);
+					var unwrapped = unwrapParens(lhs);
+					if (unwrapped != null) {
+						switch (unwrapped.def) {
+							case EVar(name) if (name != null && name.length > 0 && name != "_"):
+								out.set(name, true);
+							default:
+						}
+					}
+					return;
+				default:
+			}
+			reflaxe.elixir.ast.ElixirASTTransformer.iterateAST(node, scan);
+		}
+		for (stmt in statements)
+			scan(stmt);
+	}
+
 	static function needsOrderedBindingForPrelude(value:ElixirAST, laterPrelude:Array<ElixirAST>):Bool {
 		if (!needsOrderedBinding(value) || laterPrelude == null || laterPrelude.length == 0)
 			return false;
 		var boundByPrelude = new Map<String, Bool>();
-		addBoundFromStatements(laterPrelude, boundByPrelude);
+		collectAllAssignedNames(laterPrelude, boundByPrelude);
 		var overlaps = false;
 		function scan(node:ElixirAST):Void {
 			if (overlaps || node == null || node.def == null)
@@ -1329,7 +1416,7 @@ class ReceiverEffectLoweringTransforms {
 
 	static function isStrictBinary(op:EBinaryOp):Bool {
 		return switch (op) {
-			case AndAlso | OrElse | And | Or:
+			case AndAlso | OrElse | And | Or | Match | When | TypeCheck:
 				false;
 			default:
 				true;

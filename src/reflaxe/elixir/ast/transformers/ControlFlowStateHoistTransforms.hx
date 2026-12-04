@@ -574,6 +574,7 @@ class ControlFlowStateHoistTransforms {
 			case EUnless(_, body, elseBranch): [body, elseBranch];
 			case ECase(_, _): [expr];
 			case ECond(clauses): [for (c in clauses) c.body];
+			case ETry(_, _, _, null, null): [expr];
 			case EBlock(stmts) | EDo(stmts) if (stmts != null && stmts.length > 0): [expr];
 			default:
 				var body = immediateClosureBody(expr);
@@ -662,6 +663,28 @@ class ControlFlowStateHoistTransforms {
 				]), expr.metadata, expr.pos);
 			case ECond(clauses):
 				makeASTWithMeta(ECond([for (c in clauses) {condition: c.condition, body: branch(c.body)}]), expr.metadata, expr.pos);
+			case ETry(body, rescue, catchClauses, null, null):
+				var newRescue:Array<ERescueClause> = [];
+				for (cl in rescue) {
+					var clauseBinders = patternNames(cl.pattern, cl.varName, binders);
+					var rewritten:ERescueClause = {
+						pattern: cl.pattern,
+						body: ensureValueReturns(cl.body, updates, readsBehindBinders(clauseBinders, reads, scope), scope, clauseBinders)
+					};
+					if (cl.varName != null)
+						rewritten.varName = cl.varName;
+					newRescue.push(rewritten);
+				}
+				var newCatch:Array<ECatchClause> = [];
+				for (cl in catchClauses) {
+					var clauseBinders = patternNames(cl.pattern, null, binders);
+					newCatch.push({
+						kind: cl.kind,
+						pattern: cl.pattern,
+						body: ensureValueReturns(cl.body, updates, readsBehindBinders(clauseBinders, reads, scope), scope, clauseBinders)
+					});
+				}
+				makeASTWithMeta(ETry(branch(body), newRescue, newCatch, null, null), expr.metadata, expr.pos);
 			case EBlock(_) | EDo(_):
 				// A block of statements is its own single branch.
 				branch(expr);
