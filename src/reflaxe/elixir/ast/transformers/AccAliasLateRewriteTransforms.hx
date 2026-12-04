@@ -6,7 +6,6 @@ import reflaxe.elixir.ast.ElixirAST.makeAST;
 import reflaxe.elixir.ast.ElixirAST.makeASTWithMeta;
 import reflaxe.elixir.ast.ElixirAST.ElixirMetadata;
 import reflaxe.elixir.ast.ElixirASTTransformer;
-import reflaxe.elixir.ast.ASTUtils;
 
 /**
  * AccAliasLateRewriteTransforms
@@ -46,11 +45,18 @@ import reflaxe.elixir.ast.ASTUtils;
  *   end
  */
 class AccAliasLateRewriteTransforms {
+	static function isNestedFn(node:ElixirAST):Bool {
+		return switch (node.def) {
+			case EFn(_): true;
+			default: false;
+		};
+	}
+
 	static function isSelfAppend(rhs:ElixirAST, lhs:String):Bool {
 		var result = false;
-		ASTUtils.walk(rhs, function(n:ElixirAST) {
+		ElixirASTTransformer.transformNodeUntil(rhs, function(n:ElixirAST):ElixirAST {
 			if (result)
-				return;
+				return n;
 			switch (n.def) {
 				case ERemoteCall(_, "concat", args) if (args.length == 2):
 					switch (args[0].def) {
@@ -69,23 +75,42 @@ class AccAliasLateRewriteTransforms {
 					}
 				default:
 			}
-		});
+			return n;
+		}, isNestedFn);
 		return result;
 	}
 
 	static function rewriteToAcc(lhsName:String, rhs:ElixirAST, accName:String, meta:ElixirMetadata, pos:haxe.macro.Expr.Position):ElixirAST {
-		var newRight = ElixirASTTransformer.transformNode(rhs, function(z:ElixirAST):ElixirAST {
+		// Stay in the current callback scope and rewrite only appends whose first
+		// operand is `lhsName`. Nested anonymous functions (e.g. a comprehension inside
+		// the appended element) and unrelated list concatenations keep their own target.
+		var newRight = ElixirASTTransformer.transformNodeUntil(rhs, function(z:ElixirAST):ElixirAST {
 			return switch (z.def) {
 				case ERemoteCall(_, "concat", argsX) if (argsX.length == 2):
-					makeASTWithMeta(ERemoteCall(makeAST(EVar("Enum")), "concat", [makeAST(EVar(accName)), argsX[1]]), z.metadata, z.pos);
+					switch (argsX[0].def) {
+						case EVar(nm) if (nm == lhsName):
+							makeASTWithMeta(ERemoteCall(makeAST(EVar("Enum")), "concat", [makeAST(EVar(accName)), argsX[1]]), z.metadata, z.pos);
+						default:
+							z;
+					}
 				case ECall(_, "concat", argsCX) if (argsCX.length == 2):
-					makeASTWithMeta(ERemoteCall(makeAST(EVar("Enum")), "concat", [makeAST(EVar(accName)), argsCX[1]]), z.metadata, z.pos);
-				case EBinary(Concat, _, r):
-					makeASTWithMeta(ERemoteCall(makeAST(EVar("Enum")), "concat", [makeAST(EVar(accName)), r]), z.metadata, z.pos);
+					switch (argsCX[0].def) {
+						case EVar(nm) if (nm == lhsName):
+							makeASTWithMeta(ERemoteCall(makeAST(EVar("Enum")), "concat", [makeAST(EVar(accName)), argsCX[1]]), z.metadata, z.pos);
+						default:
+							z;
+					}
+				case EBinary(Concat, l, r):
+					switch (l.def) {
+						case EVar(nm) if (nm == lhsName):
+							makeASTWithMeta(ERemoteCall(makeAST(EVar("Enum")), "concat", [makeAST(EVar(accName)), r]), z.metadata, z.pos);
+						default:
+							z;
+					}
 				default:
 					z;
 			}
-		});
+		}, isNestedFn);
 		return makeASTWithMeta(EBinary(Match, makeAST(EVar(accName)), newRight), meta, pos);
 	}
 

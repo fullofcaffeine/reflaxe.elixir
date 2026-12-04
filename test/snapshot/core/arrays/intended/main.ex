@@ -74,23 +74,20 @@ defmodule Main do
     matrix = [[1, 2, 3], [4, 5, 6], [7, 8, 9]]
     Enum.each(matrix, fn row -> Enum.each(row, fn _ -> nil end) end)
     _grid = [(fn ->
-      g = []
-      g = g ++ [0]
-      g = g ++ [1]
-      g = g ++ [2]
-      g
+      g_shadow = []
+      g_shadow = g_shadow ++ [0]
+      g_shadow = g_shadow ++ [1]
+      g_shadow ++ [2]
     end).(), (fn ->
-      g = []
-      g = g ++ [3]
-      g = g ++ [4]
-      g = g ++ [5]
-      g
+      g_shadow = []
+      g_shadow = g_shadow ++ [3]
+      g_shadow = g_shadow ++ [4]
+      g_shadow ++ [5]
     end).(), (fn ->
-      g = []
-      g = g ++ [6]
-      g = g ++ [7]
-      g = g ++ [8]
-      g
+      g_shadow = []
+      g_shadow = g_shadow ++ [6]
+      g_shadow = g_shadow ++ [7]
+      g_shadow ++ [8]
     end).()]
     nil
   end

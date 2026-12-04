@@ -5,7 +5,6 @@ import reflaxe.elixir.ast.ElixirAST;
 import reflaxe.elixir.ast.ElixirAST.makeAST;
 import reflaxe.elixir.ast.ElixirAST.makeASTWithMeta;
 import reflaxe.elixir.ast.ElixirASTTransformer;
-import reflaxe.elixir.ast.ASTUtils;
 
 /**
 	* EFnAliasConcatToAccTransforms
@@ -34,11 +33,18 @@ import reflaxe.elixir.ast.ASTUtils;
 	* - Covered by snapshot tests under `test/snapshot/**`.
  */
 class EFnAliasConcatToAccTransforms {
+	static function isNestedFn(node:ElixirAST):Bool {
+		return switch (node.def) {
+			case EFn(_): true;
+			default: false;
+		};
+	}
+
 	static function isSelfAppend(rhs:ElixirAST, lhs:String):Bool {
 		var result = false;
-		ASTUtils.walk(rhs, function(n:ElixirAST) {
+		ElixirASTTransformer.transformNodeUntil(rhs, function(n:ElixirAST):ElixirAST {
 			if (result)
-				return;
+				return n;
 			switch (n.def) {
 				case ERemoteCall(_, "concat", args) if (args.length == 2):
 					switch (args[0].def) {
@@ -57,8 +63,39 @@ class EFnAliasConcatToAccTransforms {
 					}
 				default:
 			}
-		});
+			return n;
+		}, isNestedFn);
 		return result;
+	}
+
+	static function rewriteSelfAppendRhs(rhs:ElixirAST, lhsName:String, accName:String):ElixirAST {
+		return ElixirASTTransformer.transformNodeUntil(rhs, function(z:ElixirAST):ElixirAST {
+			return switch (z.def) {
+				case ERemoteCall(_, "concat", argsX) if (argsX.length == 2):
+					switch (argsX[0].def) {
+						case EVar(nm) if (nm == lhsName):
+							makeASTWithMeta(ERemoteCall(makeAST(EVar("Enum")), "concat", [makeAST(EVar(accName)), argsX[1]]), z.metadata, z.pos);
+						default:
+							z;
+					}
+				case ECall(_, "concat", argsCX) if (argsCX.length == 2):
+					switch (argsCX[0].def) {
+						case EVar(nm) if (nm == lhsName):
+							makeASTWithMeta(ERemoteCall(makeAST(EVar("Enum")), "concat", [makeAST(EVar(accName)), argsCX[1]]), z.metadata, z.pos);
+						default:
+							z;
+					}
+				case EBinary(Concat, l, r):
+					switch (l.def) {
+						case EVar(nm) if (nm == lhsName):
+							makeASTWithMeta(ERemoteCall(makeAST(EVar("Enum")), "concat", [makeAST(EVar(accName)), r]), z.metadata, z.pos);
+						default:
+							z;
+					}
+				default:
+					z;
+			}
+		}, isNestedFn);
 	}
 
 	public static function transformPass(ast:ElixirAST):ElixirAST {
@@ -97,21 +134,7 @@ class EFnAliasConcatToAccTransforms {
 								};
 								if (lhs != null && isSelfAppend(rhs, lhs) && isAlias(lhs)) {
 									var replLeft = makeAST(EVar(accName));
-									// Rebuild right, preserving list arg and replacing prefix with acc
-									var newRight = ElixirASTTransformer.transformNode(rhs, function(z:ElixirAST):ElixirAST {
-										return switch (z.def) {
-											case ERemoteCall(_, "concat", argsX) if (argsX.length == 2):
-												makeASTWithMeta(ERemoteCall(makeAST(EVar("Enum")), "concat", [makeAST(EVar(accName)), argsX[1]]), z.metadata,
-													z.pos);
-											case ECall(_, "concat", argsCX) if (argsCX.length == 2):
-												makeASTWithMeta(ERemoteCall(makeAST(EVar("Enum")), "concat", [makeAST(EVar(accName)), argsCX[1]]), z.metadata,
-													z.pos);
-											case EBinary(Concat, _, r):
-												makeASTWithMeta(ERemoteCall(makeAST(EVar("Enum")), "concat", [makeAST(EVar(accName)), r]), z.metadata, z.pos);
-											default:
-												z;
-										}
-									});
+									var newRight = rewriteSelfAppendRhs(rhs, lhs, accName);
 									makeASTWithMeta(EBinary(Match, replLeft, newRight), stmt.metadata, stmt.pos);
 								} else stmt;
 							case EMatch(pat, rhsExpr):
@@ -121,20 +144,7 @@ class EFnAliasConcatToAccTransforms {
 								};
 								if (lhsName != null && isSelfAppend(rhsExpr, lhsName) && isAlias(lhsName)) {
 									var newLeft = makeAST(EVar(accName));
-									var rewrittenRight = ElixirASTTransformer.transformNode(rhsExpr, function(node:ElixirAST):ElixirAST {
-										return switch (node.def) {
-											case ERemoteCall(_, "concat", args) if (args.length == 2):
-												makeASTWithMeta(ERemoteCall(makeAST(EVar("Enum")), "concat", [makeAST(EVar(accName)), args[1]]),
-													node.metadata, node.pos);
-											case ECall(_, "concat", argsCall) if (argsCall.length == 2):
-												makeASTWithMeta(ERemoteCall(makeAST(EVar("Enum")), "concat", [makeAST(EVar(accName)), argsCall[1]]),
-													node.metadata, node.pos);
-											case EBinary(Concat, _, right):
-												makeASTWithMeta(ERemoteCall(makeAST(EVar("Enum")), "concat", [makeAST(EVar(accName)), right]), node.metadata,
-													node.pos);
-											default: node;
-										}
-									});
+									var rewrittenRight = rewriteSelfAppendRhs(rhsExpr, lhsName, accName);
 									makeASTWithMeta(EBinary(Match, newLeft, rewrittenRight), stmt.metadata, stmt.pos);
 								} else stmt;
 							default:
