@@ -1206,6 +1206,12 @@ class BlockBuilder {
 					index++;
 					continue;
 				}
+				var desugaredArrayAssign = AssignmentBuilder.tryBuildDesugaredArrayAssign(el, index, context);
+				if (desugaredArrayAssign != null) {
+					expressions.push(makeASTWithMeta(desugaredArrayAssign.def, {}, el[index + desugaredArrayAssign.consumed - 1].pos));
+					index += desugaredArrayAssign.consumed;
+					continue;
+				}
 				// CRITICAL FIX: Call ElixirASTBuilder.buildFromTypedExpr directly to preserve context
 				// Using compiler.compileExpressionImpl creates a NEW context, losing ClauseContext registrations
 				var compiled = reflaxe.elixir.ast.ElixirASTBuilder.buildFromTypedExpr(expr, context);

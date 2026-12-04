@@ -84,6 +84,59 @@ class ReduceAppendCanonicalizeTransforms {
 		ElixirASTTransformer.iterateAST(ast, child -> walkCurrentScope(child, visitor));
 	}
 
+	static function patternBindsName(pattern:EPattern, name:String):Bool {
+		if (pattern == null)
+			return false;
+		return switch (pattern) {
+			case PVar(n): n == name;
+			case PAlias(n, inner): n == name || patternBindsName(inner, name);
+			case PTuple(items) | PList(items):
+				var found = false;
+				for (item in items) {
+					if (patternBindsName(item, name)) {
+						found = true;
+						break;
+					}
+				}
+				found;
+			case PCons(h, t): patternBindsName(h, name) || patternBindsName(t, name);
+			case PMap(pairs):
+				var found = false;
+				for (pair in pairs) {
+					if (patternBindsName(pair.value, name)) {
+						found = true;
+						break;
+					}
+				}
+				found;
+			case PStruct(_, fields):
+				var found = false;
+				for (field in fields) {
+					if (patternBindsName(field.value, name)) {
+						found = true;
+						break;
+					}
+				}
+				found;
+			default: false;
+		};
+	}
+
+	static function bodyDirectlyBindsAcc(bodyStmts:Array<ElixirAST>, accName:String):Bool {
+		for (stmt in bodyStmts) {
+			if (stmt == null || stmt.def == null)
+				continue;
+			switch (stmt.def) {
+				case EMatch(pat, _) if (patternBindsName(pat, accName)):
+					return true;
+				case EBinary(Match, {def: EVar(lhs)}, _) if (lhs == accName):
+					return true;
+				default:
+			}
+		}
+		return false;
+	}
+
 	static function isEnumReduceCall(ast:ElixirAST):Bool {
 		return ast != null && switch (ast.def) {
 			case ERemoteCall(moduleRef, "reduce", _):
@@ -356,13 +409,14 @@ class ReduceAppendCanonicalizeTransforms {
 									didRewrite = true;
 								newBody.push(rewritten);
 							}
-							// Fallback: if no assignment statement was rewritten, only canonicalize a
-							// bare statement `Enum.concat(target, list)` / `concat(target, list)` whose
-							// first operand is the reducer's accumulator itself (never an unrelated list
-							// such as `prefix.concat([x])` and never a bare `[x]` literal in a non-list
+							// Fallback: if no assignment statement was rewritten and the body does not
+							// already rebind `accName` directly, only canonicalize a bare statement
+							// `Enum.concat(target, list)` / `concat(target, list)` whose first operand
+							// is the reducer's accumulator itself (never an unrelated list such as
+							// `prefix.concat([x])` and never a bare `[x]` literal in a non-list
 							// reducer). Preserve surrounding statements rather than rebuilding the whole body.
 							var usedSpecificRewrite = didRewrite;
-							if (!usedSpecificRewrite && !declinedSelfAppend) {
+							if (!usedSpecificRewrite && !declinedSelfAppend && !bodyDirectlyBindsAcc(bodyStmts, accName)) {
 								var returnsAcc = switch (bodyStmts.length > 0 ? bodyStmts[bodyStmts.length - 1].def : ENil) {
 									case EVar(v) if (v == accName): true;
 									default: false;

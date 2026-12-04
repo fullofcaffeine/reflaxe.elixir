@@ -21,6 +21,13 @@ private typedef LocalFieldAssign = {
 	tupleIndex:Null<Int>
 };
 
+private typedef LocalArrayIndexAssign = {
+	baseVarName:String,
+	baseVarId:Int,
+	indexExpr:TypedExpr,
+	localField:Null<LocalFieldAssign>
+};
+
 /**
  * AssignmentBuilder
  *
@@ -107,9 +114,6 @@ class AssignmentBuilder {
 		if (staticVarAssign != null)
 			return staticVarAssign.def;
 
-		var localField = detectLocalFieldAssign(e1, context);
-		var pattern:EPattern = (localField != null) ? EPattern.PVar(localField.baseVarName) : PatternBuilder.extractPattern(e1, context);
-
 		// Flatten nested underscore assignment: x = _ = expr → x = expr
 		var rhsExpr = e2;
 		switch (e2.expr) {
@@ -121,6 +125,13 @@ class AssignmentBuilder {
 				}
 			default:
 		}
+
+		var localArrayIndex = detectLocalArrayIndexAssign(e1, context);
+		if (localArrayIndex != null)
+			return buildLocalArrayIndexAssign(localArrayIndex, rhsExpr, context);
+
+		var localField = detectLocalFieldAssign(e1, context);
+		var pattern:EPattern = (localField != null) ? EPattern.PVar(localField.baseVarName) : PatternBuilder.extractPattern(e1, context);
 
 		var rightAST = if (localField != null) {
 			buildLocalFieldAssignUpdate(localField, rhsExpr, context);
@@ -280,6 +291,10 @@ class AssignmentBuilder {
 				return staticSetterCall.def;
 		}
 
+		var localArrayIndex = detectLocalArrayIndexAssign(e1, context);
+		if (localArrayIndex != null)
+			return buildLocalArrayIndexAssignOp(localArrayIndex, innerOp, e1, e2, context);
+
 		var localField = detectLocalFieldAssign(e1, context);
 		if (localField != null) {
 			// base.field <op>= rhs  ->  base = update(base, field, base.field <op> rhs)
@@ -432,6 +447,315 @@ class AssignmentBuilder {
 			makeAST(EAtom(localField.fieldNameSnake)),
 			valueAST
 		]));
+	}
+
+	static function isArrayType(t:Type):Bool {
+		return switch (haxe.macro.TypeTools.follow(t)) {
+			case TInst(classRef, _): var ct = classRef.get(); ct != null && ct.name == "Array" && (ct.pack == null || ct.pack.length == 0);
+			default:
+				false;
+		};
+	}
+
+	static function resolveLocalBindingName(v:TVar, context:CompilationContext):String {
+		var resolved = ElixirASTHelpers.toElixirVarName(v.name);
+		if (context != null) {
+			var clauseCtx = context.getCurrentClauseContext();
+			var clauseName = clauseCtx != null ? clauseCtx.lookupVariable(v.id) : null;
+			if (clauseName != null && clauseName.length > 0 && clauseName != "_") {
+				resolved = clauseName;
+			} else if (context.tempVarRenameMap != null) {
+				var idKey = Std.string(v.id);
+				if (context.tempVarRenameMap.exists(idKey)) {
+					resolved = context.tempVarRenameMap.get(idKey);
+				} else if (context.tempVarRenameMap.exists(v.name)) {
+					resolved = context.tempVarRenameMap.get(v.name);
+				}
+			}
+		}
+		return resolved;
+	}
+
+	static function detectLocalArrayIndexAssign(e:TypedExpr, context:CompilationContext):Null<LocalArrayIndexAssign> {
+		var unwrapped = unwrapStaticTarget(e);
+		return switch (unwrapped.expr) {
+			case TArray(baseExpr, indexExpr):
+				var unwrappedBase = unwrapStaticTarget(baseExpr);
+				if (!isArrayType(unwrappedBase.t))
+					return null;
+				switch (unwrappedBase.expr) {
+					case TLocal(v):
+						var baseVarName = resolveLocalBindingName(v, context);
+						if (baseVarName == "this" || baseVarName == "_this")
+							return null;
+						{
+							baseVarName: baseVarName,
+							baseVarId: v.id,
+							indexExpr: indexExpr,
+							localField: null
+						};
+					default:
+						var localField = detectLocalFieldAssign(unwrappedBase, context);
+						if (localField == null)
+							return null;
+						{
+							baseVarName: localField.baseVarName,
+							baseVarId: localField.baseVarId,
+							indexExpr: indexExpr,
+							localField: localField
+						};
+				}
+			default:
+				null;
+		};
+	}
+
+	static function buildLocalFieldRead(localField:LocalFieldAssign):ElixirAST {
+		var baseVar = makeAST(EVar(localField.baseVarName));
+		if (localField.tupleIndex != null) {
+			return makeAST(ECall(null, "elem", [baseVar, makeAST(EInteger(localField.tupleIndex))]));
+		}
+		if (localField.isStruct) {
+			return makeAST(EField(baseVar, localField.fieldNameSnake));
+		}
+		return makeAST(ERemoteCall(makeAST(EVar("Map")), "get", [baseVar, makeAST(EAtom(localField.fieldNameSnake))]));
+	}
+
+	static function buildArrayListUpdateExpr(currentListRef:ElixirAST, idxRef:ElixirAST, valRef:ElixirAST, isNonNegativeInt:Bool):ElixirAST {
+		var lengthCall = makeAST(ECall(null, "length", [currentListRef]));
+		var inBounds = makeAST(EBinary(Less, idxRef, lengthCall));
+		var replaceAt = makeAST(ERemoteCall(makeAST(EVar("List")), "replace_at", [currentListRef, idxRef, valRef]));
+		var padLen = makeAST(EBinary(Subtract, idxRef, lengthCall));
+		var padding = makeAST(ERemoteCall(makeAST(EVar("List")), "duplicate", [makeAST(ENil), padLen]));
+		var padded = makeAST(EBinary(Concat, currentListRef, makeAST(EBinary(Concat, padding, makeAST(EList([valRef]))))));
+		if (isNonNegativeInt) {
+			return makeAST(EIf(inBounds, replaceAt, padded));
+		}
+		return makeAST(ECond([
+			{condition: makeAST(EBinary(Less, idxRef, makeAST(EInteger(0)))), body: currentListRef},
+			{condition: inBounds, body: replaceAt},
+			{condition: makeAST(EBoolean(true)), body: padded}
+		]));
+	}
+
+	static function buildLocalArrayIndexAssign(assign:LocalArrayIndexAssign, rhsExpr:TypedExpr, context:CompilationContext, ?aliasBaseVarId:Null<Int>,
+			?aliasIdxVarId:Null<Int>):ElixirASTDef {
+		var indexAst = reflaxe.elixir.ast.ElixirASTBuilder.buildFromTypedExpr(assign.indexExpr, context);
+		return emitLocalArrayIndexReceiverEffect(assign, indexAst, null, rhsExpr, null, context, aliasBaseVarId, aliasIdxVarId);
+	}
+
+	static function buildLocalArrayIndexAssignOp(assign:LocalArrayIndexAssign, innerOp:Binop, lhsExpr:TypedExpr, rhsExpr:TypedExpr,
+			context:CompilationContext, ?aliasBaseVarId:Null<Int>, ?aliasIdxVarId:Null<Int>):ElixirASTDef {
+		var indexAst = reflaxe.elixir.ast.ElixirASTBuilder.buildFromTypedExpr(assign.indexExpr, context);
+		return emitLocalArrayIndexReceiverEffect(assign, indexAst, innerOp, rhsExpr, lhsExpr, context, aliasBaseVarId, aliasIdxVarId);
+	}
+
+	static function emitLocalArrayIndexReceiverEffect(assign:LocalArrayIndexAssign, indexAst:ElixirAST, innerOp:Null<Binop>, rhsExpr:TypedExpr,
+			lhsExpr:Null<TypedExpr>, context:CompilationContext, ?aliasBaseVarId:Null<Int>, ?aliasIdxVarId:Null<Int>):ElixirASTDef {
+		var id = context != null ? context.generateNodeId() : "0";
+		var isNonNegativeInt = aliasIdxVarId == null && switch (indexAst != null ? indexAst.def : null) {
+			case EInteger(n) if (n >= 0): true;
+			default: false;
+		};
+
+		var steps:Array<ElixirAST> = [];
+		var idxName:Null<String> = null;
+		var idxRef = if (isNonNegativeInt) {
+			indexAst;
+		} else {
+			idxName = 'array_assign_idx_${id}';
+			steps.push(makeAST(EMatch(PVar(idxName), indexAst)));
+			makeAST(EVar(idxName));
+		};
+
+		var listName:String;
+		var currentListRef = if (assign.localField == null) {
+			listName = assign.baseVarName;
+			makeAST(EVar(assign.baseVarName));
+		} else {
+			listName = 'array_assign_list_${id}';
+			steps.push(makeAST(EMatch(PVar(listName), buildLocalFieldRead(assign.localField))));
+			makeAST(EVar(listName));
+		};
+
+		var savedAliases:Array<{key:String, had:Bool, value:Null<String>}> = [];
+		var savedBuilderCache:Null<Map<TypedExpr, ElixirAST>> = null;
+		var swappedBuilderCache = false;
+		if (context != null && context.tempVarRenameMap != null) {
+			function bindAlias(varId:Null<Int>, targetName:Null<String>):Void {
+				if (varId == null || targetName == null)
+					return;
+				var key = Std.string(varId);
+				var had = context.tempVarRenameMap.exists(key);
+				var old = had ? context.tempVarRenameMap.get(key) : null;
+				savedAliases.push({key: key, had: had, value: old});
+				context.tempVarRenameMap.set(key, targetName);
+			}
+			bindAlias(aliasBaseVarId, listName);
+			bindAlias(aliasIdxVarId, idxName);
+			if (savedAliases.length > 0) {
+				savedBuilderCache = context.builderCache;
+				context.builderCache = null;
+				swappedBuilderCache = true;
+			}
+		}
+
+		var rhsAst = reflaxe.elixir.ast.ElixirASTBuilder.buildFromTypedExpr(rhsExpr, context);
+
+		if (context != null && context.tempVarRenameMap != null) {
+			if (swappedBuilderCache) {
+				context.builderCache = savedBuilderCache;
+			}
+			for (saved in savedAliases) {
+				if (saved.had)
+					context.tempVarRenameMap.set(saved.key, saved.value);
+				else
+					context.tempVarRenameMap.remove(saved.key);
+			}
+		}
+
+		var computedValueAst = if (innerOp == null) {
+			rhsAst;
+		} else {
+			var readAt = makeAST(ERemoteCall(makeAST(EVar("Enum")), "at", [currentListRef, idxRef]));
+			var oldValAst = isNonNegativeInt ? readAt : makeAST(EIf(makeAST(EBinary(Less, idxRef, makeAST(EInteger(0)))), makeAST(ENil), readAt));
+			BinaryOpBuilder.buildBinopFromAST(innerOp, oldValAst, rhsAst, lhsExpr, rhsExpr, s -> NameUtils.toSnakeCase(s));
+		};
+
+		var valName = 'array_assign_val_${id}';
+		steps.push(makeAST(EMatch(PVar(valName), computedValueAst)));
+		var valRef = makeAST(EVar(valName));
+
+		var updatedList = buildArrayListUpdateExpr(currentListRef, idxRef, valRef, isNonNegativeInt);
+		var updatedReceiver = assign.localField != null ? buildLocalFieldAssignUpdateFromValue(assign.localField, updatedList) : updatedList;
+		steps.push(makeAST(ETuple([updatedReceiver, valRef])));
+
+		return EReceiverEffect({
+			receiver: {varId: assign.baseVarId, name: assign.baseVarName},
+			operation: makeAST(EBlock(steps)),
+			resultShape: UpdatedReceiverAndValue,
+			valueProjection: CompanionValue,
+			writeback: Always
+		});
+	}
+
+	/**
+	 * Recognizes Haxe's desugared compound array-index assignment blocks:
+	 *   `var base = target; base[idx] (=|<op>=) rhs;`
+	 *   `var base = target; var index = idxExpr; base[index] (=|<op>=) rhs;`
+	 *
+	 * On Elixir, lists are immutable values, so mutating the synthetic `base` alias
+	 * would drop the update against `target` (`this.items`, `obj.items`, or a scalar-replaced
+	 * local). Reconstruct the direct `target[idx]` update when the synthetic temps
+	 * are dead outside the single assignment and never mutated in `rhs`.
+	 */
+	public static function tryBuildDesugaredArrayAssign(el:Array<TypedExpr>, startIndex:Int,
+			context:CompilationContext):Null<{consumed:Int, def:ElixirASTDef}> {
+		if (el == null || startIndex < 0 || startIndex + 1 >= el.length)
+			return null;
+
+		function usesVarId(expr:Null<TypedExpr>, varId:Int):Bool {
+			if (expr == null)
+				return false;
+			var found = false;
+			function scan(e:TypedExpr):Void {
+				if (found || e == null)
+					return;
+				switch (e.expr) {
+					case TLocal(v) if (v.id == varId):
+						found = true;
+					default:
+						haxe.macro.TypedExprTools.iter(e, scan);
+				}
+			}
+			scan(expr);
+			return found;
+		}
+
+		function remainingUseVarId(fromIndex:Int, varId:Int):Bool {
+			for (i in fromIndex...el.length) {
+				if (usesVarId(el[i], varId))
+					return true;
+			}
+			return false;
+		}
+
+		function isSyntheticSubSpan(declPos:haxe.macro.Expr.Position, assignPos:haxe.macro.Expr.Position):Bool {
+			if (declPos == null || assignPos == null)
+				return false;
+			var d = haxe.macro.Context.getPosInfos(declPos);
+			var a = haxe.macro.Context.getPosInfos(assignPos);
+			return d.file == a.file && d.min >= a.min && d.max <= a.max;
+		}
+
+		function buildForOp(op:Binop, syntheticLhs:TypedExpr, rhs:TypedExpr, aliasBaseId:Int, aliasIdxId:Null<Int>):Null<ElixirASTDef> {
+			var assign = detectLocalArrayIndexAssign(syntheticLhs, context);
+			if (assign == null)
+				return null;
+			return switch (op) {
+				case OpAssign:
+					buildLocalArrayIndexAssign(assign, rhs, context, aliasBaseId, aliasIdxId);
+				case OpAssignOp(innerOp):
+					buildLocalArrayIndexAssignOp(assign, innerOp, syntheticLhs, rhs, context, aliasBaseId, aliasIdxId);
+				default:
+					null;
+			};
+		}
+
+		return switch (unwrapStaticTarget(el[startIndex]).expr) {
+			case TVar(baseVar, baseInit) if (baseInit != null):
+				// 2-statement form: var base = target; base[idx] (=|<op>=) rhs;
+				switch (unwrapStaticTarget(el[startIndex + 1]).expr) {
+					case TBinop(op = (OpAssign | OpAssignOp(_)), lhs, rhs) if (isSyntheticSubSpan(el[startIndex].pos, el[startIndex + 1].pos)):
+						switch (unwrapStaticTarget(lhs).expr) {
+							case TArray(arrBase, idxExpr):
+								switch (unwrapStaticTarget(arrBase).expr) {
+									case TLocal(b)
+										if (b.id == baseVar.id
+											&& !usesVarId(idxExpr, baseVar.id)
+											&& !reflaxe.elixir.helpers.MutabilityDetector.isVariableMutated(baseVar.id, rhs)
+											&& !remainingUseVarId(startIndex + 2, baseVar.id)):
+										var syntheticLhs:TypedExpr = {expr: TArray(baseInit, idxExpr), pos: lhs.pos, t: lhs.t};
+										var built = buildForOp(op, syntheticLhs, rhs, baseVar.id, null);
+										if (built != null) return {consumed: 2, def: built};
+									default:
+								}
+							default:
+						}
+					// 3-statement form: var base = target; var index = idxInit; base[index] (=|<op>=) rhs;
+					case TVar(idxVar, idxInit)
+						if (idxInit != null
+							&& startIndex + 2 < el.length
+							&& !usesVarId(idxInit, baseVar.id)
+							&& isSyntheticSubSpan(el[startIndex].pos, el[startIndex + 2].pos)
+							&& isSyntheticSubSpan(el[startIndex + 1].pos, el[startIndex + 2].pos)):
+						switch (unwrapStaticTarget(el[startIndex + 2]).expr) {
+							case TBinop(op = (OpAssign | OpAssignOp(_)), lhs, rhs):
+								switch (unwrapStaticTarget(lhs).expr) {
+									case TArray(arrBase, arrIdx):
+										switch ([unwrapStaticTarget(arrBase).expr, unwrapStaticTarget(arrIdx).expr]) {
+											case [TLocal(b), TLocal(iv)]
+												if (b.id == baseVar.id
+													&& iv.id == idxVar.id
+													&& !reflaxe.elixir.helpers.MutabilityDetector.isVariableMutated(baseVar.id, rhs)
+													&& !reflaxe.elixir.helpers.MutabilityDetector.isVariableMutated(idxVar.id, rhs)
+													&& !remainingUseVarId(startIndex + 3, baseVar.id)
+													&& !remainingUseVarId(startIndex + 3, idxVar.id)):
+												var syntheticLhs:TypedExpr = {expr: TArray(baseInit, idxInit), pos: lhs.pos, t: lhs.t};
+												var built = buildForOp(op, syntheticLhs, rhs, baseVar.id, idxVar.id);
+												if (built != null) return {consumed: 3, def: built};
+											default:
+										}
+									default:
+								}
+							default:
+						}
+					default:
+				}
+				null;
+			default:
+				null;
+		};
 	}
 
 	static function attachVarIdMetadata(matchNode:ElixirAST, lhs:TypedExpr, localField:Null<LocalFieldAssign>):Void {

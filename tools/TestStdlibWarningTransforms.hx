@@ -19,6 +19,8 @@ import reflaxe.elixir.ast.transformers.IfConstSimplifyTransforms;
 import reflaxe.elixir.ast.transformers.UnderscorePromoteByUseLateTransforms;
 import reflaxe.elixir.ast.transformers.CaseTupleBinderUnshadowTransforms;
 import reflaxe.elixir.ast.transformers.ControlFlowStateHoistTransforms;
+import reflaxe.elixir.ast.transformers.EFnAliasConcatToAccTransforms;
+import reflaxe.elixir.ast.transformers.ReduceAppendCanonicalizeTransforms;
 import reflaxe.elixir.ast.transformers.ReduceWhileAccumulatorTransform;
 
 /** Focused executable contracts for warning-producing upstream stdlib AST shapes. */
@@ -65,6 +67,9 @@ class TestStdlibWarningTransforms {
 		testExportCallerReassignmentsPreservesTrailingBinaryMatch();
 		testReduceWhileAccumulatorPreservesPreControlTransferAssignments();
 		testControlFlowValueSubexprAndTryHoisting();
+		testSelfReferencePassPreservesLexicalSelf();
+		testReduceAppendCanonicalizeKeepsDirectAccRebind();
+		testEFnAliasConcatPreservesNestedConcatOperand();
 
 		Sys.println("Stdlib warning transform contracts passed");
 		return macro null;
@@ -1547,6 +1552,81 @@ class TestStdlibWarningTransforms {
 		var pureCondPrinted = ElixirASTPrinter.printAST(ControlFlowStateHoistTransforms.pass(pureCondFn));
 		if (pureCondPrinted.indexOf("cond do") < 0)
 			fail("ControlFlowStateHoistTransforms must keep ECond intact when condition control flow writes no outer variable: " + pureCondPrinted);
+	}
+
+	static function testSelfReferencePassPreservesLexicalSelf():Void {
+		// 1. Parameter named `self` and field access `self.a` must stay `self`, not `struct`.
+		var paramFn = makeAST(EDefp("s2", [PVar("self")], null,
+			makeAST(EBinary(StringConcat, makeAST(EString("x")), makeAST(EField(makeAST(EVar("self")), "a"))))));
+		var paramResult = ElixirASTTransformer.alias_selfReferenceTransformPass(paramFn);
+		var paramPrinted = ElixirASTPrinter.printAST(paramResult);
+		if (paramPrinted.indexOf("struct") >= 0 || paramPrinted.indexOf("self.a") < 0)
+			fail("selfReferenceTransformPass rewrote parameter-bound self to struct: " + paramPrinted);
+
+		// 2. Local binding `self = ...` inside a function protects subsequent `self` reads.
+		var localFn = makeAST(EDef("with_local", [PVar("struct")], null,
+			makeAST(EBlock([makeAST(EMatch(PVar("self"), makeAST(EString("loc")))), makeAST(EVar("self"))]))));
+		var localResult = ElixirASTTransformer.alias_selfReferenceTransformPass(localFn);
+		var localPrinted = ElixirASTPrinter.printAST(localResult);
+		if (localPrinted.indexOf("self = \"loc\"") < 0 || localPrinted.lastIndexOf("self") <= localPrinted.indexOf("self = \"loc\""))
+			fail("selfReferenceTransformPass rewrote local-bound self to struct: " + localPrinted);
+
+		// 3. Unbound synthetic `self` in an instance method still rewrites to `struct`.
+		var syntheticFn = makeAST(EDef("legacy", [PVar("struct")], null, makeAST(EField(makeAST(EVar("self")), "value"))));
+		var syntheticResult = ElixirASTTransformer.alias_selfReferenceTransformPass(syntheticFn);
+		var syntheticPrinted = ElixirASTPrinter.printAST(syntheticResult);
+		if (syntheticPrinted.indexOf("struct.value") < 0)
+			fail("selfReferenceTransformPass failed to rewrite unbound synthetic self.value to struct.value: " + syntheticPrinted);
+	}
+
+	static function testReduceAppendCanonicalizeKeepsDirectAccRebind():Void {
+		var idxAssign = makeAST(EMatch(PVar("idx"), makeAST(EVar("i"))));
+		var valAssign = makeAST(EMatch(PVar("val"), makeAST(EBinary(Add, makeAST(EInteger(1)), makeAST(EVar("idx"))))));
+		var sparseBranch = makeAST(EBinary(Concat, makeAST(EVar("nums_acc")),
+			makeAST(EBinary(Concat, makeAST(ERemoteCall(makeAST(EVar("List")), "duplicate", [makeAST(ENil), makeAST(EInteger(0))])),
+				makeAST(EList([makeAST(EVar("val"))]))))));
+		var condUpdate = makeAST(ECond([
+			{condition: makeAST(EBinary(Less, makeAST(EVar("idx")), makeAST(EInteger(0)))), body: makeAST(EVar("nums_acc"))},
+			{
+				condition: makeAST(EBinary(Less, makeAST(EVar("idx")), makeAST(ECall(null, "length", [makeAST(EVar("nums_acc"))])))),
+				body: makeAST(ERemoteCall(makeAST(EVar("List")), "replace_at", [makeAST(EVar("nums_acc")), makeAST(EVar("idx")), makeAST(EVar("val"))]))
+			},
+			{condition: makeAST(EBoolean(true)), body: sparseBranch}
+		]));
+		var tupleRebind = makeAST(EMatch(PTuple([PVar("nums_acc"), PVar("_val")]), makeAST(ETuple([condUpdate, makeAST(EVar("val"))]))));
+		var reduceCall = makeAST(ERemoteCall(makeAST(EVar("Enum")), "reduce", [
+			makeAST(EVar("range")),
+			makeAST(EVar("nums")),
+			makeAST(EFn([
+				{
+					args: [PVar("i"), PVar("nums_acc")],
+					guard: null,
+					body: makeAST(EBlock([idxAssign, valAssign, tupleRebind, makeAST(EVar("nums_acc"))]))
+				}
+			]))
+		]));
+
+		var result = ReduceAppendCanonicalizeTransforms.transformPass(reduceCall);
+		var printed = ElixirASTPrinter.printAST(result);
+		if (printed.indexOf("List.replace_at") < 0 || printed.indexOf("Enum.concat(nums_acc, [val])") >= 0)
+			fail("ReduceAppendCanonicalizeTransforms clobbered direct accumulator rebind containing singleton list literal: " + printed);
+	}
+
+	static function testEFnAliasConcatPreservesNestedConcatOperand():Void {
+		var padding = makeAST(ERemoteCall(makeAST(EVar("List")), "duplicate", [makeAST(ENil), makeAST(EInteger(2))]));
+		var nestedConcat = makeAST(EBinary(Concat, makeAST(EBinary(Concat, makeAST(EVar("nums_acc")), padding)), makeAST(EList([makeAST(EVar("val"))]))));
+		var fnNode = makeAST(EFn([
+			{
+				args: [PVar("i"), PVar("nums_acc")],
+				guard: null,
+				body: makeAST(EBlock([makeAST(EMatch(PVar("nums_acc"), nestedConcat)), makeAST(EVar("nums_acc"))]))
+			}
+		]));
+
+		var result = EFnAliasConcatToAccTransforms.transformPass(fnNode);
+		var printed = ElixirASTPrinter.printAST(result);
+		if (printed.indexOf("List.duplicate") < 0)
+			fail("EFnAliasConcatToAccTransforms dropped List.duplicate left operand in nested ++ chain: " + printed);
 	}
 
 	static function assertNode(actual:ElixirASTNode, expectedDef:ElixirASTDef, message:String):Void {

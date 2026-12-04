@@ -3021,7 +3021,16 @@ class LoopBuilder {
 		usedNames.set(itemName, true);
 		var indexName = uniqueName(counterName != "_" ? counterName : "index", ["index", "mapped_index"], usedNames);
 
+		var compilationCtx:Null<CompilationContext> = Std.isOfType(context, CompilationContext) ? cast context : null;
+		var savedBuilderCache:Null<Map<TypedExpr, ElixirAST>> = null;
+		if (compilationCtx != null) {
+			savedBuilderCache = compilationCtx.builderCache;
+			compilationCtx.builderCache = null;
+		}
 		var rhsAst = buildExpression(proof.rhs);
+		if (compilationCtx != null) {
+			compilationCtx.builderCache = savedBuilderCache;
+		}
 		if (rhsAst == null)
 			return null;
 
@@ -3733,14 +3742,6 @@ class LoopBuilder {
 	static function reducerStateNames(id:Int, tvar:TVar, compilationContext:Null<CompilationContext>,
 			toElixirVarName:String->String):{outerName:String, accName:String} {
 		var declaredName = toElixirVarName(tvar.name);
-		if (compilationContext != null && compilationContext.tempVarRenameMap != null) {
-			var idKey = Std.string(id);
-			if (compilationContext.tempVarRenameMap.exists(idKey)) {
-				var boundName = compilationContext.tempVarRenameMap.get(idKey);
-				if (boundName != declaredName)
-					return {outerName: boundName, accName: boundName};
-			}
-		}
 		var accName = if (declaredName == "_") {
 			"_acc";
 		} else if (declaredName.endsWith("_acc")) {
@@ -3748,6 +3749,17 @@ class LoopBuilder {
 		} else {
 			declaredName + "_acc";
 		};
+		if (compilationContext != null && compilationContext.tempVarRenameMap != null) {
+			var idKey = Std.string(id);
+			if (compilationContext.tempVarRenameMap.exists(idKey)) {
+				var boundName = compilationContext.tempVarRenameMap.get(idKey);
+				if (boundName != declaredName) {
+					if (StringTools.startsWith(boundName, "acc_"))
+						return {outerName: boundName, accName: accName};
+					return {outerName: boundName, accName: boundName};
+				}
+			}
+		}
 		return {outerName: declaredName, accName: accName};
 	}
 
@@ -4523,16 +4535,31 @@ class LoopBuilder {
 		// Variables that are only *read* (e.g. function params used in the condition) are
 		// safely captured by the reducer closure and should not be included in the state tuple.
 
-		// Provide loop-control state info (break/continue) during body compilation so
-		// ExceptionBuilder can emit `throw({:break, state})` / `throw({:continue, state})`.
+		// Provide loop-control state info (break/continue) and ID-keyed accumulator
+		// bindings during condition/body compilation so both normal AST nodes and raw
+		// `__elixir__` injections (such as `Sys.println`) read the live reducer state
+		// instead of stale outer bindings.
 		var compilationContext:Null<CompilationContext> = Std.isOfType(context, CompilationContext) ? cast context : null;
+		var savedMappings:Array<{key:String, had:Bool, value:Null<String>}> = [];
+		var bodySeedEntries:Array<{id:Int, name:String}> = [];
 		if (compilationContext != null) {
 			if (Lambda.count(mutatedVars) > 0) {
-				var accVarList:Array<{name:String, tvar:TVar}> = [];
-				for (id => v in mutatedVars)
-					accVarList.push({name: VariableBuilder.resolveVariableName(v, compilationContext), tvar: v});
+				var accVarList:Array<{outerName:String, reducerName:String, tvar:TVar}> = [];
+				for (id => v in mutatedVars) {
+					var outerName = VariableBuilder.resolveVariableName(v, compilationContext);
+					var reducerName = StringTools.startsWith(outerName, "acc_") ? outerName : 'acc_${outerName}';
+					accVarList.push({outerName: outerName, reducerName: reducerName, tvar: v});
+				}
 				accVarList.sort((a, b) -> Reflect.compare(a.tvar.id, b.tvar.id));
-				compilationContext.loopControlStateStack.push(LoopStateTuple([for (it in accVarList) it.name]));
+				for (it in accVarList) {
+					var idKey = Std.string(it.tvar.id);
+					var had = compilationContext.tempVarRenameMap.exists(idKey);
+					var old = had ? compilationContext.tempVarRenameMap.get(idKey) : null;
+					savedMappings.push({key: idKey, had: had, value: old});
+					compilationContext.tempVarRenameMap.set(idKey, it.reducerName);
+					bodySeedEntries.push({id: it.tvar.id, name: it.reducerName});
+				}
+				compilationContext.loopControlStateStack.push(LoopStateTuple([for (it in accVarList) it.reducerName]));
 			} else {
 				// Stateless reduce_while uses `acc`.
 				compilationContext.loopControlStateStack.push(LoopStateVar("acc"));
@@ -4540,15 +4567,21 @@ class LoopBuilder {
 		}
 
 		// Inside the body, a threaded local holds the loop state, not its declared value.
-		var replacedSeeds = setTrackedSeeds(resolvedStateNames(mutatedVars, compilationContext), compilationContext);
+		var replacedSeeds = setTrackedSeeds(bodySeedEntries, compilationContext);
 		var condition = buildExpression(econd);
 		var body = buildExpression(e);
 		restoreTrackedSeeds(replacedSeeds, compilationContext);
 
-		if (compilationContext != null
-			&& compilationContext.loopControlStateStack != null
-			&& compilationContext.loopControlStateStack.length > 0) {
-			compilationContext.loopControlStateStack.pop();
+		if (compilationContext != null) {
+			if (compilationContext.loopControlStateStack != null && compilationContext.loopControlStateStack.length > 0) {
+				compilationContext.loopControlStateStack.pop();
+			}
+			for (saved in savedMappings) {
+				if (saved.had)
+					compilationContext.tempVarRenameMap.set(saved.key, saved.value);
+				else
+					compilationContext.tempVarRenameMap.remove(saved.key);
+			}
 		}
 
 		#if debug_loop_builder
@@ -4715,7 +4748,7 @@ class LoopBuilder {
 
 		for (item in accVarList) {
 			var outerName = item.name;
-			var reducerName = 'acc_${outerName}';
+			var reducerName = StringTools.startsWith(outerName, "acc_") ? outerName : 'acc_${outerName}';
 			outerToReducerVar.set(outerName, reducerName);
 
 			var seed = inferAccumulatorSeed(item.name, item.tvar);
