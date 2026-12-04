@@ -16,6 +16,26 @@ class FieldBox {
 		var first = this.items.shift();
 		return len + ":" + last + ":" + first + ":" + this.items.join(",");
 	}
+
+	public function pushPop():String {
+		var len = this.items.push(this.items.pop());
+		return len + ":" + this.items.join(",");
+	}
+
+	public function pushShift():String {
+		var len = this.items.push(this.items.shift());
+		return len + ":" + this.items.join(",");
+	}
+
+	public function pushPush():String {
+		var len = this.items.push(this.items.push(99));
+		return len + ":" + this.items.join(",");
+	}
+
+	public function unshiftPop():String {
+		this.items.unshift(this.items.pop());
+		return this.items.join(",");
+	}
 }
 
 class Main {
@@ -146,6 +166,43 @@ class Main {
 		return a.push(99);
 	}
 
+	static function earlyRetValueBlock(c:Bool):Int {
+		var a = [1, 2, 3];
+		if (c)
+			return {
+				var bonus = 10;
+				a.push(bonus);
+			};
+		return a.length;
+	}
+
+	static function earlyRetIfExpr(c:Bool, d:Bool):Int {
+		var a = [10, 20, 30];
+		if (c)
+			return if (d) a.pop() else a.shift();
+		return a.length;
+	}
+
+	static function earlyRetSwitch(c:Bool, k:Int):Int {
+		var a = [10, 20, 30];
+		if (c)
+			return switch (k) {
+				case 0: a.pop();
+				default: a.push(99);
+			};
+		return a.length;
+	}
+
+	static function arrayPrefixOuterBlock():String {
+		var array_buf = [1];
+		var r = consumeString({
+			var tmp = 2;
+			array_buf.push(tmp);
+			Std.string(tmp + 1);
+		});
+		return r + ":" + array_buf.join(",");
+	}
+
 	static function freshAndSelfUnshift():String {
 		var fresh = [1, 2];
 		fresh.unshift(0);
@@ -217,17 +274,27 @@ class Main {
 			Sys.println("mt3:" + c + ":" + mt3(c));
 			Sys.println("mt10:" + c + ":" + mt10(c));
 			Sys.println("earlyRet:" + c + ":" + earlyReturnMutators(c));
+			Sys.println("earlyRetBlk:" + c + ":" + earlyRetValueBlock(c));
+			Sys.println("earlyRetIfT:" + c + ":" + earlyRetIfExpr(c, true));
+			Sys.println("earlyRetIfF:" + c + ":" + earlyRetIfExpr(c, false));
+			Sys.println("earlyRetSw0:" + c + ":" + earlyRetSwitch(c, 0));
+			Sys.println("earlyRetSw1:" + c + ":" + earlyRetSwitch(c, 1));
 		}
 		Sys.println("retPush:" + returnPush());
 		Sys.println("retPop:" + returnPop());
 		Sys.println("retShift:" + returnShift());
 		Sys.println("unshift:" + freshAndSelfUnshift());
 		Sys.println("nestedBlock:" + nestedLocalAndCallerBlock());
+		Sys.println("arrayBuf:" + arrayPrefixOuterBlock());
 		Sys.println("nonLocal:" + discardedNonLocalMutators());
 		var box = new FieldBox([10, 20]);
 		Sys.println("boxLen:" + box.pushAndReturnLen(25));
 		var box2 = new FieldBox([10, 20]);
 		Sys.println("boxMut:" + box2.mutateAndSummary());
+		Sys.println("boxPP:" + new FieldBox([1, 2, 3]).pushPop());
+		Sys.println("boxPS:" + new FieldBox([1, 2, 3]).pushShift());
+		Sys.println("boxPsh:" + new FieldBox([1, 2]).pushPush());
+		Sys.println("boxUP:" + new FieldBox([1, 2, 3]).unshiftPop());
 		Sys.println("extra:" + popShiftEmptyAndLoops());
 	}
 }

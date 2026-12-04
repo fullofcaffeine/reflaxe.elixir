@@ -1038,6 +1038,31 @@ class CallExprBuilder {
 								return reflaxe.elixir.helpers.MutabilityDetector.isVariableMutated(local.id, argTypedExpr);
 							}
 
+							function argMayMutateStruct(argAst:Null<ElixirAST>):Bool {
+								if (argAst == null || argAst.def == null)
+									return false;
+								var mutates = false;
+								function scan(node:ElixirAST):Void {
+									if (mutates || node == null || node.def == null)
+										return;
+									switch (node.def) {
+										case EFn(_) | EDef(_, _, _, _) | EDefp(_, _, _, _):
+											return;
+										case EReceiverEffect(effect)
+											if (effect.writeback != Never && effect.receiver != null && effect.receiver.name == "struct"):
+											mutates = true;
+											return;
+										case EMatch(PVar("struct"), _) | EBinary(Match, {def: EVar("struct")}, _) | EStructUpdate({def: EVar("struct")}, _):
+											mutates = true;
+											return;
+										default:
+									}
+									reflaxe.elixir.ast.ElixirASTTransformer.iterateAST(node, scan);
+								}
+								scan(argAst);
+								return mutates;
+							}
+
 							switch (methodName) {
 								case "copy":
 									return receiverAst.def;
@@ -1063,8 +1088,18 @@ class CallExprBuilder {
 									// list rebinding while value position evaluates to `length(updated)`.
 									if (receiverThisFieldName != null) {
 										var structVar = makeAST(EVar("struct"));
-										var newValue = makeAST(EBinary(Concat, makeAST(EField(structVar, receiverThisFieldName)), listOf(argASTs[0])));
-										var structPushOp = makeAST(EStructUpdate(structVar, [{key: receiverThisFieldName, value: newValue}]));
+										var structPushOp = if (argMayMutateStruct(argASTs[0])) {
+											var pushItemName = 'array_push_item_${context != null ? context.generateNodeId() : "item"}';
+											var newValue = makeAST(EBinary(Concat, makeAST(EField(structVar, receiverThisFieldName)),
+												listOf(makeAST(EVar(pushItemName)))));
+											makeAST(EBlock([
+												makeAST(EMatch(PVar(pushItemName), argASTs[0])),
+												makeAST(EStructUpdate(structVar, [{key: receiverThisFieldName, value: newValue}]))
+											]));
+										} else {
+											var newValue = makeAST(EBinary(Concat, makeAST(EField(structVar, receiverThisFieldName)), listOf(argASTs[0])));
+											makeAST(EStructUpdate(structVar, [{key: receiverThisFieldName, value: newValue}]));
+										};
 										return makeAST(EReceiverEffect({
 											receiver: {varId: -1, name: "struct"},
 											operation: structPushOp,
@@ -1205,10 +1240,21 @@ class CallExprBuilder {
 									// single-element `++` identically to cons.
 									if (receiverThisFieldName != null) {
 										var structVar = makeAST(EVar("struct"));
-										var newValue = makeAST(EBinary(Concat, listOf(argASTs[0]), makeAST(EField(structVar, receiverThisFieldName))));
+										var structUnshiftOp = if (argMayMutateStruct(argASTs[0])) {
+											var unshiftItemName = 'array_unshift_item_${context != null ? context.generateNodeId() : "item"}';
+											var newValue = makeAST(EBinary(Concat, listOf(makeAST(EVar(unshiftItemName))),
+												makeAST(EField(structVar, receiverThisFieldName))));
+											makeAST(EBlock([
+												makeAST(EMatch(PVar(unshiftItemName), argASTs[0])),
+												makeAST(EStructUpdate(structVar, [{key: receiverThisFieldName, value: newValue}]))
+											]));
+										} else {
+											var newValue = makeAST(EBinary(Concat, listOf(argASTs[0]), makeAST(EField(structVar, receiverThisFieldName))));
+											makeAST(EStructUpdate(structVar, [{key: receiverThisFieldName, value: newValue}]));
+										};
 										return makeAST(EReceiverEffect({
 											receiver: {varId: -1, name: "struct"},
-											operation: makeAST(EStructUpdate(structVar, [{key: receiverThisFieldName, value: newValue}])),
+											operation: structUnshiftOp,
 											resultShape: UpdatedReceiver,
 											valueProjection: NoValue,
 											writeback: Always
