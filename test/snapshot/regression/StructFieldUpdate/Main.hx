@@ -10,8 +10,8 @@ package;
 class Main {
 	static function main() {
 		var tree = new SimpleTree(null);
-		tree.set("key1", "value1");
-		tree.set("key2", "value2");
+		tree = tree.set("key1", "value1");
+		tree = tree.set("key2", "value2");
 
 		var value = tree.get("key1");
 		trace(value); // Should output "value1"
@@ -26,10 +26,11 @@ class SimpleTree<V> {
 		this.root = root;
 	}
 
-	public function set(key:String, value:V):Void {
+	public function set(key:String, value:V):SimpleTree<V> {
 		// This assignment should not generate "unused variable" warning
 		// In Elixir, this needs to become a struct update pattern
 		root = insertNode(root, key, value);
+		return this;
 	}
 
 	public function get(key:String):Null<V> {

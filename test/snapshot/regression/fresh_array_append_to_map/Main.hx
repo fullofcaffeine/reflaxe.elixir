@@ -6,7 +6,6 @@ class ProjectionBox {
 	}
 
 	public function project(value:Int):Int {
-		offset++;
 		return value + offset;
 	}
 }

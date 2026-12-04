@@ -116,9 +116,17 @@ and framework classpaths through marker files. It does not reserve user director
 A vendored dependency below the working directory is inside this initial safety boundary.
 Dependency source outside the working directory is not scanned.
 
-It does not cover other Array observations, other collection mutators, object fields, maps, lists,
-stacks, buffers, or aliases that move through functions. No diagnostic means only that the narrow
-pattern did not match. It does not prove that another shared-alias pattern is safe.
+The compiler also rejects project-local instance methods that write to a field of `this`
+(`this.field = ...`, `this.field += ...`, `this.field++`, or unqualified `field = ...`) when the
+updated `this` struct cannot reach the caller — for example in a `Void` method, a cursor method
+that updates `this.index` and returns another value, a write inside a loop whose updated `this` is
+not returned in that same iteration, or a write inside a closure. Constructors and fluent methods
+that return `this` (or return a value containing `this`, such as `{ok: this}`) remain allowed.
+When you hit this error, pass state explicitly and return the updated value.
+
+It does not cover other Array observations, other collection mutators, nested object fields, maps,
+lists, stacks, buffers, or aliases that move through functions. No diagnostic means only that the
+narrow patterns did not match. It does not prove that another shared-alias pattern is safe.
 
 Use explicit value flow when shared identity is not required:
 
