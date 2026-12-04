@@ -18,6 +18,7 @@ import reflaxe.elixir.ast.transformers.ShadowedInitAssignPruneTransforms;
 import reflaxe.elixir.ast.transformers.IfConstSimplifyTransforms;
 import reflaxe.elixir.ast.transformers.UnderscorePromoteByUseLateTransforms;
 import reflaxe.elixir.ast.transformers.CaseTupleBinderUnshadowTransforms;
+import reflaxe.elixir.ast.transformers.ControlFlowStateHoistTransforms;
 import reflaxe.elixir.ast.transformers.ReduceWhileAccumulatorTransform;
 
 /** Focused executable contracts for warning-producing upstream stdlib AST shapes. */
@@ -63,6 +64,7 @@ class TestStdlibWarningTransforms {
 		testCaseBinderArgCollisionAvoidUnrewritableRefs();
 		testExportCallerReassignmentsPreservesTrailingBinaryMatch();
 		testReduceWhileAccumulatorPreservesPreControlTransferAssignments();
+		testControlFlowValueSubexprAndTryHoisting();
 
 		Sys.println("Stdlib warning transform contracts passed");
 		return macro null;
@@ -1399,6 +1401,63 @@ class TestStdlibWarningTransforms {
 		var tupleOverwritePrinted = ElixirASTPrinter.printAST(tupleOverwriteResult);
 		if (tupleOverwritePrinted.indexOf("{:cont, {true}}") >= 0 || tupleOverwritePrinted.indexOf("{:cont, {seen_acc}}") < 0)
 			fail("ReduceWhileAccumulatorTransform clobbered tuple-rebound accumulator in {:cont, {seen_acc}}: " + tupleOverwritePrinted);
+	}
+
+	static function testControlFlowValueSubexprAndTryHoisting():Void {
+		// 1. Call arg control flow captures earlier mutated sibling before lifting.
+		var initV = makeAST(EMatch(PVar("v"), makeAST(EInteger(1))));
+		var assignIf = makeAST(EIf(makeAST(EVar("c")), makeAST(EBlock([makeAST(EMatch(PVar("v"), makeAST(EInteger(2)))), makeAST(EString("a"))])),
+			makeAST(EString("b"))));
+		var pairCall = makeAST(EMatch(PVar("out"), makeAST(ECall(null, "pair", [makeAST(EVar("v")), assignIf]))));
+		var callOrderFn = makeAST(EDef("call_order", [PVar("c")], null,
+			makeAST(EBlock([initV, pairCall, makeAST(ETuple([makeAST(EVar("out")), makeAST(EVar("v"))]))]))));
+		var callOrderPrinted = ElixirASTPrinter.printAST(ControlFlowStateHoistTransforms.pass(callOrderFn));
+		if (callOrderPrinted.indexOf("reflaxe_outer_arg_") < 0
+			|| callOrderPrinted.indexOf("{reflaxe_outer_val_") < 0
+			|| callOrderPrinted.indexOf("pair(reflaxe_outer_arg_") < 0)
+			fail("ControlFlowStateHoistTransforms must capture earlier sibling v before lifting call-arg if: " + callOrderPrinted);
+
+		// 2. Value-position ETry exports updated outer local alongside try result.
+		var tryExpr = makeAST(ETry(makeAST(EBlock([makeAST(EMatch(PVar("v"), makeAST(EInteger(2)))), makeAST(EString("ok"))])), [
+			{
+				pattern: PVar("err"),
+				varName: "err",
+				body: makeAST(EBlock([makeAST(EMatch(PVar("v"), makeAST(EInteger(9)))), makeAST(EString("caught"))]))
+			}
+		], [], null, null));
+		var valueTryFn = makeAST(EDef("val_try", [], null, makeAST(EBlock([
+			initV,
+			makeAST(EMatch(PVar("r"), tryExpr)),
+			makeAST(ETuple([makeAST(EVar("r")), makeAST(EVar("v"))]))
+		]))));
+		var valueTryPrinted = ElixirASTPrinter.printAST(ControlFlowStateHoistTransforms.pass(valueTryFn));
+		if (valueTryPrinted.indexOf("{r, v} = try do") < 0
+			|| valueTryPrinted.indexOf("{\"ok\", v}") < 0
+			|| valueTryPrinted.indexOf("{\"caught\", v}") < 0)
+			fail("ControlFlowStateHoistTransforms must hoist value-position ETry updates: " + valueTryPrinted);
+
+		// 3. Short-circuit `first and (if ...)` desugars to nested `if` instead of eager lifting.
+		var shortCircuitRhs = makeAST(EIf(makeAST(EVar("second")),
+			makeAST(EBlock([makeAST(EMatch(PVar("v"), makeAST(EInteger(9)))), makeAST(EBoolean(true))])), makeAST(EBoolean(false))));
+		var shortCircuitFn = makeAST(EDef("short_and", [PVar("first"), PVar("second")], null, makeAST(EBlock([
+			initV,
+			makeAST(EMatch(PVar("ok"), makeAST(EBinary(And, makeAST(EVar("first")), shortCircuitRhs)))),
+			makeAST(ETuple([makeAST(EVar("ok")), makeAST(EVar("v"))]))
+		]))));
+		var shortCircuitPrinted = ElixirASTPrinter.printAST(ControlFlowStateHoistTransforms.pass(shortCircuitFn));
+		if (shortCircuitPrinted.indexOf("{ok, v} = if (first) do") < 0 || shortCircuitPrinted.indexOf(" and ") >= 0)
+			fail("ControlFlowStateHoistTransforms must preserve short-circuit evaluation for RHS updates: " + shortCircuitPrinted);
+
+		// 4. Tail expression skips dead hoist when unread, but lifts when a later sibling reads the variable.
+		var deadTailFn = makeAST(EDef("dead_tail", [PVar("c")], null, makeAST(EBlock([initV, makeAST(ECall(null, "wrap", [assignIf]))]))));
+		var deadTailPrinted = ElixirASTPrinter.printAST(ControlFlowStateHoistTransforms.pass(deadTailFn));
+		if (deadTailPrinted.indexOf("reflaxe_outer_val_") >= 0)
+			fail("ControlFlowStateHoistTransforms must not emit a dead lift for unread tail-expression updates: " + deadTailPrinted);
+
+		var liveTailFn = makeAST(EDef("live_tail", [PVar("c")], null, makeAST(EBlock([initV, makeAST(ECall(null, "pair", [assignIf, makeAST(EVar("v"))]))]))));
+		var liveTailPrinted = ElixirASTPrinter.printAST(ControlFlowStateHoistTransforms.pass(liveTailFn));
+		if (liveTailPrinted.indexOf("{reflaxe_outer_val_") < 0 || liveTailPrinted.indexOf("pair(reflaxe_outer_val_") < 0)
+			fail("ControlFlowStateHoistTransforms must lift tail-expression updates read by a later sibling: " + liveTailPrinted);
 	}
 
 	static function assertNode(actual:ElixirASTNode, expectedDef:ElixirASTDef, message:String):Void {
