@@ -1206,6 +1206,8 @@ class ElixirASTPrinter {
 						switch (e.def) {
 							// Parenthesize for-comprehensions inside list literals to avoid
 							// ambiguity with keyword arguments (do:) in container contexts.
+							case EMatch(_, rhs) | EBinary(Match, _, rhs) if (isInlineIfExpr(rhs)):
+								'(' + print(e, 0) + ')';
 							case EFor(_, _, _, _, _):
 								'(' + print(e, 0) + ')';
 							case EBlock(exprs) if (exprs.length > 1):
@@ -1257,6 +1259,8 @@ class ElixirASTPrinter {
 									'(' + print(e, 0) + ')'
 								else
 									print(e, 0);
+							case EMatch(_, rhs) | EBinary(Match, _, rhs) if (isInlineIfExpr(rhs)):
+								'(' + print(e, 0) + ')';
 							case EFor(_, _, _, _, _):
 								// Comprehensions inside tuples can also confuse the parser; keep them explicit.
 								'(' + print(e, 0) + ')';
@@ -3319,6 +3323,16 @@ class ElixirASTPrinter {
 		}
 	}
 
+	static function isInlineIfExpr(expr:Null<ElixirAST>):Bool {
+		if (expr == null || expr.def == null)
+			return false;
+		return switch (expr.def) {
+			case EParen(inner): isInlineIfExpr(inner);
+			case EIf(_, thenBranch, elseBranch): isSimpleExpression(thenBranch) && (elseBranch == null || isSimpleExpression(elseBranch));
+			default: false;
+		};
+	}
+
 	/**
 	 * Check if an expression is simple enough to be used inline
 	 */
@@ -3822,7 +3836,7 @@ class ElixirASTPrinter {
 				// Always parenthesize case/cond/with when used as a function argument
 				// to prevent accidental line breaks splitting the call site
 				return '(' + print(arg, indentLevel) + ')';
-			case EBinary(Match, _, _):
+			case EBinary(Match, _, _) | EMatch(_, _):
 				// Parenthesize assignment when used directly as a function argument
 				return '(' + print(arg, indentLevel) + ')';
 

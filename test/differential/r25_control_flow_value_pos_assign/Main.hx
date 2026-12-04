@@ -326,6 +326,129 @@ class Main {
 		} else "y");
 	}
 
+	static function maybeBoomInt(shouldThrow:Bool):Int {
+		if (shouldThrow)
+			throw "boom-int";
+		return 5;
+	}
+
+	static function singleExprFnBody(v:Int, c:Bool):String
+		return pair(if (c) {
+			v = 2;
+			"a";
+		} else "b", v);
+
+	static function singleExprLambda(c:Bool):String {
+		var fn = (v:Int) -> pair(if (c) {
+			v = 9;
+			"a";
+		} else "b", v);
+		return fn(1);
+	}
+
+	static function tailIfSingleExpr(outerCond:Bool, c:Bool):String {
+		var v = 1;
+		return if (outerCond) pair(if (c) {
+			v = 2;
+			"a";
+		} else "b", v) else "none";
+	}
+
+	static function tailTrySingleExpr(c:Bool):String {
+		var v = 1;
+		return try pair(if (c) {
+			v = 2;
+			"a";
+		} else "b", v) catch (e:String) "err:" + e;
+	}
+
+	static function tailCatchSingleExpr(c:Bool):String {
+		var v = 1;
+		return try {
+			throw "boom";
+			"ok";
+		} catch (e:String)
+			pair(if (c) {
+				v = 2;
+				"a";
+			} else "b", v);
+	}
+
+	static function tailSwitchSingleExpr(flag:Bool, c:Bool):String {
+		var v = 1;
+		var r = switch (mkOpt(flag, 7)) {
+			case Some(_): pair(if (c) {
+					v = 2;
+					"a";
+				} else "b", v);
+			case None: "none";
+		};
+		return r;
+	}
+
+	static function iifeBlockUnreadOuter(c:Bool):String {
+		var v = 1;
+		return wrap({
+			var tmp = 0;
+			pair(if (c) {
+				v = 9;
+				"a";
+			} else "b", v + tmp);
+		});
+	}
+
+	static function rhsInternalLiftTail(first:Bool, second:Bool):Bool {
+		var v = 1;
+		return first && (pair(if (second) {
+			v = 9;
+			"a";
+		} else "b", v) == "a:9");
+	}
+
+	static function plainAssignRhsDead(first:Bool, shouldThrow:Bool):Bool {
+		var v = 1;
+		var ok = first && ((v = maybeBoomInt(shouldThrow)) > 0);
+		return ok;
+	}
+
+	static function chainedInCallArg(c:Bool):String {
+		var a = 1;
+		var out = pair(a, a = if (c) {
+			a = 6;
+			10;
+		} else 20);
+		return out + "/" + a;
+	}
+
+	static function chainedInBinop(c:Bool):String {
+		var a = 1;
+		var r = a + (a = if (c) {
+			a = 6;
+			10;
+		} else 20);
+		return r + "/" + a;
+	}
+
+	static function switchSubjectShadowBinder(c:Bool, flag:Bool):String {
+		var v = 100;
+		return switch (if (c) {
+			v = 200;
+			mkOpt(flag, 7);
+		} else None) {
+			case Some(v): "binder:" + v;
+			case None: "none";
+		};
+	}
+
+	static function tailInterpolatedSubstring(c:Bool):String {
+		var v = 1;
+		var x = 42;
+		return pair(if (c) {
+			v = 2;
+			"a";
+		} else "b", "value=" + x);
+	}
+
 	static function valueTryOnlyBodyAssigns(fail:Bool):String {
 		var v = 1;
 		var r = try {
@@ -492,6 +615,36 @@ class Main {
 		run("mapAndArrayIndexAssign_f", () -> mapAndArrayIndexAssign(false));
 		run("returnDeadAssignNoWarn_t", () -> returnDeadAssignNoWarn(true));
 		run("returnDeadAssignNoWarn_f", () -> returnDeadAssignNoWarn(false));
+		run("singleExprFnBody_t", () -> singleExprFnBody(1, true));
+		run("singleExprFnBody_f", () -> singleExprFnBody(1, false));
+		run("singleExprLambda_t", () -> singleExprLambda(true));
+		run("singleExprLambda_f", () -> singleExprLambda(false));
+		run("tailIfSingleExpr_tt", () -> tailIfSingleExpr(true, true));
+		run("tailIfSingleExpr_tf", () -> tailIfSingleExpr(true, false));
+		run("tailIfSingleExpr_ft", () -> tailIfSingleExpr(false, true));
+		run("tailTrySingleExpr_t", () -> tailTrySingleExpr(true));
+		run("tailTrySingleExpr_f", () -> tailTrySingleExpr(false));
+		run("tailCatchSingleExpr_t", () -> tailCatchSingleExpr(true));
+		run("tailCatchSingleExpr_f", () -> tailCatchSingleExpr(false));
+		run("tailSwitchSingleExpr_tt", () -> tailSwitchSingleExpr(true, true));
+		run("tailSwitchSingleExpr_tf", () -> tailSwitchSingleExpr(true, false));
+		run("tailSwitchSingleExpr_ft", () -> tailSwitchSingleExpr(false, true));
+		run("iifeBlockUnreadOuter_t", () -> iifeBlockUnreadOuter(true));
+		run("iifeBlockUnreadOuter_f", () -> iifeBlockUnreadOuter(false));
+		run("rhsInternalLiftTail_ft", () -> rhsInternalLiftTail(false, true));
+		run("rhsInternalLiftTail_tt", () -> rhsInternalLiftTail(true, true));
+		run("rhsInternalLiftTail_tf", () -> rhsInternalLiftTail(true, false));
+		run("plainAssignRhsDead_ft", () -> plainAssignRhsDead(false, true));
+		run("plainAssignRhsDead_tf", () -> plainAssignRhsDead(true, false));
+		run("chainedInCallArg_t", () -> chainedInCallArg(true));
+		run("chainedInCallArg_f", () -> chainedInCallArg(false));
+		run("chainedInBinop_t", () -> chainedInBinop(true));
+		run("chainedInBinop_f", () -> chainedInBinop(false));
+		run("switchSubjectShadowBinder_tt", () -> switchSubjectShadowBinder(true, true));
+		run("switchSubjectShadowBinder_tf", () -> switchSubjectShadowBinder(true, false));
+		run("switchSubjectShadowBinder_ft", () -> switchSubjectShadowBinder(false, true));
+		run("tailInterpolatedSubstring_t", () -> tailInterpolatedSubstring(true));
+		run("tailInterpolatedSubstring_f", () -> tailInterpolatedSubstring(false));
 		run("valueTryOnlyBodyAssigns_f", () -> valueTryOnlyBodyAssigns(false));
 		run("valueTryOnlyBodyAssigns_t", () -> valueTryOnlyBodyAssigns(true));
 		run("valueTryHandlerShadowsOuter_f", () -> valueTryHandlerShadowsOuter(false));

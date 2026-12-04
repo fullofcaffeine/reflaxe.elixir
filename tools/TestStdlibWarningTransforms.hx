@@ -1458,6 +1458,32 @@ class TestStdlibWarningTransforms {
 		var liveTailPrinted = ElixirASTPrinter.printAST(ControlFlowStateHoistTransforms.pass(liveTailFn));
 		if (liveTailPrinted.indexOf("{reflaxe_outer_val_") < 0 || liveTailPrinted.indexOf("pair(reflaxe_outer_val_") < 0)
 			fail("ControlFlowStateHoistTransforms must lift tail-expression updates read by a later sibling: " + liveTailPrinted);
+
+		// 5. ECond clause condition containing control flow desugars to nested if without `->` syntax error.
+		var condWithIf = makeAST(ECond([
+			{condition: makeAST(EVar("first")), body: makeAST(EString("first"))},
+			{
+				condition: makeAST(EIf(makeAST(EVar("c")), makeAST(EBlock([makeAST(EMatch(PVar("v"), makeAST(EInteger(42)))), makeAST(EBoolean(true))])),
+					makeAST(EBoolean(false)))),
+				body: makeAST(EString("hit"))
+			},
+			{condition: makeAST(EBoolean(true)), body: makeAST(EString("miss"))}
+		]));
+		var condFn = makeAST(EDef("cond_cf", [PVar("first"), PVar("c")], null, makeAST(EBlock([
+			initV,
+			makeAST(EMatch(PVar("r"), condWithIf)),
+			makeAST(ETuple([makeAST(EVar("r")), makeAST(EVar("v"))]))
+		]))));
+		var condPrinted = ElixirASTPrinter.printAST(ControlFlowStateHoistTransforms.pass(condFn));
+		if (condPrinted.indexOf("cond do") >= 0 || condPrinted.indexOf("{r, v} = if (first) do") < 0 || condPrinted.indexOf("v = 42") < 0)
+			fail("ControlFlowStateHoistTransforms must desugar ECond with control-flow condition cleanly: " + condPrinted);
+
+		// 6. Tail EString interpolation checks only inside #{...}, not literal substring text.
+		var interpTailFn = makeAST(EDef("interp_tail", [PVar("c"), PVar("x")], null,
+			makeAST(EBlock([initV, makeAST(ECall(null, "pair", [assignIf, makeAST(EString("value=#{x}"))]))]))));
+		var interpTailPrinted = ElixirASTPrinter.printAST(ControlFlowStateHoistTransforms.pass(interpTailFn));
+		if (interpTailPrinted.indexOf("reflaxe_outer_val_") >= 0)
+			fail("ControlFlowStateHoistTransforms must not false-positive on literal substring text outside #{...}: " + interpTailPrinted);
 	}
 
 	static function assertNode(actual:ElixirASTNode, expectedDef:ElixirASTDef, message:String):Void {
