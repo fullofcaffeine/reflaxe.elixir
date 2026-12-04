@@ -26,6 +26,11 @@ class SelfBox {
 		this.items[1] = this.items[1] + "?";
 		return this.items.join(",");
 	}
+
+	public function mutateOwnItemsChained():String {
+		this.items[0] = (this.items[1] = "same");
+		return this.items.join(",");
+	}
 }
 
 class Main {
@@ -147,10 +152,43 @@ class Main {
 		Sys.println("arr_while:" + nums.join(","));
 
 		Sys.println("arr_this_field:" + box.mutateOwnItems());
+		var box2 = new SelfBox("b2", ["a", "b"]);
+		Sys.println("arr_this_chained:" + box2.mutateOwnItemsChained());
 		var anon = {items: ["m", "n"]};
 		anon.items[0] += "1";
 		anon.items[1] = "n2";
 		Sys.println("arr_anon_field:" + anon.items.join(","));
+		var anon2 = {items: ["a", "b"]};
+		anon2.items[0] = (anon2.items[1] = "z");
+		Sys.println("arr_anon_chained:" + anon2.items.join(","));
+		var anon3 = {items: ["a", "b"]};
+		anon3.items[0] += (anon3.items[1] = "z");
+		Sys.println("arr_anon_compound_mut:" + anon3.items.join(","));
+		var selfMut = ["a", "b"];
+		selfMut[0] += (selfMut[0] = "z");
+		Sys.println("arr_self_compound_mut:" + selfMut.join(","));
+
+		// Sparse array writes inside hoisted for + if / switch loops (AccAliasLateRewriteTransforms)
+		var sparseIf:Array<Null<Int>> = [];
+		for (i in 0...2) {
+			if (i == 1)
+				sparseIf[3] = 99;
+			Sys.println("sp_if:" + i);
+		}
+		Sys.println("sp_if_res:" + sparseIf.length + ":" + (sparseIf[0] == null) + ":" + (sparseIf[1] == null) + ":" + (sparseIf[2] == null) + ":"
+			+ sparseIf[3]);
+
+		var sparseSw:Array<Null<Int>> = [10];
+		for (i in 0...2) {
+			switch (i) {
+				case 0:
+					sparseSw[0] = 11;
+				case _:
+					sparseSw[3] = 99;
+			}
+			Sys.println("sp_sw:" + i);
+		}
+		Sys.println("sp_sw_res:" + sparseSw.length + ":" + sparseSw[0] + ":" + (sparseSw[1] == null) + ":" + sparseSw[3]);
 
 		// 3. Closure and local-function default arguments
 		var fn = function(a:String = "d", b:String = "h"):String return a + b + "x";
@@ -180,5 +218,15 @@ class Main {
 		// 5. While loop reading live mutated vars inside Sys.println
 		whilePrintControl(4);
 		nestedWhilePrint(2, 3);
+
+		// 6. While loop with user local named `acc_<otherVar>` must not collide with reducer binder
+		var wi = 0;
+		var acc_wi = 10;
+		while (wi < 3) {
+			Sys.println("acc_pref:" + wi + ":" + acc_wi);
+			acc_wi += wi;
+			wi++;
+		}
+		Sys.println("acc_pref_done:" + wi + ":" + acc_wi);
 	}
 }

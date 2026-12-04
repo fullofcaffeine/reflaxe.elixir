@@ -18,6 +18,7 @@ import reflaxe.elixir.ast.transformers.ShadowedInitAssignPruneTransforms;
 import reflaxe.elixir.ast.transformers.IfConstSimplifyTransforms;
 import reflaxe.elixir.ast.transformers.UnderscorePromoteByUseLateTransforms;
 import reflaxe.elixir.ast.transformers.CaseTupleBinderUnshadowTransforms;
+import reflaxe.elixir.ast.transformers.AccAliasLateRewriteTransforms;
 import reflaxe.elixir.ast.transformers.ControlFlowStateHoistTransforms;
 import reflaxe.elixir.ast.transformers.EFnAliasConcatToAccTransforms;
 import reflaxe.elixir.ast.transformers.ReduceAppendCanonicalizeTransforms;
@@ -70,6 +71,7 @@ class TestStdlibWarningTransforms {
 		testSelfReferencePassPreservesLexicalSelf();
 		testReduceAppendCanonicalizeKeepsDirectAccRebind();
 		testEFnAliasConcatPreservesNestedConcatOperand();
+		testAccAliasLateRewritePreservesNestedConcatOperand();
 
 		Sys.println("Stdlib warning transform contracts passed");
 		return macro null;
@@ -1627,6 +1629,29 @@ class TestStdlibWarningTransforms {
 		var printed = ElixirASTPrinter.printAST(result);
 		if (printed.indexOf("List.duplicate") < 0)
 			fail("EFnAliasConcatToAccTransforms dropped List.duplicate left operand in nested ++ chain: " + printed);
+	}
+
+	static function testAccAliasLateRewritePreservesNestedConcatOperand():Void {
+		var padding = makeAST(ERemoteCall(makeAST(EVar("List")), "duplicate", [makeAST(ENil), makeAST(EInteger(2))]));
+		var rightConcat = makeAST(EBinary(Concat, padding, makeAST(EList([makeAST(EInteger(99))]))));
+		var sparseConcat = makeAST(EBinary(Concat, makeAST(EVar("nums_acc")), rightConcat));
+		var ifBranch = makeAST(EIf(makeAST(EBinary(Equal, makeAST(EVar("i")), makeAST(EInteger(1)))), sparseConcat, makeAST(EVar("nums_acc"))));
+		var reduceCall = makeAST(ERemoteCall(makeAST(EVar("Enum")), "reduce", [
+			makeAST(EVar("range")),
+			makeAST(EVar("nums")),
+			makeAST(EFn([
+				{
+					args: [PVar("i"), PVar("nums_acc")],
+					guard: null,
+					body: makeAST(EBlock([makeAST(EMatch(PVar("nums_acc"), ifBranch)), makeAST(EVar("nums_acc"))]))
+				}
+			]))
+		]));
+
+		var result = AccAliasLateRewriteTransforms.transformPass(reduceCall);
+		var printed = ElixirASTPrinter.printAST(result);
+		if (printed.indexOf("List.duplicate") < 0)
+			fail("AccAliasLateRewriteTransforms dropped List.duplicate left operand in nested ++ chain: " + printed);
 	}
 
 	static function assertNode(actual:ElixirASTNode, expectedDef:ElixirASTDef, message:String):Void {

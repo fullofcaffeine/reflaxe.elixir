@@ -102,6 +102,10 @@ class MutabilityDetector {
 									switch (unwrappedFieldBase.expr) {
 										case TLocal(v):
 											markMutated(v);
+										// Note: `this.field[i] = ...` (`TConst(TThis)`) is intentionally
+										// not tracked as a loop accumulator because Elixir loops do not
+										// thread `struct` across iterations (lost `this` writes inside
+										// loops are handled by ReferenceSemanticsDiagnostics).
 										default:
 									}
 								}

@@ -3754,7 +3754,8 @@ class LoopBuilder {
 			if (compilationContext.tempVarRenameMap.exists(idKey)) {
 				var boundName = compilationContext.tempVarRenameMap.get(idKey);
 				if (boundName != declaredName) {
-					if (StringTools.startsWith(boundName, "acc_"))
+					if (compilationContext.whileLoopAccumulatorNames != null
+						&& compilationContext.whileLoopAccumulatorNames.get(id) == boundName)
 						return {outerName: boundName, accName: accName};
 					return {outerName: boundName, accName: boundName};
 				}
@@ -4519,6 +4520,49 @@ class LoopBuilder {
 		];
 	}
 
+	static function computeWhileLoopStateEntries(mutatedVars:Map<Int, TVar>, compilationContext:Null<CompilationContext>,
+			toElixirVarName:String->String):Array<{
+			outerName:String,
+			reducerName:String,
+			tvar:TVar
+		}> {
+		var entries:Array<{outerName:String, reducerName:String, tvar:TVar}> = [];
+		for (id => v in mutatedVars) {
+			var outerName = compilationContext != null ? VariableBuilder.resolveVariableName(v, compilationContext) : toElixirVarName(v.name);
+			entries.push({outerName: outerName, reducerName: "", tvar: v});
+		}
+		entries.sort((a, b) -> Reflect.compare(a.tvar.id, b.tvar.id));
+
+		// Reserve every outer binding name in the tuple so an `acc_<x>` reducer binder
+		// can never collide with a distinct local named `acc_<x>` (e.g. `var i` beside `var acc_i`).
+		var reservedNames:Map<String, Bool> = new Map();
+		for (entry in entries) {
+			reservedNames.set(entry.outerName, true);
+		}
+		var assignedReducers:Map<String, Bool> = new Map();
+		for (entry in entries) {
+			var idKey = Std.string(entry.tvar.id);
+			var isEnclosingWhileAccumulator = compilationContext != null
+				&& compilationContext.whileLoopAccumulatorNames != null
+				&& compilationContext.whileLoopAccumulatorNames.get(entry.tvar.id) == entry.outerName
+				&& compilationContext.tempVarRenameMap != null
+				&& compilationContext.tempVarRenameMap.exists(idKey)
+				&& compilationContext.tempVarRenameMap.get(idKey) == entry.outerName;
+			var candidate = isEnclosingWhileAccumulator ? entry.outerName : 'acc_${entry.outerName}';
+			var collides = isEnclosingWhileAccumulator ? assignedReducers.exists(candidate) : (reservedNames.exists(candidate)
+				|| assignedReducers.exists(candidate));
+			if (collides) {
+				candidate = '${candidate}_loop';
+				while (reservedNames.exists(candidate) || assignedReducers.exists(candidate)) {
+					candidate = '${candidate}_next';
+				}
+			}
+			assignedReducers.set(candidate, true);
+			entry.reducerName = candidate;
+		}
+		return entries;
+		}
+
 	static function buildWhileLoop(econd:TypedExpr, e:TypedExpr, normalWhile:Bool, context:BuildContext, toElixirVarName:String->String):ElixirASTDef {
 		#if debug_loop_builder
 		#end
@@ -4540,26 +4584,27 @@ class LoopBuilder {
 		// `__elixir__` injections (such as `Sys.println`) read the live reducer state
 		// instead of stale outer bindings.
 		var compilationContext:Null<CompilationContext> = Std.isOfType(context, CompilationContext) ? cast context : null;
+		var stateEntries = Lambda.count(mutatedVars) > 0 ? computeWhileLoopStateEntries(mutatedVars, compilationContext, toElixirVarName) : [];
 		var savedMappings:Array<{key:String, had:Bool, value:Null<String>}> = [];
+		var savedWhileAccNames:Array<{id:Int, had:Bool, value:Null<String>}> = [];
 		var bodySeedEntries:Array<{id:Int, name:String}> = [];
 		if (compilationContext != null) {
-			if (Lambda.count(mutatedVars) > 0) {
-				var accVarList:Array<{outerName:String, reducerName:String, tvar:TVar}> = [];
-				for (id => v in mutatedVars) {
-					var outerName = VariableBuilder.resolveVariableName(v, compilationContext);
-					var reducerName = StringTools.startsWith(outerName, "acc_") ? outerName : 'acc_${outerName}';
-					accVarList.push({outerName: outerName, reducerName: reducerName, tvar: v});
-				}
-				accVarList.sort((a, b) -> Reflect.compare(a.tvar.id, b.tvar.id));
-				for (it in accVarList) {
+			if (stateEntries.length > 0) {
+				for (it in stateEntries) {
 					var idKey = Std.string(it.tvar.id);
 					var had = compilationContext.tempVarRenameMap.exists(idKey);
 					var old = had ? compilationContext.tempVarRenameMap.get(idKey) : null;
 					savedMappings.push({key: idKey, had: had, value: old});
 					compilationContext.tempVarRenameMap.set(idKey, it.reducerName);
+					if (compilationContext.whileLoopAccumulatorNames != null) {
+						var hadAcc = compilationContext.whileLoopAccumulatorNames.exists(it.tvar.id);
+						var oldAcc = hadAcc ? compilationContext.whileLoopAccumulatorNames.get(it.tvar.id) : null;
+						savedWhileAccNames.push({id: it.tvar.id, had: hadAcc, value: oldAcc});
+						compilationContext.whileLoopAccumulatorNames.set(it.tvar.id, it.reducerName);
+					}
 					bodySeedEntries.push({id: it.tvar.id, name: it.reducerName});
 				}
-				compilationContext.loopControlStateStack.push(LoopStateTuple([for (it in accVarList) it.reducerName]));
+				compilationContext.loopControlStateStack.push(LoopStateTuple([for (it in stateEntries) it.reducerName]));
 			} else {
 				// Stateless reduce_while uses `acc`.
 				compilationContext.loopControlStateStack.push(LoopStateVar("acc"));
@@ -4576,6 +4621,14 @@ class LoopBuilder {
 			if (compilationContext.loopControlStateStack != null && compilationContext.loopControlStateStack.length > 0) {
 				compilationContext.loopControlStateStack.pop();
 			}
+			if (compilationContext.whileLoopAccumulatorNames != null) {
+				for (savedAcc in savedWhileAccNames) {
+					if (savedAcc.had)
+						compilationContext.whileLoopAccumulatorNames.set(savedAcc.id, savedAcc.value);
+					else
+						compilationContext.whileLoopAccumulatorNames.remove(savedAcc.id);
+				}
+			}
 			for (saved in savedMappings) {
 				if (saved.had)
 					compilationContext.tempVarRenameMap.set(saved.key, saved.value);
@@ -4591,9 +4644,8 @@ class LoopBuilder {
 		#end
 
 		// If there are variables to thread, use reduce_while with state
-		if (Lambda.count(mutatedVars) > 0) {
-			var loop = buildReduceWhileWithState(mutatedVars, condition, body, context, toElixirVarName, containsNonLocalReturn(e), normalWhile,
-				loopControl.hasContinue);
+		if (stateEntries.length > 0) {
+			var loop = buildReduceWhileWithState(stateEntries, condition, body, context, containsNonLocalReturn(e), normalWhile, loopControl.hasContinue);
 			// The loop result rebinds each threaded local, so a later loop must start from it.
 			setTrackedSeeds(resolvedStateNames(mutatedVars, compilationContext), compilationContext);
 			return loop;
@@ -4661,8 +4713,8 @@ class LoopBuilder {
 	/**
 	 * Build reduce_while with state threading for mutated variables
 	 */
-	static function buildReduceWhileWithState(mutatedVars:Map<Int, TVar>, condition:ElixirAST, body:ElixirAST, context:BuildContext,
-			toElixirVarName:String->String, bodyContainsReturn:Bool, normalWhile:Bool, hasContinue:Bool):ElixirASTDef {
+	static function buildReduceWhileWithState(stateEntries:Array<{outerName:String, reducerName:String, tvar:TVar}>, condition:ElixirAST, body:ElixirAST,
+			context:BuildContext, bodyContainsReturn:Bool, normalWhile:Bool, hasContinue:Bool):ElixirASTDef {
 		#if debug_loop_builder
 		if (body != null) {
 			var bodyStr = ElixirASTPrinter.print(body, 0);
@@ -4674,13 +4726,6 @@ class LoopBuilder {
 		#end
 
 		var concreteContext:Null<CompilationContext> = Std.isOfType(context, CompilationContext) ? cast context : null;
-
-		// Build the initial accumulator tuple
-		var accVarList:Array<{name:String, tvar:TVar}> = [];
-		for (id => v in mutatedVars) {
-			accVarList.push({name: concreteContext != null ? VariableBuilder.resolveVariableName(v, concreteContext) : toElixirVarName(v.name), tvar: v});
-		}
-		accVarList.sort((a, b) -> Reflect.compare(a.tvar.id, b.tvar.id));
 
 		var accInitializers = [];
 		var finalAccPatterns = [];
@@ -4746,12 +4791,12 @@ class LoopBuilder {
 			return null;
 		}
 
-		for (item in accVarList) {
-			var outerName = item.name;
-			var reducerName = StringTools.startsWith(outerName, "acc_") ? outerName : 'acc_${outerName}';
+		for (item in stateEntries) {
+			var outerName = item.outerName;
+			var reducerName = item.reducerName;
 			outerToReducerVar.set(outerName, reducerName);
 
-			var seed = inferAccumulatorSeed(item.name, item.tvar);
+			var seed = inferAccumulatorSeed(outerName, item.tvar);
 			accInitializers.push(seed != null ? seed : makeAST(EVar(outerName)));
 			finalAccPatterns.push(PVar(outerName));
 			reducerAccPatterns.push(PVar(reducerName));

@@ -123,16 +123,23 @@ class ReduceAppendCanonicalizeTransforms {
 	}
 
 	static function bodyDirectlyBindsAcc(bodyStmts:Array<ElixirAST>, accName:String):Bool {
+		var found = false;
 		for (stmt in bodyStmts) {
 			if (stmt == null || stmt.def == null)
 				continue;
-			switch (stmt.def) {
-				case EMatch(pat, _) if (patternBindsName(pat, accName)):
-					return true;
-				case EBinary(Match, {def: EVar(lhs)}, _) if (lhs == accName):
-					return true;
-				default:
-			}
+			walkCurrentScope(stmt, function(node:ElixirAST):Void {
+				if (found || node == null || node.def == null)
+					return;
+				switch (node.def) {
+					case EMatch(pat, _) if (patternBindsName(pat, accName)):
+						found = true;
+					case EBinary(Match, {def: EVar(lhs)}, _) if (lhs == accName):
+						found = true;
+					default:
+				}
+			});
+			if (found)
+				return true;
 		}
 		return false;
 	}

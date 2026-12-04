@@ -550,6 +550,24 @@ class AssignmentBuilder {
 		return emitLocalArrayIndexReceiverEffect(assign, indexAst, innerOp, rhsExpr, lhsExpr, context, aliasBaseVarId, aliasIdxVarId);
 	}
 
+	static function exprUsesVarId(expr:Null<TypedExpr>, varId:Int):Bool {
+		if (expr == null)
+			return false;
+		var found = false;
+		function scan(e:TypedExpr):Void {
+			if (found || e == null)
+				return;
+			switch (e.expr) {
+				case TLocal(v) if (v.id == varId):
+					found = true;
+				default:
+					haxe.macro.TypedExprTools.iter(e, scan);
+			}
+		}
+		scan(expr);
+		return found;
+	}
+
 	static function emitLocalArrayIndexReceiverEffect(assign:LocalArrayIndexAssign, indexAst:ElixirAST, innerOp:Null<Binop>, rhsExpr:TypedExpr,
 			lhsExpr:Null<TypedExpr>, context:CompilationContext, ?aliasBaseVarId:Null<Int>, ?aliasIdxVarId:Null<Int>):ElixirASTDef {
 		var id = context != null ? context.generateNodeId() : "0";
@@ -568,15 +586,33 @@ class AssignmentBuilder {
 			makeAST(EVar(idxName));
 		};
 
-		var listName:String;
-		var currentListRef = if (assign.localField == null) {
-			listName = assign.baseVarName;
+		// Capture pre-RHS list only when needed for compound-op old-element reads
+		// or synthetic alias references inside RHS. For field receivers, we re-read
+		// the field after RHS evaluation so nested mutations against the same
+		// receiver (e.g. `obj.items[0] = (obj.items[1] = "z")`) are preserved.
+		var aliasNeedsPreList = aliasBaseVarId != null && exprUsesVarId(rhsExpr, aliasBaseVarId);
+		var preListName:Null<String> = null;
+		var preListRef:Null<ElixirAST> = if (assign.localField == null) {
+			preListName = assign.baseVarName;
 			makeAST(EVar(assign.baseVarName));
+		} else if (innerOp != null || aliasNeedsPreList) {
+			preListName = 'array_assign_list_${id}';
+			steps.push(makeAST(EMatch(PVar(preListName), buildLocalFieldRead(assign.localField))));
+			makeAST(EVar(preListName));
 		} else {
-			listName = 'array_assign_list_${id}';
-			steps.push(makeAST(EMatch(PVar(listName), buildLocalFieldRead(assign.localField))));
-			makeAST(EVar(listName));
+			null;
 		};
+
+		// For compound assignments (`arr[i] += rhs`), capture the pre-RHS element
+		// before evaluating `rhsExpr` so an RHS that mutates `arr` cannot alter the
+		// left operand (`arr[0] += (arr[0] = "z")`).
+		var oldValName:Null<String> = null;
+		if (innerOp != null) {
+			var readAt = makeAST(ERemoteCall(makeAST(EVar("Enum")), "at", [preListRef, idxRef]));
+			var oldValAst = isNonNegativeInt ? readAt : makeAST(EIf(makeAST(EBinary(Less, idxRef, makeAST(EInteger(0)))), makeAST(ENil), readAt));
+			oldValName = 'array_assign_old_${id}';
+			steps.push(makeAST(EMatch(PVar(oldValName), oldValAst)));
+		}
 
 		var savedAliases:Array<{key:String, had:Bool, value:Null<String>}> = [];
 		var savedBuilderCache:Null<Map<TypedExpr, ElixirAST>> = null;
@@ -591,7 +627,7 @@ class AssignmentBuilder {
 				savedAliases.push({key: key, had: had, value: old});
 				context.tempVarRenameMap.set(key, targetName);
 			}
-			bindAlias(aliasBaseVarId, listName);
+			bindAlias(aliasBaseVarId, preListName);
 			bindAlias(aliasIdxVarId, idxName);
 			if (savedAliases.length > 0) {
 				savedBuilderCache = context.builderCache;
@@ -614,19 +650,27 @@ class AssignmentBuilder {
 			}
 		}
 
-		var computedValueAst = if (innerOp == null) {
-			rhsAst;
-		} else {
-			var readAt = makeAST(ERemoteCall(makeAST(EVar("Enum")), "at", [currentListRef, idxRef]));
-			var oldValAst = isNonNegativeInt ? readAt : makeAST(EIf(makeAST(EBinary(Less, idxRef, makeAST(EInteger(0)))), makeAST(ENil), readAt));
-			BinaryOpBuilder.buildBinopFromAST(innerOp, oldValAst, rhsAst, lhsExpr, rhsExpr, s -> NameUtils.toSnakeCase(s));
-		};
-
 		var valName = 'array_assign_val_${id}';
-		steps.push(makeAST(EMatch(PVar(valName), computedValueAst)));
+		if (innerOp == null) {
+			steps.push(makeAST(EMatch(PVar(valName), rhsAst)));
+		} else {
+			var rhsName = 'array_assign_rhs_${id}';
+			steps.push(makeAST(EMatch(PVar(rhsName), rhsAst)));
+			var computedValueAst = BinaryOpBuilder.buildBinopFromAST(innerOp, makeAST(EVar(oldValName)), makeAST(EVar(rhsName)), lhsExpr, rhsExpr,
+				s -> NameUtils.toSnakeCase(s));
+			steps.push(makeAST(EMatch(PVar(valName), computedValueAst)));
+		}
 		var valRef = makeAST(EVar(valName));
 
-		var updatedList = buildArrayListUpdateExpr(currentListRef, idxRef, valRef, isNonNegativeInt);
+		var postListRef = if (assign.localField == null) {
+			makeAST(EVar(assign.baseVarName));
+		} else {
+			var postListName = preListName != null ? 'array_assign_post_list_${id}' : 'array_assign_list_${id}';
+			steps.push(makeAST(EMatch(PVar(postListName), buildLocalFieldRead(assign.localField))));
+			makeAST(EVar(postListName));
+		};
+
+		var updatedList = buildArrayListUpdateExpr(postListRef, idxRef, valRef, isNonNegativeInt);
 		var updatedReceiver = assign.localField != null ? buildLocalFieldAssignUpdateFromValue(assign.localField, updatedList) : updatedList;
 		steps.push(makeAST(ETuple([updatedReceiver, valRef])));
 
