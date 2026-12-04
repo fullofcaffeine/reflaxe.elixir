@@ -36,6 +36,16 @@ class FieldBox {
 		this.items.unshift(this.items.pop());
 		return this.items.join(",");
 	}
+
+	public function pushIfPop(c:Bool):String {
+		var len = this.items.push(if (c) this.items.pop() else 99);
+		return len + ":" + this.items.join(",");
+	}
+
+	public function unshiftIfShift(c:Bool):String {
+		this.items.unshift(if (c) this.items.shift() else 99);
+		return this.items.join(",");
+	}
 }
 
 class Main {
@@ -295,6 +305,10 @@ class Main {
 		Sys.println("boxPS:" + new FieldBox([1, 2, 3]).pushShift());
 		Sys.println("boxPsh:" + new FieldBox([1, 2]).pushPush());
 		Sys.println("boxUP:" + new FieldBox([1, 2, 3]).unshiftPop());
+		Sys.println("boxIfPopT:" + new FieldBox([1, 2, 3]).pushIfPop(true));
+		Sys.println("boxIfPopF:" + new FieldBox([1, 2, 3]).pushIfPop(false));
+		Sys.println("boxIfShiftT:" + new FieldBox([1, 2, 3]).unshiftIfShift(true));
+		Sys.println("boxIfShiftF:" + new FieldBox([1, 2, 3]).unshiftIfShift(false));
 		Sys.println("extra:" + popShiftEmptyAndLoops());
 	}
 }

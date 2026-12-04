@@ -643,6 +643,17 @@ class ReceiverEffectLoweringTransforms {
 	static function lowerReceiverEffect(effect:ReceiverEffectData, use:ExpressionUse, source:ElixirAST, bound:Map<String, Bool>):ExprPlan {
 		var effectiveUse = isFromReturnNode(source) ? Value : use;
 		var operationPlan = lowerExpression(effect.operation, Value, bound);
+		var prelude = operationPlan.prelude.copy();
+		var operationValue = operationPlan.value;
+		if (operationValue != null && operationValue.def != null) {
+			switch (operationValue.def) {
+				case EBlock(opStatements) | EDo(opStatements) if (opStatements != null && opStatements.length > 1 && !containsEarlyReturn(opStatements)):
+					for (idx in 0...opStatements.length - 1)
+						prelude.push(opStatements[idx]);
+					operationValue = opStatements[opStatements.length - 1];
+				default:
+			}
+		}
 		var preludeMeta = withoutFromReturn(source != null ? source.metadata : null);
 		var shouldWriteBack = switch (effect.writeback) {
 			case Never: false;
@@ -652,8 +663,7 @@ class ReceiverEffectLoweringTransforms {
 
 		return switch (effect.resultShape) {
 			case UpdatedReceiver:
-				var prelude = operationPlan.prelude.copy();
-				var receiverValue = operationPlan.value;
+				var receiverValue = operationValue;
 				if (shouldWriteBack) {
 					prelude.push(makeASTWithMeta(EMatch(PVar(effect.receiver.name), receiverValue), preludeMeta, source.pos));
 					receiverValue = effectiveUse == Discarded ? makeAST(ENil) : makeAST(EVar(effect.receiver.name));
@@ -670,13 +680,12 @@ class ReceiverEffectLoweringTransforms {
 				};
 				{prelude: prelude, value: finalValue};
 			case UpdatedReceiverAndValue:
-				var prelude = operationPlan.prelude.copy();
 				var tempId = tempCounter++;
 				if (effectiveUse == Discarded
 					&& shouldWriteBack
 					&& effect.receiver.varId == -1
 					&& effect.valueProjection == CompanionValue) {
-					switch (operationPlan.value.def) {
+					switch (operationValue.def) {
 						case ETuple(items) if (items.length == 2):
 							// Local postfix mutations such as `score++` produce `{updated, old}` so
 							// expression contexts can use the old value. In statement position the old
@@ -690,7 +699,7 @@ class ReceiverEffectLoweringTransforms {
 				}
 				var updatedName = shouldWriteBack ? effect.receiver.name : 'reflaxe_receiver_updated_${tempId}';
 				var companionName = 'reflaxe_receiver_value_${tempId}';
-				prelude.push(makeASTWithMeta(EMatch(PTuple([PVar(updatedName), PVar(companionName)]), operationPlan.value), preludeMeta, source.pos));
+				prelude.push(makeASTWithMeta(EMatch(PTuple([PVar(updatedName), PVar(companionName)]), operationValue), preludeMeta, source.pos));
 				var updatedValue = makeAST(EVar(updatedName));
 				var companionValue = makeAST(EVar(companionName));
 				var finalValue = effectiveUse == Discarded ? makeAST(ENil) : preserveReturnMeta(projectValue(effect.valueProjection, updatedValue,
