@@ -71,9 +71,9 @@ defmodule Main do
     g = elem(p, 1)
     g1 = elem(p, 2)
     (case g do
-      {:s_ok, value} ->
+      {:s_ok, value_shadow} ->
         (case g1 do
-          {:s_err, e} -> IO.puts("p:" <> value <> ":" <> e)
+          {:s_err, e_shadow} -> IO.puts("p:" <> value_shadow <> ":" <> e_shadow)
           _ -> IO.puts("p:other")
         end)
       _ -> IO.puts("p:other")
