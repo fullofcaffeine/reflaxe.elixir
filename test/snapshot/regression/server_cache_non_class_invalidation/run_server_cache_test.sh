@@ -950,6 +950,247 @@ run_cross_project_variant() {
 
 	compile_server "$SERVER_OUTPUT"
 	compare_generated_output "$DIRECT_BASELINE" "$SERVER_OUTPUT" "cross-project-A-after-project-B"
+
+	# Regression for haxe.elixir.codex-c0o.11 (and haxe.elixir.codex-u8ru):
+	# two same-layout project folders with identical relative HXML (`-cp src`,
+	# `-D elixir_output=out`) sharing the SAME `haxe --wait` server must never
+	# leak modules from folder A into folder B (or back), and a shared source
+	# directory edit must propagate cleanly to both projects.
+	local shared_dir="$TMP_ROOT/shared-server-common"
+	local shared_a="$TMP_ROOT/shared-server-a"
+	local shared_b="$TMP_ROOT/shared-server-b"
+	local direct_shared_a="$TMP_ROOT/direct-shared-server-a"
+	local direct_shared_b="$TMP_ROOT/direct-shared-server-b"
+	mkdir -p "$shared_dir" "$shared_a/src" "$shared_b/src"
+
+	cat >"$shared_dir/SharedMarker.hx" <<'EOF'
+class SharedMarker {
+	public static function tag():String {
+		return "shared-v1";
+	}
+}
+EOF
+	cat >"$shared_a/src/Status.hx" <<'EOF'
+enum Status {
+	Alpha;
+	Beta;
+}
+EOF
+	cat >"$shared_a/src/Thing.hx" <<'EOF'
+class Thing {
+	public static function label():String {
+		return "project-a:" + SharedMarker.tag();
+	}
+}
+EOF
+	cat >"$shared_a/src/Main.hx" <<'EOF'
+class Main {
+	public static function main() {
+		var status = Status.Alpha;
+		trace(Thing.label() + ":" + Std.string(status));
+	}
+}
+EOF
+	cat >"$shared_b/src/Status.hx" <<'EOF'
+enum Status {
+	Gamma;
+	Delta;
+}
+EOF
+	cat >"$shared_b/src/Thing.hx" <<'EOF'
+class Thing {
+	public static function label():String {
+		return "project-b:" + SharedMarker.tag();
+	}
+}
+EOF
+	cat >"$shared_b/src/Main.hx" <<'EOF'
+class Main {
+	public static function main() {
+		var status = Status.Gamma;
+		trace(Thing.label() + ":" + Std.string(status));
+	}
+}
+EOF
+	write_project_hxml "$shared_a"
+	printf '\n-cp ../shared-server-common\n' >>"$shared_a/compile.hxml"
+	cp "$shared_a/compile.hxml" "$shared_b/compile.hxml"
+
+	python3 - "$shared_dir" "$shared_a/src" "$shared_b/src" <<'PY'
+import os, sys, time
+stamp = time.time() - 30
+for folder in sys.argv[1:]:
+    for name in os.listdir(folder):
+        if name.endswith(".hx"):
+            os.utime(os.path.join(folder, name), (stamp, stamp))
+PY
+
+	# Build A and B on the SAME primary server with relative `-D elixir_output=out`.
+	(cd "$shared_a" && "$HAXE_BIN" --connect "$SERVER_PORT" --cwd "$shared_a" compile.hxml -D elixir_output=out </dev/null)
+	(cd "$shared_b" && "$HAXE_BIN" --connect "$SERVER_PORT" --cwd "$shared_b" compile.hxml -D elixir_output=out </dev/null)
+
+	(cd "$shared_a" && "$HAXE_BIN" compile.hxml -D "elixir_output=$direct_shared_a" </dev/null)
+	(cd "$shared_b" && "$HAXE_BIN" compile.hxml -D "elixir_output=$direct_shared_b" </dev/null)
+	compare_generated_output "$direct_shared_a" "$shared_a/out" "shared-server-project-A"
+	compare_generated_output "$direct_shared_b" "$shared_b/out" "shared-server-project-B"
+
+	# A second warm request in B with no edit must stay cached (0 built classes).
+	local warm_b_log="$TMP_ROOT/shared-server-b-warm.log"
+	(cd "$shared_b" && "$HAXE_BIN" --connect "$SERVER_PORT" --cwd "$shared_b" compile.hxml -D elixir_output=out </dev/null) >"$warm_b_log"
+	local warm_b_built
+	warm_b_built="$(built_class_count "$warm_b_log")"
+	if [[ "$warm_b_built" != "0" ]]; then
+		echo "SERVER_CACHE_PROJECT_ISOLATION:shared-server-B-warm rebuilt $warm_b_built classes without an edit" >&2
+		return 1
+	fi
+
+	# Edit the shared source file keeping the same file time (same-second edit),
+	# switch back to A then B; both must reflect v2 and match direct builds.
+	edit_keeping_file_time "$shared_dir/SharedMarker.hx" '"shared-v1"' '"shared-v2"'
+	(cd "$shared_a" && "$HAXE_BIN" --connect "$SERVER_PORT" --cwd "$shared_a" compile.hxml -D elixir_output=out </dev/null)
+	(cd "$shared_b" && "$HAXE_BIN" --connect "$SERVER_PORT" --cwd "$shared_b" compile.hxml -D elixir_output=out </dev/null)
+	local direct_shared_a_v2="$TMP_ROOT/direct-shared-server-a-v2"
+	local direct_shared_b_v2="$TMP_ROOT/direct-shared-server-b-v2"
+	(cd "$shared_a" && "$HAXE_BIN" compile.hxml -D "elixir_output=$direct_shared_a_v2" </dev/null)
+	(cd "$shared_b" && "$HAXE_BIN" compile.hxml -D "elixir_output=$direct_shared_b_v2" </dev/null)
+	compare_generated_output "$direct_shared_b_v2" "$shared_b/out" "shared-server-project-B-v2"
+	compare_generated_output "$direct_shared_a_v2" "$shared_a/out" "shared-server-project-A-v2"
+	grep -Fq '"shared-v2"' "$shared_b/out/shared_marker.ex" || {
+		echo "SERVER_CACHE_PROJECT_ISOLATION:shared-server-B missed shared-v2 edit" >&2
+		return 1
+	}
+	grep -Fq '"shared-v2"' "$shared_a/out/shared_marker.ex" || {
+		echo "SERVER_CACHE_PROJECT_ISOLATION:shared-server-A missed shared-v2 edit" >&2
+		return 1
+	}
+	grep -Fq 'project-a:' "$shared_a/out/thing.ex" || {
+		echo "SERVER_CACHE_PROJECT_ISOLATION:shared-server-A leaked project-b Thing" >&2
+		return 1
+	}
+	if grep -Fq 'project-b:' "$shared_a/out/thing.ex"; then
+		echo "SERVER_CACHE_PROJECT_ISOLATION:shared-server-A still contains project-b Thing" >&2
+		return 1
+	fi
+
+	# An intervening --display request on a workspace switch (B -> A) must NOT
+	# consume the pending compiler cache reset; the following build of A must
+	# still record cache_filter_workspace_switched, match direct output, and
+	# restore warmth (0 built classes) on the subsequent no-edit build of A.
+	(cd "$shared_a" && "$HAXE_BIN" --connect "$SERVER_PORT" --cwd "$shared_a" compile.hxml -D elixir_output=out --display src/Main.hx@0@diagnostics </dev/null >/dev/null 2>&1 || true)
+	local after_display_a_log="$TMP_ROOT/shared-server-a-after-display.log"
+	(cd "$shared_a" && "$HAXE_BIN" --connect "$SERVER_PORT" --cwd "$shared_a" compile.hxml -D elixir_output=out </dev/null) >"$after_display_a_log"
+	grep -Fq '"cache_filter_workspace_switched"' "$after_display_a_log" || {
+		echo "SERVER_CACHE_PROJECT_ISOLATION:shared-server-A lost workspace reset after --display" >&2
+		return 1
+	}
+	compare_generated_output "$direct_shared_a_v2" "$shared_a/out" "shared-server-project-A-after-display"
+	local warm_a_log="$TMP_ROOT/shared-server-a-warm.log"
+	(cd "$shared_a" && "$HAXE_BIN" --connect "$SERVER_PORT" --cwd "$shared_a" compile.hxml -D elixir_output=out </dev/null) >"$warm_a_log"
+	local warm_a_built
+	warm_a_built="$(built_class_count "$warm_a_log")"
+	if [[ "$warm_a_built" != "0" ]]; then
+		echo "SERVER_CACHE_PROJECT_ISOLATION:shared-server-A-warm rebuilt $warm_a_built classes without an edit" >&2
+		return 1
+	fi
+
+	# An intervening JSON-RPC display/diagnostics request on a workspace switch
+	# (A -> B) types B's modules under the active workspace without reaching
+	# refuseStaleReuse; the first real build of B must succeed without falsely
+	# refusing B's own modules, still record cache_filter_workspace_switched,
+	# match direct output, and rebuild 0 classes on the next no-edit build.
+	local diag_b_request diag_b_log after_diag_b_log warm_b2_log warm_b2_built
+	diag_b_log="$TMP_ROOT/shared-server-b-jsonrpc-diag.log"
+	after_diag_b_log="$TMP_ROOT/shared-server-b-after-jsonrpc-diag.log"
+	warm_b2_log="$TMP_ROOT/shared-server-b-warm-after-diag.log"
+	diag_b_request="$(python3 - "$shared_b/src/Thing.hx" <<'PY'
+import json
+import os
+import sys
+
+print(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "display/diagnostics",
+                  "params": {"file": os.path.realpath(sys.argv[1])}}))
+PY
+)"
+	(cd "$shared_b" && "$HAXE_BIN" --connect "$SERVER_PORT" --cwd "$shared_b" compile.hxml -D elixir_output=out --display "$diag_b_request" </dev/null) >"$diag_b_log" 2>&1 || {
+		echo "SERVER_CACHE_PROJECT_ISOLATION:shared-server-B JSON-RPC diagnostics failed" >&2
+		sed -n '1,40p' "$diag_b_log" >&2
+		return 1
+	}
+	grep -Fq '"result"' "$diag_b_log" || {
+		echo "SERVER_CACHE_PROJECT_ISOLATION:shared-server-B JSON-RPC diagnostics gave no result" >&2
+		sed -n '1,40p' "$diag_b_log" >&2
+		return 1
+	}
+	(cd "$shared_b" && "$HAXE_BIN" --connect "$SERVER_PORT" --cwd "$shared_b" compile.hxml -D elixir_output=out </dev/null) >"$after_diag_b_log"
+	grep -Fq '"cache_filter_workspace_switched"' "$after_diag_b_log" || {
+		echo "SERVER_CACHE_PROJECT_ISOLATION:shared-server-B lost workspace reset after JSON-RPC diagnostics" >&2
+		return 1
+	}
+	compare_generated_output "$direct_shared_b_v2" "$shared_b/out" "shared-server-project-B-after-jsonrpc-diag"
+	(cd "$shared_b" && "$HAXE_BIN" --connect "$SERVER_PORT" --cwd "$shared_b" compile.hxml -D elixir_output=out </dev/null) >"$warm_b2_log"
+	warm_b2_built="$(built_class_count "$warm_b2_log")"
+	if [[ "$warm_b2_built" != "0" ]]; then
+		echo "SERVER_CACHE_PROJECT_ISOLATION:shared-server-B-warm-after-diag rebuilt $warm_b2_built classes without an edit" >&2
+		return 1
+	fi
+
+	# Reordering shared class paths to promote a directory ahead of another must
+	# invalidate shadowed modules without falsely refusing unshadowed modules in
+	# the promoted directory.
+	local promo_a="$TMP_ROOT/shared-promote-a"
+	local promo_b="$TMP_ROOT/shared-promote-b"
+	local promo_ws="$TMP_ROOT/shared-promote-ws"
+	local direct_promo_1="$TMP_ROOT/direct-shared-promote-1"
+	local direct_promo_2="$TMP_ROOT/direct-shared-promote-2"
+	mkdir -p "$promo_a" "$promo_b" "$promo_ws/src"
+	cat >"$promo_a/SharedOnly.hx" <<'EOF'
+class SharedOnly {
+	public static function id():String {
+		return "only-a";
+	}
+}
+EOF
+	cat >"$promo_a/Shadowed.hx" <<'EOF'
+class Shadowed {
+	public static function which():String {
+		return "from-a";
+	}
+}
+EOF
+	cat >"$promo_b/Shadowed.hx" <<'EOF'
+class Shadowed {
+	public static function which():String {
+		return "from-b";
+	}
+}
+EOF
+	cat >"$promo_ws/src/Main.hx" <<'EOF'
+class Main {
+	public static function main() {
+		trace(SharedOnly.id() + ":" + Shadowed.which());
+	}
+}
+EOF
+	write_project_hxml "$promo_ws"
+	(cd "$promo_ws" && "$HAXE_BIN" --connect "$SERVER_PORT" --cwd "$promo_ws" compile.hxml -cp ../shared-promote-a -cp ../shared-promote-b -D elixir_output=out </dev/null)
+	(cd "$promo_ws" && "$HAXE_BIN" compile.hxml -cp ../shared-promote-a -cp ../shared-promote-b -D "elixir_output=$direct_promo_1" </dev/null)
+	compare_generated_output "$direct_promo_1" "$promo_ws/out" "shared-server-classpath-order-1"
+	grep -Fq '"from-b"' "$promo_ws/out/shadowed.ex" || {
+		echo "SERVER_CACHE_PROJECT_ISOLATION:classpath-order-1 expected from-b" >&2
+		return 1
+	}
+	(cd "$promo_ws" && "$HAXE_BIN" --connect "$SERVER_PORT" --cwd "$promo_ws" compile.hxml -cp ../shared-promote-b -cp ../shared-promote-a -D elixir_output=out </dev/null)
+	(cd "$promo_ws" && "$HAXE_BIN" compile.hxml -cp ../shared-promote-b -cp ../shared-promote-a -D "elixir_output=$direct_promo_2" </dev/null)
+	compare_generated_output "$direct_promo_2" "$promo_ws/out" "shared-server-classpath-order-2"
+	grep -Fq '"from-a"' "$promo_ws/out/shadowed.ex" || {
+		echo "SERVER_CACHE_PROJECT_ISOLATION:classpath-order-2 expected from-a after promotion" >&2
+		return 1
+	}
+	echo "SERVER_CACHE_PROJECT_ISOLATION:shared-server-same-layout:PASS"
+
+	# Return primary server cleanly to the baseline project.
+	compile_server "$SERVER_OUTPUT"
+	compare_generated_output "$DIRECT_BASELINE" "$SERVER_OUTPUT" "cross-project-A-after-shared-server"
 }
 
 run_native_class_variant() {
