@@ -53,8 +53,8 @@ class Main {
 
 	static function testClassTracking():Void {
 		var calc = new Calculator(); // Line 54
-		calc.add(5); // Line 55
-		calc.multiply(2); // Line 56
+		calc = calc.add(5); // Line 55
+		calc = calc.multiply(2); // Line 56
 		trace('Calculator result: ${calc.getValue()}'); // Line 57
 	}
 }
@@ -69,12 +69,14 @@ class Calculator {
 		this.value = 0; // Line 68
 	} // Line 69
 
-	public function add(n:Int):Void { // Line 71
+	public function add(n:Int):Calculator { // Line 71
 		this.value += n; // Line 72
+		return this;
 	} // Line 73
 
-	public function multiply(factor:Int):Void { // Line 75
+	public function multiply(factor:Int):Calculator { // Line 75
 		this.value *= factor; // Line 76
+		return this;
 	} // Line 77
 
 	public function getValue():Int { // Line 79

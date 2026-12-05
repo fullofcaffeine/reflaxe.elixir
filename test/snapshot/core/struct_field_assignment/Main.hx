@@ -5,7 +5,7 @@ class TestStruct {
 		this.field = "";
 	}
 
-	public function write(value:Dynamic):Void {
+	public function write(value:Dynamic):TestStruct {
 		switch (Type.typeof(value)) {
 			case TNull:
 				this.field = this.field + "null";
@@ -14,12 +14,13 @@ class TestStruct {
 			default:
 				this.field = this.field + "other";
 		}
+		return this;
 	}
 }
 
 class Main {
 	static function main() {
 		var test = new TestStruct();
-		test.write(null);
+		test = test.write(null);
 	}
 }

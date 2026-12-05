@@ -98,6 +98,53 @@ class $main_type {
 HAXE
 }
 
+write_bad_this_write_source() {
+	local project="$1"
+	local main_type="$2"
+	cat >"$project/src/$main_type.hx" <<HAXE
+class Cursor {
+	var index:Int;
+	public function new() {
+		this.index = 0;
+	}
+	public function advance():Int {
+		this.index += 1;
+		return this.index;
+	}
+}
+class $main_type {
+	static function main():Void {
+		var c = new Cursor();
+		trace(c.advance());
+	}
+}
+HAXE
+}
+
+write_safe_this_write_source() {
+	local project="$1"
+	local main_type="$2"
+	cat >"$project/src/$main_type.hx" <<HAXE
+class Cursor {
+	public var index:Int;
+	public function new() {
+		this.index = 0;
+	}
+	public function advance():Cursor {
+		this.index += 1;
+		return this;
+	}
+}
+class $main_type {
+	static function main():Void {
+		var c = new Cursor();
+		c = c.advance();
+		trace(c.index);
+	}
+}
+HAXE
+}
+
 compile_success() {
 	local project="$1"
 	local label="$2"
@@ -111,6 +158,7 @@ compile_success() {
 compile_diagnostic() {
 	local project="$1"
 	local label="$2"
+	local expected="${3:-Reflaxe.Elixir cannot preserve this shared Array mutation.}"
 	local log="$TMP_ROOT/$label.log"
 	if "$TIMEOUT" --secs 120 --cwd "$project" -- "$HAXE_BIN" --connect "$SERVER_PORT" compile.hxml >"$log" 2>&1; then
 		echo "[reference-diagnostic-server] expected the diagnostic for $label" >&2
@@ -118,7 +166,7 @@ compile_diagnostic() {
 	fi
 
 	local count
-	count="$(grep -Fc 'Reflaxe.Elixir cannot preserve this shared Array mutation.' "$log" || true)"
+	count="$(grep -Fc "$expected" "$log" || true)"
 	if [[ "$count" -ne 1 ]]; then
 		echo "[reference-diagnostic-server] expected one diagnostic for $label, found $count" >&2
 		sed -n '1,120p' "$log" >&2
@@ -174,5 +222,9 @@ compile_diagnostic "$PROJECT_A" "project-a-bad"
 write_safe_source "$PROJECT_A"
 compile_success "$PROJECT_A" "project-a-safe-2"
 compile_diagnostic "$PROJECT_B" "project-b-bad"
+write_bad_this_write_source "$PROJECT_A" "Main"
+compile_diagnostic "$PROJECT_A" "project-a-bad-this-write" 'Reflaxe.Elixir cannot preserve this write to `this.index` in `Cursor.advance`.'
+write_safe_this_write_source "$PROJECT_A" "Main"
+compile_success "$PROJECT_A" "project-a-safe-this-write"
 
 echo "[reference-diagnostic-server] safe -> bad -> safe and cross-root checks passed on one Haxe server"
