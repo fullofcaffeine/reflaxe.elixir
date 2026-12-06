@@ -21,7 +21,6 @@ p04_scopes COMPILE-FAIL:elixir haxe.elixir.codex-rrsr item 2: throw in a compreh
 p05_names DIFF haxe.elixir.codex-rrsr item 1: user local g_acc read in a nested comprehension is hidden by the reducer parameter; ArithmeticError, later lines missing
 p13_closures DIFF haxe.elixir.codex-rrsr item 5: iter_capture, mutation of a captured local inside Lambda.iter is lost
 p16_valueblocks DIFF haxe.elixir.codex-rrsr item 3: try_in_loop, a throw inside a nested loop loses earlier pushes
-p19_iife DIFF haxe.elixir.codex-rrsr item 4: iife_side_out and iife_side, a side effect inside a nested value expression is lost
 q02_exits DIFF haxe.elixir.codex-rrsr item 3: thr_boom, a throw inside a nested while inside try loses earlier pushes (also wrong with the local renamed from g)
 q03_scopes DIFF haxe.elixir.codex-rrsr item 5: closure and closureInFor, pushes made inside a closure are lost (also wrong with the local renamed from g)
 r17_keys_loop_stale DIFF haxe.elixir.codex-tvfb a map-keys iterator read again after its loop (resume, drain, pass on, hasNext, or named anywhere in raw Elixir), or a loop that does not advance once per step, keeps the iterator protocol on the keys list and throws; inside a closure only same-name loops are rewritten, because a closure write to a captured local can be lost (codex-rrsr item 5); none of these may give a wrong value
