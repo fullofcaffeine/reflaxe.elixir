@@ -1,0 +1,1 @@
+Main.hx:146: characters 3-27 : Reflaxe.Elixir cannot preserve this write to `this.index` in `Cursor.parseLiteral`. Elixir structs are immutable, so this update would be discarded before reaching the caller. Pass state explicitly and return the updated value (or return `this` from a fluent method). Full mutable object state is tracked by the managed-reference work.

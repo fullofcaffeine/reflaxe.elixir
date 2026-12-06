@@ -61,12 +61,23 @@ import haxe.macro.TypedExprTools;
  *     bindings, so reads after it ends are safe), or
  *   - anywhere inside a loop that contains the inner declaration but not the outer
  *     declaration: the next iteration reads the outer local again.
- * - A variable that the loop or switch lowering binds as an Elixir `fn` argument or a
- *   clause pattern is never renamed, because Elixir already scopes it: the element of
- *   a `for` loop or comprehension (`var x = _g1[_g]`), the index of a range loop
- *   (`var i = _g++`), an iterator element (`var x = it.next()` as the first statement of
- *   `while (it.hasNext())`), a key or value of a key-value loop (`var k = _g1.key`),
- *   and a match binder (`var value = _g1`). See `isLoweredBinderInit`.
+ * - A variable that loop lowering binds as an Elixir `fn` argument is never renamed,
+ *   because Elixir already scopes it: the element of a `for` loop or comprehension
+ *   (`var x = _g1[_g]`), the index of a range loop (`var i = _g++`), an iterator element
+ *   (`var x = it.next()` as the first statement of `while (it.hasNext())`), and a key or
+ *   value of a key-value loop (`var k = _g1.key`). See `isLoweredBinderInit`.
+ * - A match binder (`var value = _g1`, `HaxeTempLocals.isMatchBinderInit`) inside a
+ *   `TSwitch` arm keeps its name when Elixir's `case` clause keeps it scoped away from
+ *   reads of the outer variable (sibling arms, or code after a switch without early exits,
+ *   where `ControlFlowStateHoistTransforms` preserves outer updates). It is renamed when:
+ *   - the outer local is referenced later in the same switch arm (e.g. a guarded fallback),
+ *   - the enclosing switch contains an early exit (`return`, or `break`/`continue` for
+ *     its enclosing loop) or sits on the normal-result tail of an assignment whose RHS
+ *     contains an early exit, so `EarlyReturnIfElseTransforms` can move statements after
+ *     the switch into the arm, or
+ *   - an enclosing loop repeats around the switch without containing the outer local.
+ *   A match binder outside a `TSwitch` (such as an array/object/single-constructor match
+ *   desugared into `TIf` or `TBlock`) is treated as an ordinary `var`.
  * - A loop variable `var k = k.next()` always has the Elixir name of its iterator `k`,
  *   which Haxe names after the loop variable: when the iterator is renamed, the loop
  *   variable gets the same new name, because the loop lowering matches the
@@ -75,10 +86,10 @@ import haxe.macro.TypedExprTools;
  *   renamed (`HaxeTempLocals.isSourceLocal`): the program's own locals and the locals
  *   of inlined functions. Haxe temps (a backtick name or a backtick `@:realPath`,
  *   `_g`, `g1`) keep their names, because many passes recognise temps by name, and
- *   program locals with temp names are already unique after `HaxeTempLocals`.
+ *   program locals with temp names are handled by `HaxeTempLocals`.
  *   Function arguments and `catch` variables bind in their own Elixir clause and keep
  *   their names; `ControlFlowStateHoistTransforms` already keeps an outer value that
- *   a case clause binder hides.
+ *   an ordinary case clause binder hides.
  * - The copy keeps the TVar ID, so ID-keyed tracking is unchanged.
  *
  * EXAMPLES
@@ -162,7 +173,7 @@ class ShadowedLocals {
 			if (loopVariables != null)
 				for (loopVariable in loopVariables)
 					end = end > scan.liveEnd(loopVariable.id) ? end : scan.liveEnd(loopVariable.id);
-			final key = ElixirNaming.toVarName(v.name);
+			final key = ElixirNaming.toVarName(shadowBaseName(v));
 			var group = groups.get(key);
 			if (group == null) {
 				group = [];
@@ -211,9 +222,10 @@ class ShadowedLocals {
 					break;
 				}
 			if (slot == null) {
-				var name = shadowName(shadow.v.name, nextIndex++);
+				final baseName = shadowBaseName(shadow.v);
+				var name = shadowName(baseName, nextIndex++);
 				while (usedNames.exists(ElixirNaming.toVarName(name)))
-					name = shadowName(shadow.v.name, nextIndex++);
+					name = shadowName(baseName, nextIndex++);
 				usedNames.set(ElixirNaming.toVarName(name), true);
 				slot = {name: name, end: shadow.end};
 				slots.push(slot);
@@ -250,12 +262,16 @@ class ShadowedLocals {
 	static final SHADOW_LETTERS = "bcefgijklmnopqrtuvwz";
 
 	/**
-	 * Returns true when `init` is the value that a loop or switch lowering binds as an
-	 * Elixir `fn` argument or clause pattern, not as a `=` statement: `_g1[_g]` (the
-	 * element of a `for` loop or comprehension), `_g++` (a range index), `_g1.key` and
-	 * `_g1.value` (a key-value loop), and a match binder's value (`_g1`, an enum
-	 * parameter). Elixir already scopes such a binding, so renaming it is unnecessary,
-	 * and the lowering may not carry the new name to every read.
+	 * Returns true when `init` is the value that loop lowering binds as an Elixir `fn`
+	 * argument, not as a `=` statement: `_g1[_g]` (the element of a `for` loop or
+	 * comprehension), `_g++` (a range index), and `_g1.key` / `_g1.value` (a key-value
+	 * loop). Elixir already scopes such a binding, so renaming it is unnecessary, and
+	 * the lowering may not carry the new name to every read.
+	 *
+	 * Match binders (`HaxeTempLocals.isMatchBinderInit`) are handled selectively in
+	 * `ShadowScan.isReadAfter`: kept when Elixir's `case` isolates them, renamed when
+	 * early-return continuation movement, same-arm guarded fallback, or loop lowering
+	 * exposes them to outer references.
 	 *
 	 * An iterator element `var x = it.next()` counts only in the loop shape, which
 	 * `ShadowScan` checks: the first statement of `while (it.hasNext())`. Elsewhere,
@@ -277,8 +293,89 @@ class ShadowedLocals {
 			case TField({expr: TLocal(entry)}, FInstance(_, _, cf)) if (HaxeTempLocals.isTemp(entry)
 				&& (cf.get().name == "key" || cf.get().name == "value")):
 				true;
-			default: HaxeTempLocals.isMatchBinderInit(init);
+			default: false;
 		};
+	}
+
+	/**
+	 * Returns true when `init` creates a fresh collection accumulator for a Haxe
+	 * comprehension (`[]` or a new `haxe.ds.*Map()`). Unlike loop counters and
+	 * switch temps, inner comprehension accumulators can be safely renamed when
+	 * they shadow an outer live local with the same Elixir name.
+	 */
+	public static function isTempAccumulatorInit(init:Null<TypedExpr>):Bool {
+		if (init == null)
+			return false;
+		return switch (init.expr) {
+			case TParenthesis(inner) | TMeta(_, inner) | TCast(inner, _):
+				isTempAccumulatorInit(inner);
+			case TArrayDecl(values) if (values.length == 0):
+				true;
+			case TNew(c, _, args) if (args.length == 0):
+				isEmptyMapClass(c.get());
+			case TCall({expr: TField(_, FStatic(c, cf))}, args) if (args.length == 0):
+				final cls = c.get();
+				final field = cf.get();
+				cls != null
+				&& field != null
+				&& field.name == "_new"
+				&& (isEmptyMapClass(cls)
+					|| (cls.pack != null && cls.pack.length == 2 && cls.pack[0] == "haxe" && cls.pack[1] == "ds" && cls.name == "Map_Impl_"));
+			case TIf(_, thenExpr, elseExpr): isMapType(init.t) && (isTempAccumulatorInit(thenExpr) || isTempAccumulatorInit(elseExpr));
+			case TBlock(stmts) if (stmts != null && stmts.length > 0):
+				if (stmts.length == 1)
+					return isTempAccumulatorInit(stmts[0]);
+				if (!isMapType(init.t))
+					return false;
+				for (stmt in stmts) {
+					switch (stmt.expr) {
+						case TVar(_, rhs) if (isTempAccumulatorInit(rhs)):
+							return true;
+						default:
+							if (isTempAccumulatorInit(stmt)) return true;
+					}
+				}
+				false;
+			default:
+				false;
+		};
+	}
+
+	static function isEmptyMapClass(cls:Null<haxe.macro.Type.ClassType>):Bool {
+		if (cls == null || cls.pack == null)
+			return false;
+		if (cls.pack.length == 0 && cls.name == "Map")
+			return true;
+		return cls.pack.length == 2
+			&& cls.pack[0] == "haxe"
+			&& cls.pack[1] == "ds"
+			&& (cls.name == "StringMap" || cls.name == "IntMap" || cls.name == "ObjectMap" || cls.name == "EnumValueMap" || cls.name == "Map");
+	}
+
+	static function isMapType(t:Null<haxe.macro.Type>):Bool {
+		if (t == null)
+			return false;
+		return switch (haxe.macro.TypeTools.follow(t)) {
+			case TInst(c, _): final cls = c.get(); isEmptyMapClass(cls) || (cls != null && cls.pack != null && cls.pack.length == 1
+					&& cls.pack[0] == "haxe" && cls.name == "IMap") || (cls != null && cls.pack != null && cls.pack.length == 2 && cls.pack[0] == "haxe"
+					&& cls.pack[1] == "Constraints" && cls.name == "IMap");
+			case TAbstract(a, _): final abs = a.get(); abs != null && abs.name == "Map" && (abs.pack == null
+					|| abs.pack.length == 0
+					|| (abs.pack.length == 2 && abs.pack[0] == "haxe" && abs.pack[1] == "ds"));
+			default:
+				false;
+		};
+	}
+
+	static function shadowBaseName(v:TVar):String {
+		var base = v.name;
+		if (!HaxeTempLocals.isSourceLocal(v)) {
+			while (StringTools.startsWith(base, "_"))
+				base = base.substr(1);
+			if (base.length == 0)
+				base = "g";
+		}
+		return base;
 	}
 
 	static final SHADOW_SUFFIX = "_shadow";
@@ -305,6 +402,17 @@ private typedef PositionRange = {
 	var end:Int;
 }
 
+/**
+ * Walk range and early-exit summary for one `TSwitch`. `end` and `hasEarlyExit`
+ * are finalized as the walk completes the switch.
+ */
+private typedef SwitchScope = {
+	var start:Int;
+	var end:Int;
+	var hasEarlyExit:Bool;
+	final enclosingLoop:Null<PositionRange>;
+}
+
 /** A shadow that gets a new name, live from walk position `start` to `end`. */
 private typedef ShadowInterval = {
 	final v:TVar;
@@ -323,6 +431,8 @@ private typedef ShadowPair = {
 	final outerDeclaredAt:Int;
 	final enclosingFunction:PositionRange;
 	final enclosingLoops:Array<PositionRange>;
+	final matchSwitch:Null<SwitchScope>;
+	final matchArm:Null<PositionRange>;
 }
 
 /**
@@ -341,6 +451,9 @@ private class ShadowScan {
 	final references = new Map<Int, Array<Int>>();
 	final loops:Array<PositionRange> = [];
 	final functions:Array<PositionRange> = [];
+	final switches:Array<SwitchScope> = [];
+	final switchArms:Array<PositionRange> = [];
+	final recordedSwitches:Array<{expr:TypedExpr, scope:SwitchScope}> = [];
 
 	/** Every open loop, also across local functions: a closure made in a loop is made again. */
 	final allLoops:Array<PositionRange> = [];
@@ -351,7 +464,12 @@ private class ShadowScan {
 	/** IDs of `var x = it.next()` declared as the first statement of `while (it.hasNext())`. */
 	final iteratorElements = new Map<Int, Bool>();
 
+	/** IDs of Haxe temp collection accumulators (`var g = []` or `new Map()`). */
+	final tempAccumulators = new Map<Int, Bool>();
+
 	var position = 0;
+	var returnCount = 0;
+	var loopExitCount = 0;
 
 	public function new() {
 		functions.push({start: 0, end: 0x3FFFFFFF});
@@ -370,33 +488,61 @@ private class ShadowScan {
 	 * (a `var`), it first pairs `v` with each open local of the same Elixir name,
 	 * except `iterator` when `v` is the loop variable `iterator.next()`.
 	 */
-	public function declare(v:Null<TVar>, canRename:Bool, ?iterator:TVar):Void {
+	public function declare(v:Null<TVar>, canRename:Bool, ?iterator:TVar, ?matchSwitch:SwitchScope, ?matchArm:PositionRange,
+			isTempAccumulator:Bool = false):Void {
 		if (v == null || v.name == null)
 			return;
 		position++;
 		final name = ElixirNaming.toVarName(v.name);
 		usedNames.set(name, true);
 		declaredAt.set(v.id, position);
-		if (canRename && HaxeTempLocals.isSourceLocal(v) && !HaxeTempLocals.hasTempName(v)) {
+		if (isTempAccumulator)
+			tempAccumulators.set(v.id, true);
+		final canRenameLocal = canRename && ((HaxeTempLocals.isSourceLocal(v) && !HaxeTempLocals.hasTempName(v)) || isTempAccumulator);
+		if (canRenameLocal) {
+			final keys:Array<String> = [name];
+			if (isTempAccumulator) {
+				var stripped = name;
+				while (StringTools.startsWith(stripped, "_"))
+					stripped = stripped.substr(1);
+				if (stripped.length > 0) {
+					if (keys.indexOf(stripped) == -1)
+						keys.push(stripped);
+					final underscored = "_" + stripped;
+					if (keys.indexOf(underscored) == -1)
+						keys.push(underscored);
+				}
+			}
+			final seenOuters = new Map<Int, Bool>();
 			for (scope in scopes) {
-				final outers = scope.get(name);
-				if (outers == null)
-					continue;
-				for (outer in outers) {
-					// `for (k in m.keys())`: Haxe names the iterator after the loop variable
-					// (`var k = m.keys(); while (k.hasNext()) { var k = k.next(); ... }`).
-					// The pair keeps one name, as in `HaxeTempLocals`, because the loop
-					// lowering matches the `k = k.next()` shape by name.
-					if (outer.id == v.id || (iterator != null && iterator.id == outer.id))
+				for (lookupKey in keys) {
+					final outers = scope.get(lookupKey);
+					if (outers == null)
 						continue;
-					pairs.push({
-						inner: v,
-						outer: outer,
-						declaredAt: position,
-						outerDeclaredAt: declaredAt.exists(outer.id) ? declaredAt.get(outer.id) : 0,
-						enclosingFunction: functions[functions.length - 1],
-						enclosingLoops: loops.copy()
-					});
+					for (outer in outers) {
+						// `for (k in m.keys())`: Haxe names the iterator after the loop variable
+						// (`var k = m.keys(); while (k.hasNext()) { var k = k.next(); ... }`).
+						// The pair keeps one name, as in `HaxeTempLocals`, because the loop
+						// lowering matches the `k = k.next()` shape by name.
+						if (outer.id == v.id || seenOuters.exists(outer.id) || (iterator != null && iterator.id == outer.id))
+							continue;
+						// A comprehension accumulator temp (`var g = []` / `new Map()`) only needs
+						// shadowing protection against an enclosing accumulator temp or source local,
+						// not against an unrelated switch scrutinee or discarded loop counter temp.
+						if (isTempAccumulator && !tempAccumulators.exists(outer.id) && !HaxeTempLocals.isSourceLocal(outer))
+							continue;
+						seenOuters.set(outer.id, true);
+						pairs.push({
+							inner: v,
+							outer: outer,
+							declaredAt: position,
+							outerDeclaredAt: declaredAt.exists(outer.id) ? declaredAt.get(outer.id) : 0,
+							enclosingFunction: functions[functions.length - 1],
+							enclosingLoops: loops.copy(),
+							matchSwitch: matchSwitch,
+							matchArm: matchArm
+						});
+					}
 				}
 			}
 		}
@@ -431,17 +577,29 @@ private class ShadowScan {
 	}
 
 	/**
-	 * Returns true when the outer local of `pair` is referenced after the inner
-	 * declaration in the same Elixir function, or inside a loop around the inner
-	 * declaration that does not also contain the outer declaration.
+	 * Returns true when the outer local of `pair` is referenced in a position that the
+	 * inner declaration can shadow in Elixir:
+	 * - for an ordinary `var`, any position after `declaredAt` in the same Elixir
+	 *   function, or anywhere inside a loop around the inner declaration that does not
+	 *   also contain the outer declaration;
+	 * - for a match binder inside a `TSwitch` arm, later in the same arm (e.g. a guarded
+	 *   fallback), after the switch when the switch contains an early exit (so
+	 *   `EarlyReturnIfElseTransforms` can move code after the switch into the arm), or
+	 *   inside an enclosing loop that does not contain the outer declaration.
 	 */
 	public function isReadAfter(pair:ShadowPair):Bool {
 		final positions = references.get(pair.outer.id);
 		if (positions == null)
 			return false;
 		for (at in positions) {
-			if (at > pair.declaredAt && at <= pair.enclosingFunction.end)
+			if (pair.matchSwitch != null) {
+				if (pair.matchArm != null && at > pair.declaredAt && at <= pair.matchArm.end)
+					return true;
+				if (pair.matchSwitch.hasEarlyExit && at > pair.matchSwitch.end && at <= pair.enclosingFunction.end)
+					return true;
+			} else if (at > pair.declaredAt && at <= pair.enclosingFunction.end) {
 				return true;
+			}
 			for (loop in pair.enclosingLoops)
 				if (pair.outerDeclaredAt < loop.start && at >= loop.start && at <= loop.end)
 					return true;
@@ -459,6 +617,42 @@ private class ShadowScan {
 		final head = HaxeTempLocals.iteratorLoopHead(cond, body);
 		if (head != null)
 			iteratorElements.set(head.element.id, true);
+	}
+
+	/**
+	 * Marks every `TSwitch` reachable along the normal-result tail of `rhs`
+	 * (`TParenthesis`/`TMeta`/`TCast`, last expression of `TBlock`, both branches of `TIf`,
+	 * and all arm tails of `TSwitch`) as `hasEarlyExit = true`.
+	 *
+	 * Mirrors `EarlyReturnIfElseTransforms.bindNormalResult`: when an assignment RHS
+	 * contains an early exit, the continuation after the assignment is distributed into
+	 * every normal-result branch leaf of `rhs`, including inner switches that contain no
+	 * early exit of their own.
+	 */
+	function markNormalResultTailSwitches(rhs:Null<TypedExpr>, fromIndex:Int):Void {
+		if (rhs == null || fromIndex >= recordedSwitches.length)
+			return;
+		switch (rhs.expr) {
+			case TParenthesis(inner) | TMeta(_, inner) | TCast(inner, _):
+				markNormalResultTailSwitches(inner, fromIndex);
+			case TBlock(exprs) if (exprs != null && exprs.length > 0):
+				markNormalResultTailSwitches(exprs[exprs.length - 1], fromIndex);
+			case TIf(_, eif, eelse):
+				markNormalResultTailSwitches(eif, fromIndex);
+				if (eelse != null)
+					markNormalResultTailSwitches(eelse, fromIndex);
+			case TSwitch(_, cases, edef):
+				for (idx in fromIndex...recordedSwitches.length)
+					if (recordedSwitches[idx].expr == rhs) {
+						recordedSwitches[idx].scope.hasEarlyExit = true;
+						break;
+					}
+				for (c in cases)
+					markNormalResultTailSwitches(c.expr, fromIndex);
+				if (edef != null)
+					markNormalResultTailSwitches(edef, fromIndex);
+			default:
+		}
 	}
 
 	public function walk(e:TypedExpr):Void {
@@ -485,23 +679,95 @@ private class ShadowScan {
 				}
 				reads.push({at: position, loop: outermost});
 			case TVar(v, init):
-				if (init != null)
+				if (init != null) {
+					final returnsBefore = returnCount;
+					final loopExitsBefore = loopExitCount;
+					final switchesBefore = recordedSwitches.length;
 					walk(init);
-				// A loop element, range index, iterator element or match binder binds as an
-				// Elixir fn argument or clause pattern and keeps its name.
+					if (returnCount > returnsBefore || loopExitCount > loopExitsBefore)
+						markNormalResultTailSwitches(init, switchesBefore);
+				}
+				// A loop element, range index or iterator element binds as an Elixir fn
+				// argument and keeps its name. A match binder inside a `TSwitch` arm is
+				// tracked with its enclosing switch and arm so `isReadAfter` renames it
+				// only when Elixir's `case` scope does not isolate it.
 				final iterator = v != null && iteratorElements.exists(v.id) ? HaxeTempLocals.iteratorOfNextCall(init) : null;
 				if (iterator != null && iterator.name == v.name)
 					loopVariables.push({loopVariable: v, iterator: iterator});
-				declare(v, iterator == null && !ShadowedLocals.isLoweredBinderInit(init), iterator);
+				final isMatchBinder = HaxeTempLocals.isMatchBinderInit(init);
+				final matchSwitch = isMatchBinder && switches.length > 0 ? switches[switches.length - 1] : null;
+				final matchArm = isMatchBinder && switchArms.length > 0 ? switchArms[switchArms.length - 1] : null;
+				final isTempAcc = HaxeTempLocals.isTemp(v) && ShadowedLocals.isTempAccumulatorInit(init);
+				declare(v, iterator == null && !ShadowedLocals.isLoweredBinderInit(init), iterator, matchSwitch, matchArm, isTempAcc);
+			case TBinop(OpAssign, lhs, rhs):
+				walk(lhs);
+				final returnsBefore = returnCount;
+				final loopExitsBefore = loopExitCount;
+				final switchesBefore = recordedSwitches.length;
+				walk(rhs);
+				if (returnCount > returnsBefore || loopExitCount > loopExitsBefore)
+					markNormalResultTailSwitches(rhs, switchesBefore);
 			case TBlock(exprs):
 				openScope();
 				for (child in exprs)
 					walk(child);
 				closeScope();
+			case TSwitch(subject, cases, edef):
+				walk(subject);
+				final sw:SwitchScope = {
+					start: position,
+					end: position,
+					hasEarlyExit: false,
+					enclosingLoop: loops.length > 0 ? loops[loops.length - 1] : null
+				};
+				recordedSwitches.push({expr: e, scope: sw});
+				switches.push(sw);
+				for (c in cases) {
+					for (val in c.values)
+						walk(val);
+					final arm:PositionRange = {start: position + 1, end: position};
+					switchArms.push(arm);
+					openScope();
+					walk(c.expr);
+					closeScope();
+					arm.end = position;
+					switchArms.pop();
+				}
+				if (edef != null) {
+					final arm:PositionRange = {start: position + 1, end: position};
+					switchArms.push(arm);
+					openScope();
+					walk(edef);
+					closeScope();
+					arm.end = position;
+					switchArms.pop();
+				}
+				sw.end = position;
+				switches.pop();
+			case TReturn(ret):
+				returnCount++;
+				for (sw in switches)
+					sw.hasEarlyExit = true;
+				if (ret != null)
+					walk(ret);
+			case TBreak | TContinue:
+				final innermostLoop = loops.length > 0 ? loops[loops.length - 1] : null;
+				if (innermostLoop != null) {
+					loopExitCount++;
+					for (sw in switches)
+						if (sw.enclosingLoop == innermostLoop)
+							sw.hasEarlyExit = true;
+				}
 			case TFunction(fn):
 				final range = {start: position, end: position};
 				functions.push(range);
 				final outerLoops = loops.splice(0, loops.length);
+				final outerSwitches = switches.splice(0, switches.length);
+				final outerSwitchArms = switchArms.splice(0, switchArms.length);
+				final outerReturnCount = returnCount;
+				final outerLoopExitCount = loopExitCount;
+				returnCount = 0;
+				loopExitCount = 0;
 				openScope();
 				for (arg in fn.args) {
 					if (arg.value != null)
@@ -510,6 +776,12 @@ private class ShadowScan {
 				}
 				walk(fn.expr);
 				closeScope();
+				returnCount = outerReturnCount;
+				loopExitCount = outerLoopExitCount;
+				for (arm in outerSwitchArms)
+					switchArms.push(arm);
+				for (sw in outerSwitches)
+					switches.push(sw);
 				for (loop in outerLoops)
 					loops.push(loop);
 				functions.pop();
@@ -519,8 +791,11 @@ private class ShadowScan {
 				final range = {start: position, end: position};
 				loops.push(range);
 				allLoops.push(range);
+				final outerLoopExitCount = loopExitCount;
+				loopExitCount = 0;
 				walk(cond);
 				walk(body);
+				loopExitCount = outerLoopExitCount;
 				allLoops.pop();
 				loops.pop();
 				range.end = position;
@@ -529,10 +804,13 @@ private class ShadowScan {
 				final range = {start: position + 1, end: position};
 				loops.push(range);
 				allLoops.push(range);
+				final outerLoopExitCount = loopExitCount;
+				loopExitCount = 0;
 				openScope();
 				declare(v, false);
 				walk(body);
 				closeScope();
+				loopExitCount = outerLoopExitCount;
 				allLoops.pop();
 				loops.pop();
 				range.end = position;

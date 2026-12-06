@@ -23,12 +23,8 @@ defmodule Main do
     j = 0
     {_j} = Enum.reduce_while(Stream.iterate(0, fn n -> n + 1 end), {j}, fn _, {acc_j} ->
       try do
-        if (acc_j < 3) do
-          acc_j = acc_j + 1
-          {:cont, {acc_j}}
-        else
-          {:halt, {acc_j}}
-        end
+        acc_j = acc_j + 1
+        if (acc_j < 3), do: {:cont, {acc_j}}, else: {:halt, {acc_j}}
       catch
         :throw, {:break, break_state} ->
           {:halt, break_state}
@@ -172,15 +168,11 @@ defmodule Main do
     x = 0
     {_x} = Enum.reduce_while(Stream.iterate(0, fn n -> n + 1 end), {x}, fn _, {acc_x} ->
       try do
-        if (acc_x < 10) do
-          acc_x = acc_x + 1
-          if (acc_x == 5) do
-            throw({:break, {acc_x}})
-          end
-          {:cont, {acc_x}}
-        else
-          {:halt, {acc_x}}
+        acc_x = acc_x + 1
+        if (acc_x == 5) do
+          throw({:break, {acc_x}})
         end
+        if (acc_x < 10), do: {:cont, {acc_x}}, else: {:halt, {acc_x}}
       catch
         :throw, {:break, break_state} ->
           {:halt, break_state}

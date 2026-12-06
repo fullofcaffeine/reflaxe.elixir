@@ -116,12 +116,8 @@ defmodule Main do
     m = 0
     {_m} = Enum.reduce_while(Stream.iterate(0, fn n -> n + 1 end), {m}, fn _, {acc_m} ->
       try do
-        if (acc_m < 3) do
-          acc_m = acc_m + 1
-          {:cont, {acc_m}}
-        else
-          {:halt, {acc_m}}
-        end
+        acc_m = acc_m + 1
+        if (acc_m < 3), do: {:cont, {acc_m}}, else: {:halt, {acc_m}}
       catch
         :throw, {:break, break_state} ->
           {:halt, break_state}

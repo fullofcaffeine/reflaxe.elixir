@@ -202,9 +202,9 @@ class UserLive {
 	var changeset:Dynamic = null;
 
 	function mount(params:Dynamic, session:Dynamic, socket:Dynamic):Dynamic {
-		users = Accounts.list_users();
+		var loadedUsers = Accounts.list_users();
 		return {
-			ok: true,
+			ok: loadedUsers != null,
 			socket: socket
 		};
 	}

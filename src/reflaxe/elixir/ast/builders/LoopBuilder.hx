@@ -2786,20 +2786,20 @@ class LoopBuilder {
 		// NOTE
 		// - We intentionally prefer Enum.* over `for ... do:` comprehensions here.
 		//   Comprehensions introduce a new scope and will not update outer bindings.
-		if (context.isFeatureEnabled("loop_builder_enabled")) {
+		if (normalWhile && context.isFeatureEnabled("loop_builder_enabled")) {
 			var desugaredRange = buildDesugaredForRangeLoop(econd, e, context, toElixirVarName);
 			if (desugaredRange != null)
 				return desugaredRange;
 		}
 
-		var persistentIteratorPattern = detectPersistentIteratorWhilePattern(econd, e);
+		var persistentIteratorPattern = normalWhile ? detectPersistentIteratorWhilePattern(econd, e) : null;
 		if (persistentIteratorPattern != null)
 			return buildPersistentIteratorWhileLoop(persistentIteratorPattern, context, toElixirVarName);
 
 		// Detect `for (item in array)` desugared to an indexed while loop:
 		//   g = 0; while (g < array.length) { var item = array[g]; g++; <userCode> }
 		// and rewrite to Enum.each/Enum.reduce(array, ...).
-		var forInArrayPattern = detectForInArrayPattern(econd, e);
+		var forInArrayPattern = normalWhile ? detectForInArrayPattern(econd, e) : null;
 		if (forInArrayPattern != null) {
 			var arrayExpr = buildExpression(forInArrayPattern.arrayExpr);
 			var binderName = toElixirVarName(forInArrayPattern.elementVarName);
@@ -2879,17 +2879,17 @@ class LoopBuilder {
 				makeAST(ETuple(makeTupleVars([for (m in mutatedList) m.accName])));
 			};
 
-			// Temporarily remap mutated outer vars to accumulator names while compiling the reducer body.
+			// Temporarily remap mutated outer vars by TVar.id to accumulator names while compiling the reducer body.
+			// Never key by originalName: inner comprehensions or shadowed locals can share the same spelling (e.g. `g`)
+			// with a different TVar.id and must not inherit the outer reducer's accumulator binding.
 			var savedMappings:Array<{key:String, had:Bool, value:Null<String>}> = [];
 			if (compilationContext != null) {
 				for (m in mutatedList) {
 					var idKey = Std.string(m.id);
-					for (k in [idKey, m.originalName]) {
-						var had = compilationContext.tempVarRenameMap.exists(k);
-						var old = had ? compilationContext.tempVarRenameMap.get(k) : null;
-						savedMappings.push({key: k, had: had, value: old});
-						compilationContext.tempVarRenameMap.set(k, m.accName);
-					}
+					var had = compilationContext.tempVarRenameMap.exists(idKey);
+					var old = had ? compilationContext.tempVarRenameMap.get(idKey) : null;
+					savedMappings.push({key: idKey, had: had, value: old});
+					compilationContext.tempVarRenameMap.set(idKey, m.accName);
 				}
 			}
 			if (bodyContainsLoopControl && compilationContext != null && compilationContext.loopControlStateStack != null) {
@@ -2954,7 +2954,7 @@ class LoopBuilder {
 		}
 
 		// Check for array iteration patterns
-		var arrayPattern = detectArrayIterationPattern(econd, e);
+		var arrayPattern = normalWhile ? detectArrayIterationPattern(econd, e) : null;
 		if (arrayPattern != null) {
 			return generateIdiomaticEnumCall(arrayPattern.arrayRef, arrayPattern.operation, e, context, toElixirVarName);
 		}
@@ -3629,17 +3629,16 @@ class LoopBuilder {
 			makeAST(ETuple(makeTupleVars([for (m in mutatedList) m.accName])));
 		};
 
-		// Temporarily remap mutated outer vars to accumulator names while compiling the reducer body.
+		// Temporarily remap mutated outer vars by TVar.id to accumulator names while compiling the reducer body.
+		// Never key by originalName so same-named inner locals/comprehensions stay isolated.
 		var savedMappings:Array<{key:String, had:Bool, value:Null<String>}> = [];
 		if (compilationContext != null) {
 			for (m in mutatedList) {
 				var idKey = Std.string(m.id);
-				for (k in [idKey, m.originalName]) {
-					var had = compilationContext.tempVarRenameMap.exists(k);
-					var old = had ? compilationContext.tempVarRenameMap.get(k) : null;
-					savedMappings.push({key: k, had: had, value: old});
-					compilationContext.tempVarRenameMap.set(k, m.accName);
-				}
+				var had = compilationContext.tempVarRenameMap.exists(idKey);
+				var old = had ? compilationContext.tempVarRenameMap.get(idKey) : null;
+				savedMappings.push({key: idKey, had: had, value: old});
+				compilationContext.tempVarRenameMap.set(idKey, m.accName);
 			}
 		}
 		if (bodyContainsLoopControl && compilationContext != null && compilationContext.loopControlStateStack != null) {
@@ -4102,7 +4101,6 @@ class LoopBuilder {
 			saveAndSet(Std.string(pattern.iteratorVar.id), iteratorAccName);
 			for (entry in mutatedEntries) {
 				saveAndSet(Std.string(entry.id), entry.accName);
-				saveAndSet(entry.originalName, entry.accName);
 			}
 			if (compilationContext.loopControlStateStack != null) {
 				var stateNames = [for (entry in stateEntries) entry.accName];
@@ -4291,7 +4289,72 @@ class LoopBuilder {
 	}
 
 	/**
-	 * Uses the collection-loop return protocol for general while loops.
+	 * Catch only `break` carriers at the outer boundary of a `do-while` loop whose
+	 * body handles `continue` locally so the post-condition still runs.
+	 */
+	static function wrapBreakControlTry(body:ElixirAST, currentAcc:ElixirAST, ?wrapState:ElixirAST->ElixirAST):ElixirAST {
+		final state = wrapState != null ? wrapState : (value->value);
+		var breakAtom = makeAST(EAtom(ElixirAtom.raw("break")));
+		var haltAtom = makeAST(EAtom(ElixirAtom.raw("halt")));
+		var catchClauses:Array<ECatchClause> = [
+			{
+				kind: Throw,
+				pattern: PTuple([PLiteral(breakAtom), PVar("break_state")]),
+				body: makeAST(ETuple([haltAtom, state(makeAST(EVar("break_state")))]))
+			},
+			{
+				kind: Throw,
+				pattern: PLiteral(breakAtom),
+				body: makeAST(ETuple([haltAtom, state(currentAcc)]))
+			}
+		];
+		return makeAST(ETry(body, [], catchClauses, null, null));
+	}
+
+	/** Append a trailing expression to a block/do sequence without nesting EBlock. */
+	static function appendToStatementBlock(bodyExpr:ElixirAST, tailExpr:ElixirAST):ElixirAST {
+		return switch (bodyExpr.def) {
+			case EBlock(stmts):
+				var merged = stmts.copy();
+				merged.push(tailExpr);
+				makeAST(EBlock(merged));
+			case EDo(stmts):
+				var merged = stmts.copy();
+				merged.push(tailExpr);
+				makeAST(EBlock(merged));
+			default:
+				makeAST(EBlock([bodyExpr, tailExpr]));
+		};
+	}
+
+	/**
+	 * Returns true when every normal control path through `node` terminates in
+	 * `{:halt, {:__reflaxe_return__, ...}}` so a `do-while` post-condition is unreachable.
+	 */
+	static function alwaysHaltsWithReturn(node:ElixirAST):Bool {
+		if (node == null || node.def == null)
+			return false;
+		return switch (node.def) {
+			case ETuple([{def: EAtom(outerTag)}, {def: ETuple([{def: EAtom(innerTag)}, _])}])
+				if ((outerTag : String) == "halt" && (innerTag : String) == (RETURN_TAG : String)):
+				true;
+			case EBlock(stmts) | EDo(stmts) if (stmts != null && stmts.length > 0):
+				alwaysHaltsWithReturn(stmts[stmts.length - 1]);
+			case EParen(inner):
+				alwaysHaltsWithReturn(inner);
+			case EIf(_, thenBranch, elseBranch) if (elseBranch != null): alwaysHaltsWithReturn(thenBranch) && alwaysHaltsWithReturn(elseBranch);
+			case EUnless(_, body, elseBranch) if (elseBranch != null): alwaysHaltsWithReturn(body) && alwaysHaltsWithReturn(elseBranch);
+			case ECase(_, clauses) if (clauses != null && clauses.length > 0):
+				Lambda.foreach(clauses, clause -> alwaysHaltsWithReturn(clause.body));
+			case ECond(clauses) if (clauses != null && clauses.length > 0):
+				Lambda.foreach(clauses, clause -> alwaysHaltsWithReturn(clause.body));
+			default:
+				false;
+		};
+	}
+
+	/**
+	 * Uses the collection-loop return protocol for general while and do-while loops.
 	 * Condition failure and break preserve state; a source return has a distinct tag.
 	 * The body rewrite preserves early exits before subsequent statements, and the
 	 * existing remainder-lift pass keeps the enclosing function's tail off return paths.
@@ -4301,10 +4364,58 @@ class LoopBuilder {
 		pattern:EPattern,
 		outerPattern:EPattern,
 		value:ElixirAST
-	}):ElixirASTDef {
+	}, normalWhile:Bool, hasContinue:Bool):ElixirASTDef {
 		final rewrittenBody = rewriteReducerBodyForReturnCarrier(body, state.value, state.pattern);
-		final conditionExit = makeAST(ETuple([makeAST(EAtom(ElixirAtom.raw("halt"))), makeContinueState(state.value)]));
-		final callbackBody = wrapLoopControlTry(makeAST(EIf(condition, rewrittenBody, conditionExit)), state.value, value -> makeContinueState(value));
+		final contAtom = makeAST(EAtom(ElixirAtom.raw("cont")));
+		final haltAtom = makeAST(EAtom(ElixirAtom.raw("halt")));
+		final conditionContinue = makeAST(ETuple([contAtom, makeContinueState(state.value)]));
+		final conditionExit = makeAST(ETuple([haltAtom, makeContinueState(state.value)]));
+		final callbackBody = if (normalWhile) {
+			wrapLoopControlTry(makeAST(ControlFlowBuilder.buildIfKeepingTestBindings(condition, rewrittenBody, conditionExit)), state.value,
+				value -> makeContinueState(value));
+		} else if (!hasContinue && alwaysHaltsWithReturn(rewrittenBody)) {
+			wrapBreakControlTry(rewrittenBody, state.value, value -> makeContinueState(value));
+		} else {
+			final bodyStep = if (hasContinue) {
+				final continueAtom = makeAST(EAtom(ElixirAtom.raw("continue")));
+				makeAST(ETry(rewrittenBody, [], [
+					{
+						kind: Throw,
+						pattern: PTuple([PLiteral(continueAtom), PVar("continue_state")]),
+						body: makeAST(ETuple([contAtom, makeContinueState(makeAST(EVar("continue_state")))]))
+					},
+					{
+						kind: Throw,
+						pattern: PLiteral(continueAtom),
+						body: conditionContinue
+					}
+				], null, null));
+			} else {
+				rewrittenBody;
+			};
+			final doWhileCase = makeAST(ECase(bodyStep, [
+				{
+					pattern: PTuple([
+						PLiteral(haltAtom),
+						PTuple([PLiteral(makeAST(EAtom(RETURN_TAG))), PVar("reflaxe_return_value")])
+					]),
+					guard: null,
+					body: makeAST(ETuple([
+						haltAtom,
+						makeAST(ETuple([makeAST(EAtom(RETURN_TAG)), makeAST(EVar("reflaxe_return_value"))]))
+					]))
+				},
+				{
+					pattern: PTuple([
+						PLiteral(contAtom),
+						PTuple([PLiteral(makeAST(EAtom(CONTINUE_TAG))), state.pattern])
+					]),
+					guard: null,
+					body: makeAST(ControlFlowBuilder.buildIfKeepingTestBindings(condition, conditionContinue, conditionExit))
+				}
+			]));
+			wrapBreakControlTry(doWhileCase, state.value, value -> makeContinueState(value));
+		};
 		final iterations = makeAST(ERemoteCall(makeAST(EVar("Stream")), "iterate", [
 			makeAST(EInteger(0)),
 			makeAST(EFn([
@@ -4402,8 +4513,12 @@ class LoopBuilder {
 
 		var buildExpression = context.getExpressionBuilder();
 
-		// Detect mutated variables for state threading
+		// Detect mutated variables in both body and condition so assignments/updates inside
+		// a while/do-while test survive into the body, next iteration, and code after the loop.
 		var mutatedVars = MutabilityDetector.detectMutatedVariables(e);
+		for (id => v in MutabilityDetector.detectMutatedVariables(econd))
+			mutatedVars.set(id, v);
+		var loopControl = analyzeCurrentLoopControl(e);
 		// NOTE: We only thread truly mutated locals through the reduce_while accumulator.
 		// Variables that are only *read* (e.g. function params used in the condition) are
 		// safely captured by the reducer closure and should not be included in the state tuple.
@@ -4444,7 +4559,8 @@ class LoopBuilder {
 
 		// If there are variables to thread, use reduce_while with state
 		if (Lambda.count(mutatedVars) > 0) {
-			var loop = buildReduceWhileWithState(mutatedVars, condition, body, context, toElixirVarName, containsNonLocalReturn(e));
+			var loop = buildReduceWhileWithState(mutatedVars, condition, body, context, toElixirVarName, containsNonLocalReturn(e), normalWhile,
+				loopControl.hasContinue);
 			// The loop result rebinds each threaded local, so a later loop must start from it.
 			setTrackedSeeds(resolvedStateNames(mutatedVars, compilationContext), compilationContext);
 			return loop;
@@ -4455,24 +4571,35 @@ class LoopBuilder {
 					pattern: PVar("acc"),
 					outerPattern: PWildcard,
 					value: makeAST(EVar("acc"))
-				});
-			// Flatten body blocks so downstream hygiene can see assignments and the {:cont, acc}
-			// tuple in a single block (avoids incorrect "unused assignment" underscoring).
-			function buildThenBlock(bodyExpr:ElixirAST):ElixirAST {
-				var cont = makeAST(ETuple([makeAST(EAtom(ElixirAtom.raw("cont"))), makeAST(EVar("acc"))]));
-				return switch (bodyExpr.def) {
-					case EBlock(stmts):
-						var merged = stmts.copy();
-						merged.push(cont);
-						makeAST(EBlock(merged));
-					case EDo(stmts):
-						var merged = stmts.copy();
-						merged.push(cont);
-						makeAST(EBlock(merged));
-					default:
-						makeAST(EBlock([bodyExpr, cont]));
+				}, normalWhile, loopControl.hasContinue);
+
+			var accVar = makeAST(EVar("acc"));
+			var contResult = makeAST(ETuple([makeAST(EAtom(ElixirAtom.raw("cont"))), accVar]));
+			var haltResult = makeAST(ETuple([makeAST(EAtom(ElixirAtom.raw("halt"))), accVar]));
+			var statelessStep = if (normalWhile) {
+				wrapLoopControlTry(makeAST(ControlFlowBuilder.buildIfKeepingTestBindings(condition, appendToStatementBlock(body, contResult), haltResult)),
+					accVar);
+			} else {
+				var condTest = makeAST(ControlFlowBuilder.buildIfKeepingTestBindings(condition, contResult, haltResult));
+				if (loopControl.hasContinue) {
+					var continueAtom = makeAST(EAtom(ElixirAtom.raw("continue")));
+					var bodyTry = makeAST(ETry(appendToStatementBlock(body, accVar), [], [
+						{
+							kind: Throw,
+							pattern: PTuple([PLiteral(continueAtom), PVar("continue_state")]),
+							body: makeAST(EVar("continue_state"))
+						},
+						{
+							kind: Throw,
+							pattern: PLiteral(continueAtom),
+							body: accVar
+						}
+					], null, null));
+					wrapBreakControlTry(makeAST(EBlock([makeAST(EMatch(PVar("acc"), bodyTry)), condTest])), accVar);
+				} else {
+					wrapLoopControlTry(appendToStatementBlock(body, condTest), accVar);
 				}
-			}
+			};
 
 			// Simple reduce_while without state
 			return ERemoteCall(makeAST(EVar("Enum")), "reduce_while", [
@@ -4491,9 +4618,7 @@ class LoopBuilder {
 					{
 						args: [PWildcard, PVar("acc")],
 						guard: null,
-						body: wrapLoopControlTry(makeAST(EIf(condition, buildThenBlock(body),
-							makeAST(ETuple([makeAST(EAtom(ElixirAtom.raw("halt"))), makeAST(EVar("acc"))])))),
-							makeAST(EVar("acc")))
+						body: statelessStep
 					}
 				]))
 			]);
@@ -4504,7 +4629,7 @@ class LoopBuilder {
 	 * Build reduce_while with state threading for mutated variables
 	 */
 	static function buildReduceWhileWithState(mutatedVars:Map<Int, TVar>, condition:ElixirAST, body:ElixirAST, context:BuildContext,
-			toElixirVarName:String->String, bodyContainsReturn:Bool):ElixirASTDef {
+			toElixirVarName:String->String, bodyContainsReturn:Bool, normalWhile:Bool, hasContinue:Bool):ElixirASTDef {
 		#if debug_loop_builder
 		if (body != null) {
 			var bodyStr = ElixirASTPrinter.print(body, 0);
@@ -4616,41 +4741,46 @@ class LoopBuilder {
 				pattern: reducerAccPattern,
 				outerPattern: finalAccPattern,
 				value: newAccTuple
-			});
+			}, normalWhile, hasContinue);
 
 		#if debug_loop_builder
 		#end
 
-		function buildThenBlock(bodyExpr:ElixirAST):ElixirAST {
-			var cont = makeAST(ETuple([makeAST(EAtom(ElixirAtom.raw("cont"))), newAccTuple]));
-			return switch (bodyExpr.def) {
-				case EBlock(stmts):
-					var merged = stmts.copy();
-					merged.push(cont);
-					makeAST(EBlock(merged));
-				case EDo(stmts):
-					var merged = stmts.copy();
-					merged.push(cont);
-					makeAST(EBlock(merged));
-				default:
-					makeAST(EBlock([bodyExpr, cont]));
+		var contTuple = makeAST(ETuple([makeAST(EAtom(ElixirAtom.raw("cont"))), newAccTuple]));
+		var haltTuple = makeAST(ETuple([makeAST(EAtom(ElixirAtom.raw("halt"))), newAccTuple]));
+
+		var callbackBody = if (normalWhile) {
+			var lambdaIfBody = makeAST(ControlFlowBuilder.buildIfKeepingTestBindings(transformedCondition, appendToStatementBlock(transformedBody, contTuple),
+				haltTuple));
+			wrapLoopControlTry(lambdaIfBody, newAccTuple);
+		} else {
+			var condTest = makeAST(ControlFlowBuilder.buildIfKeepingTestBindings(transformedCondition, contTuple, haltTuple));
+			if (hasContinue) {
+				var continueAtom = makeAST(EAtom(ElixirAtom.raw("continue")));
+				var bodyTry = makeAST(ETry(appendToStatementBlock(transformedBody, newAccTuple), [], [
+					{
+						kind: Throw,
+						pattern: PTuple([PLiteral(continueAtom), PVar("continue_state")]),
+						body: makeAST(EVar("continue_state"))
+					},
+					{
+						kind: Throw,
+						pattern: PLiteral(continueAtom),
+						body: newAccTuple
+					}
+				], null, null));
+				wrapBreakControlTry(makeAST(EBlock([makeAST(EMatch(reducerAccPattern, bodyTry)), condTest])), newAccTuple);
+			} else {
+				wrapLoopControlTry(appendToStatementBlock(transformedBody, condTest), newAccTuple);
 			}
-		}
-
-		// Build the lambda body EIf structure
-		var lambdaIfBody = makeAST(EIf(transformedCondition, buildThenBlock(transformedBody),
-			makeAST(ETuple([makeAST(EAtom(ElixirAtom.raw("halt"))), newAccTuple]))));
-
-		#if debug_loop_builder
-		var ifBodyStr = ElixirASTPrinter.print(lambdaIfBody, 0);
-		#end
+		};
 
 		// Build the complete reducer function
 		var reducerFn = makeAST(EFn([
 			{
 				args: [PWildcard, reducerAccPattern],
 				guard: null,
-				body: wrapLoopControlTry(lambdaIfBody, newAccTuple)
+				body: callbackBody
 			}
 		]));
 
