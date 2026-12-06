@@ -500,6 +500,12 @@ class ElixirCompiler extends GenericCompiler<reflaxe.elixir.ast.ElixirAST, // Co
 			phaseTimings.record("reference_semantics_class_scan", ReferenceSemanticsDiagnostics.lastScanDurationMs,
 				ReferenceSemanticsDiagnostics.lastScannedClassCount);
 		var result = filterTypesBody(moduleTypes);
+		if (ServerSourceFreshness.didSwitchWorkspaceThisRequest()) {
+			keptClassBuilds = null;
+			previousPrivateMethodExports = null;
+			keptPrivateMethodExports = null;
+			TemplateFactReads.resetForWorkspaceSwitch();
+		}
 		var keptBuildsStarted = phaseTimings.start();
 		registerKeptClassBuilds(result);
 		phaseTimings.finish("kept_class_builds_registration", keptBuildsStarted);
@@ -630,6 +636,10 @@ class ElixirCompiler extends GenericCompiler<reflaxe.elixir.ast.ElixirAST, // Co
 	 * The check reads the manifest one time for each warm request.
 	 */
 	public override function typesToBuildForChangedSources(changedTypeKeys:Array<String>, liveTypeKeys:Array<String>):Null<Map<String, Bool>> {
+		if (ServerSourceFreshness.didSwitchWorkspaceThisRequest()) {
+			phaseTimings.record("cache_filter_workspace_switched", 0.0);
+			return [for (key in liveTypeKeys) key => true];
+		}
 		var outputRoot = resolveOutputDirectory();
 		if (outputRoot != null && !GeneratedOutputOwnership.isLastPublishedManifest(outputRoot)) {
 			phaseTimings.record(GeneratedOutputOwnership.hasManifest(outputRoot) ? "cache_filter_foreign_output_manifest" : "cache_filter_missing_output_manifest",
@@ -6758,6 +6768,7 @@ left_name == right_name and left_params == right_params';
 			keptClassBuilds.commit();
 		TemplateFactReads.commit();
 		ReferenceSemanticsDiagnostics.commitRequest();
+		ServerSourceFreshness.markWorkspaceResetApplied();
 		// Last, so that the report covers the pruning and the commits above.
 		phaseTimings.report();
 	}
