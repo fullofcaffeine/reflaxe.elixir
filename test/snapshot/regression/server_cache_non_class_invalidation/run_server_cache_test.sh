@@ -817,6 +817,58 @@ run_hxx_registry_variant() {
 	compare_generated_output "$DIRECT_BASELINE" "$SERVER_OUTPUT" "hxx-registry-removed"
 }
 
+run_resource_table_variant() {
+	local direct_v1="$TMP_ROOT/direct-resource-v1"
+	local direct_v2="$TMP_ROOT/direct-resource-v2"
+	local direct_empty="$TMP_ROOT/direct-resource-empty"
+
+	mkdir -p "$PROJECT_DIR/res"
+	cat <<'EOF' > "$PROJECT_DIR/src/Main.hx"
+import haxe.Resource;
+
+class Main {
+	public static function main():Void {
+		trace(Resource.listNames().join(","));
+		trace(Resource.getString("cache/data.txt"));
+	}
+}
+EOF
+	printf 'v1\n' > "$PROJECT_DIR/res/data.txt"
+	compile_server "$SERVER_OUTPUT" -resource "$PROJECT_DIR/res/data.txt@cache/data.txt"
+	compile_direct "$direct_v1" -resource "$PROJECT_DIR/res/data.txt@cache/data.txt"
+	compare_generated_output "$direct_v1" "$SERVER_OUTPUT" "resource-table-v1"
+	grep -Fq '"djEK"' "$SERVER_OUTPUT/haxe/resource.ex" || {
+		echo "SERVER_CACHE_PARITY:resource-table-v1 missing v1 base64 payload" >&2
+		return 1
+	}
+
+	# Edit only the embedded resource file (zero .hx edits). The warm server
+	# must detect the changed Context.getResources() fingerprint and re-emit
+	# haxe/resource.ex with the updated bytes.
+	printf 'v2\n' > "$PROJECT_DIR/res/data.txt"
+	compile_server "$SERVER_OUTPUT" -resource "$PROJECT_DIR/res/data.txt@cache/data.txt"
+	compile_direct "$direct_v2" -resource "$PROJECT_DIR/res/data.txt@cache/data.txt"
+	compare_generated_output "$direct_v2" "$SERVER_OUTPUT" "resource-table-v2"
+	grep -Fq '"djIK"' "$SERVER_OUTPUT/haxe/resource.ex" || {
+		echo "SERVER_CACHE_PARITY:resource-table-v2 kept stale v1 resource payload" >&2
+		return 1
+	}
+
+	# Removing the --resource flag must also invalidate and emit an empty table.
+	compile_server "$SERVER_OUTPUT"
+	compile_direct "$direct_empty"
+	compare_generated_output "$direct_empty" "$SERVER_OUTPUT" "resource-table-empty"
+	if grep -Fq '"djIK"' "$SERVER_OUTPUT/haxe/resource.ex"; then
+		echo "SERVER_CACHE_PARITY:resource-table-empty kept stale resource entry" >&2
+		return 1
+	fi
+
+	restore_baseline_sources
+	rm -rf "$PROJECT_DIR/res"
+	compile_server "$SERVER_OUTPUT"
+	compare_generated_output "$DIRECT_BASELINE" "$SERVER_OUTPUT" "resource-table-restored"
+}
+
 run_external_macro_input_variant() {
 	local direct_a="$TMP_ROOT/direct-external-input-a"
 	local direct_b="$TMP_ROOT/direct-external-input-b"
@@ -3123,6 +3175,7 @@ run_variant \
 
 run_module_rename_variant
 run_hxx_registry_variant
+run_resource_table_variant
 run_external_macro_input_variant
 run_hxml_define_variant
 run_module_routes_variant

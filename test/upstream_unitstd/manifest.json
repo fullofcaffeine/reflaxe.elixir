@@ -337,11 +337,25 @@
       "reason": "No matching upstream unitstd spec exists; haxe.MainLoop is Haxe's target-owned process main-loop/event queue bridge and does not map to BEAM application lifecycle semantics. Direct output-code calls and static field reads fail fast with a target diagnostic; use elixir.otp.Application, elixir.otp.Supervisor, and elixir.otp.TypeSafeChildSpec for OTP lifecycle/supervision, phoenix.* modules and annotations for Phoenix callbacks, or sys.thread.EventLoop/haxe.Timer for callback scheduling instead."
     },
     {
+      "module": "haxe.Resource",
+      "upstreamSpec": "absent",
+      "disposition": "applicable",
+      "execution": "not-run",
+      "reason": "No matching upstream unitstd spec exists; compile-time --resource tables (listNames, getString, getBytes) across UTF-8 text, non-ASCII and interpolation-like names, empty files, raw/non-UTF-8 binary payloads, missing lookups, and fresh-copy isolation are covered by local Haxe-authored ExUnit runtime tests and warm-server tests."
+    },
+    {
       "module": "haxe.Serializer",
       "upstreamSpec": "absent",
       "disposition": "applicable",
       "execution": "not-run",
       "reason": "No matching upstream unitstd spec exists; runtime coverage uses local portable-subset tests."
+    },
+    {
+      "module": "haxe.SysTools",
+      "upstreamSpec": "absent",
+      "disposition": "applicable",
+      "execution": "not-run",
+      "reason": "No matching upstream unitstd spec exists; official Haxe fallback winMetaCharacters, quoteUnixArg, and quoteWinArg contracts across spaces, quotes, backslashes, slashes, newlines, Unicode, and shell metacharacters are covered by local Haxe-authored ExUnit runtime tests."
     },
     {
       "module": "haxe.Template",

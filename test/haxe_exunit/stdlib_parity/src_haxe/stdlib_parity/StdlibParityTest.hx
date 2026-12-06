@@ -3367,18 +3367,41 @@ class StdlibParityTest extends TestCase {
 	 */
 	@:test
 	public function testResourceEmbeddedTextBinaryAndMissing():Void {
+		var interpName = "parity/interp_#{1+1}\"'\\.txt";
+		var unicodeName = "parity/café 🚀.txt";
+		var expectedNames = [
+			unicodeName,
+			"parity/empty.txt",
+			"parity/greeting.txt",
+			interpName,
+			"parity/sample.bin",
+			"parity/trunc.bin"
+		].join(",");
+
 		var names = Resource.listNames();
-		Assert.equals("parity/empty.txt,parity/greeting.txt,parity/sample.bin", names.join(","));
+		Assert.equals(expectedNames, names.join(","));
 
 		// Mutating the returned array must not corrupt subsequent listNames() calls.
 		names.push("parity/injected");
-		Assert.equals("parity/empty.txt,parity/greeting.txt,parity/sample.bin", Resource.listNames().join(","));
+		Assert.equals(expectedNames, Resource.listNames().join(","));
 
-		// Text, empty, and missing string lookups.
+		// Text, non-ASCII name, interpolation-literal name, empty, and missing string lookups.
 		Assert.equals("Hello, café 🚀!\nLine 2\n", Resource.getString("parity/greeting.txt"));
+		Assert.equals("Hello, café 🚀!\nLine 2\n", Resource.getString(unicodeName));
+		Assert.equals("Hello, café 🚀!\nLine 2\n", Resource.getString(interpName));
 		Assert.equals("", Resource.getString("parity/empty.txt"));
 		Assert.isNull(Resource.getString("parity/missing"));
 		Assert.isNull(Resource.getString(null));
+
+		// Non-UTF-8 and truncated UTF-8 payloads must still return a BEAM String (binary),
+		// never an Erlang `{:error, ...}` or `{:incomplete, ...}` tuple.
+		var rawStr = Resource.getString("parity/sample.bin");
+		Assert.isNotNull(rawStr);
+		Assert.isTrue(Std.isOfType(rawStr, String));
+
+		var truncStr = Resource.getString("parity/trunc.bin");
+		Assert.isNotNull(truncStr);
+		Assert.isTrue(Std.isOfType(truncStr, String));
 
 		// Binary bytes lookup preserves exact raw bytes including NUL and high-bit values.
 		var bin = Resource.getBytes("parity/sample.bin");
@@ -3387,6 +3410,14 @@ class StdlibParityTest extends TestCase {
 		var expectedBytes = [0, 1, 2, 127, 128, 254, 255];
 		for (i in 0...expectedBytes.length) {
 			Assert.equals(expectedBytes[i], bin.get(i));
+		}
+
+		var truncBytes = Resource.getBytes("parity/trunc.bin");
+		Assert.isNotNull(truncBytes);
+		Assert.equals(6, truncBytes.length);
+		var expectedTruncBytes = [104, 101, 108, 108, 111, 195];
+		for (i in 0...expectedTruncBytes.length) {
+			Assert.equals(expectedTruncBytes[i], truncBytes.get(i));
 		}
 
 		// Mutating returned Bytes must not affect subsequent getBytes() calls.

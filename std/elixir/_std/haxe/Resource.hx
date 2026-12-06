@@ -40,8 +40,8 @@ class Resource {
 	public static function listNames():Array<String> {
 		#if macro
 		var names:Array<String> = [];
-		for (name in haxe.macro.Context.getResources().keys()) {
-			names.push(name);
+		for (rawName in haxe.macro.Context.getResources().keys()) {
+			names.push(Bytes.ofString(rawName).toString());
 		}
 		names.sort(Reflect.compare);
 		return names;
@@ -62,7 +62,14 @@ class Resource {
 		return bytes == null ? null : bytes.toString();
 		#else
 		var bytes = getBytes(name);
-		return bytes == null ? null : bytes.toString();
+		if (bytes == null) {
+			return null;
+		}
+		var data = bytes.getData();
+		// Valid UTF-8 binaries pass through unchanged; non-UTF-8 or truncated
+		// byte sequences keep their raw BEAM binary rather than returning an
+		// Erlang `{:error, ...}` / `{:incomplete, ...}` tuple as a String.
+		return untyped __elixir__('case :unicode.characters_to_binary({0}, :utf8) do valid when is_binary(valid) -> valid; _ -> {0} end', data);
 		#end
 	}
 

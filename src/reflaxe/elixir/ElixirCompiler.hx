@@ -448,6 +448,73 @@ class ElixirCompiler extends GenericCompiler<reflaxe.elixir.ast.ElixirAST, // Co
 	/** Each caller class's private-method uses, kept for classes that Haxe does not type again. */
 	@:persistent static var keptPrivateMethodExports:Null<ClassResultCache<PrivateMethodExports.CallerExports>> = null;
 
+	/** Last published compile-time resource table fingerprint for warm-server invalidation. */
+	@:persistent static var previousResourcesFingerprint:Null<String> = null;
+
+	/** Class keys that emitted `untyped __resources__()` in a prior published build. */
+	@:persistent static var resourceConsumerClasses:Null<Map<String, Bool>> = null;
+
+	/** Resource table fingerprint computed for the current compilation request. */
+	var currentResourcesFingerprint:String = "";
+
+	/** True when `Context.getResources()` changed since the last published warm-server build. */
+	var resourcesChangedThisRequest:Bool = false;
+
+	/** Resource consumer class keys observed during the current compilation request. */
+	var requestResourceConsumerClasses:Map<String, Bool> = new Map();
+
+	static function resourceClassKey(classType:ClassType):String {
+		return classType.pack.length > 0 ? classType.pack.join(".") + "." + classType.name : classType.name;
+	}
+
+	/**
+	 * Records that `classType` lowered `untyped __resources__()` in this request so
+	 * future warm-server builds recompile it whenever embedded resources change.
+	 */
+	public static function noteResourceConsumer(classType:ClassType):Void {
+		if (classType == null || instance == null)
+			return;
+		instance.requestResourceConsumerClasses.set(resourceClassKey(classType), true);
+	}
+
+	static function computeResourcesFingerprint():String {
+		#if macro
+		var resources = Context.getResources();
+		var rows:Array<{name:String, encoded:String}> = [];
+		for (rawName in resources.keys()) {
+			var bytes = resources.get(rawName);
+			var normalizedName = reflaxe.elixir.ast.builders.CallExprBuilder.normalizeResourceName(rawName);
+			var encoded = bytes == null ? "" : haxe.crypto.Base64.encode(bytes);
+			rows.push({name: normalizedName, encoded: encoded});
+		}
+		if (rows.length == 0)
+			return "";
+		rows.sort((a, b) -> Reflect.compare(a.name, b.name));
+		var buf = new StringBuf();
+		for (row in rows) {
+			buf.add(Std.string(row.name.length));
+			buf.add(":");
+			buf.add(row.name);
+			buf.add("=");
+			buf.add(Std.string(row.encoded.length));
+			buf.add(":");
+			buf.add(row.encoded);
+			buf.add("\n");
+		}
+		return buf.toString();
+		#else
+		return "";
+		#end
+	}
+
+	function isResourceConsumerClass(classType:ClassType):Bool {
+		if (classType == null)
+			return false;
+		if (classType.pack.length == 1 && classType.pack[0] == "haxe" && classType.name == "Resource")
+			return true;
+		return resourceConsumerClasses != null && resourceConsumerClasses.exists(resourceClassKey(classType));
+	}
+
 	/**
 	 * Constructor - Initialize the compiler with type mapping and pattern matching systems
 	 */
@@ -504,8 +571,14 @@ class ElixirCompiler extends GenericCompiler<reflaxe.elixir.ast.ElixirAST, // Co
 			keptClassBuilds = null;
 			previousPrivateMethodExports = null;
 			keptPrivateMethodExports = null;
+			previousResourcesFingerprint = null;
+			resourceConsumerClasses = null;
 			TemplateFactReads.resetForWorkspaceSwitch();
 		}
+		requestResourceConsumerClasses = new Map();
+		currentResourcesFingerprint = computeResourcesFingerprint();
+		resourcesChangedThisRequest = (previousResourcesFingerprint == null
+			|| previousResourcesFingerprint != currentResourcesFingerprint);
 		var keptBuildsStarted = phaseTimings.start();
 		registerKeptClassBuilds(result);
 		phaseTimings.finish("kept_class_builds_registration", keptBuildsStarted);
@@ -579,7 +652,8 @@ class ElixirCompiler extends GenericCompiler<reflaxe.elixir.ast.ElixirAST, // Co
 	public override function shouldRecompileClass(classType:ClassType):Bool {
 		var started = phaseTimings.start();
 		var result = PrivateMethodExports.changedForClass(classType, privateMethodExports, previousPrivateMethodExports)
-			|| membersChangedSinceBuild(classType);
+			|| membersChangedSinceBuild(classType)
+			|| (resourcesChangedThisRequest && isResourceConsumerClass(classType));
 		phaseTimings.finish("cache_filter_should_recompile_class", started);
 		return result;
 	}
@@ -6760,6 +6834,11 @@ left_name == right_name and left_params == right_params';
 		pruneEmptyOutputDirectories();
 		phaseTimings.finish("output_empty_directory_prune", pruneStarted);
 		previousPrivateMethodExports = privateMethodExports;
+		previousResourcesFingerprint = currentResourcesFingerprint;
+		if (resourceConsumerClasses == null)
+			resourceConsumerClasses = new Map();
+		for (key in requestResourceConsumerClasses.keys())
+			resourceConsumerClasses.set(key, true);
 		// Results computed in this request become the kept results only now,
 		// after the output that used them was published.
 		if (keptPrivateMethodExports != null)

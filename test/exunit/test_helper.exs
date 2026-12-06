@@ -109,9 +109,15 @@ if missing_haxe_test_sources == [] do
     "-resource",
     "#{Path.join(haxe_resource_dir, "greeting.txt")}@parity/greeting.txt",
     "-resource",
+    "#{Path.join(haxe_resource_dir, "greeting.txt")}@parity/café 🚀.txt",
+    "-resource",
+    "#{Path.join(haxe_resource_dir, "greeting.txt")}@parity/interp_\#{1+1}\"'\\.txt",
+    "-resource",
     "#{Path.join(haxe_resource_dir, "empty.txt")}@parity/empty.txt",
     "-resource",
-    "#{Path.join(haxe_resource_dir, "sample.bin")}@parity/sample.bin"
+    "#{Path.join(haxe_resource_dir, "sample.bin")}@parity/sample.bin",
+    "-resource",
+    "#{Path.join(haxe_resource_dir, "trunc.bin")}@parity/trunc.bin"
   ]
 
   {output, status} =

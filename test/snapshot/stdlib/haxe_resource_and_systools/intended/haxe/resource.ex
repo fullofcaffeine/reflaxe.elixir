@@ -12,7 +12,8 @@ defmodule Haxe.Resource do
     if (Kernel.is_nil(bytes)) do
       nil
     else
-      apply(Map.get(bytes, :__reflaxe_class__) || Map.get(bytes, :__struct__), :to_string, [bytes])
+      data = apply(Map.get(bytes, :__reflaxe_class__) || Map.get(bytes, :__struct__), :get_data, [bytes])
+      case :unicode.characters_to_binary(data, :utf8) do valid when is_binary(valid) -> valid; _ -> data end
     end
   end
   def get_bytes(name) do

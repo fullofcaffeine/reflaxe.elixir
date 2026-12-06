@@ -221,7 +221,9 @@ state across processes.
   modules and annotations for Phoenix callbacks, or `sys.thread.EventLoop`/`haxe.Timer` for callback
   scheduling; broader supervisor behavior is outside the
   [OTP Support Contract](OTP_SUPPORT_CONTRACT.md))
+- `haxe.Resource` (BEAM-backed compile-time resource table via `untyped __resources__()` with UTF-8, binary, empty, missing, and fresh-copy isolation runtime coverage)
 - `haxe.Serializer` (portable data subset; missing behavior below blocks 1.0)
+- `haxe.SysTools` (official stdlib fallback; Unix/Windows shell quoting and `winMetaCharacters` contracts verified on BEAM)
 - `haxe.Template` (portable rendering subset; missing behavior below blocks 1.0)
 - `haxe.Timer` (partial BEAM event-loop delay/repeat, callback rebinding, stamp/measure)
 - `haxe.Ucs2` (unsupported because BEAM has no native UCS-2 string type; construction fails
