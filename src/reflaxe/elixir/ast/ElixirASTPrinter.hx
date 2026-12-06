@@ -3833,8 +3833,12 @@ class ElixirASTPrinter {
 				// Always parenthesize case/cond/with when used as a function argument
 				// to prevent accidental line breaks splitting the call site
 				return '(' + print(arg, indentLevel) + ')';
-			case EBinary(Match, _, _) | EMatch(_, _):
+			case EBinary(Match, _, _):
 				// Parenthesize assignment when used directly as a function argument
+				return '(' + print(arg, indentLevel) + ')';
+			case EMatch(_, _) if (isInlineIfOrMatchInlineIf(arg)):
+				// Parenthesize match whose RHS is an inline if-else so `do:`/`else:` commas
+				// cannot be parsed as trailing keyword arguments of the enclosing call
 				return '(' + print(arg, indentLevel) + ')';
 
 			case EBlock(expressions) if (expressions.length > 1):

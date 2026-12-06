@@ -227,7 +227,7 @@ class ControlFlowStateHoistTransforms {
 				makeASTWithMeta(ECase(newExpr, newClauses), node.metadata, node.pos);
 
 			case ECond(clauses):
-				if (condHasControlFlowCondition(clauses)) {
+				if (condHasControlFlowCondition(clauses, bound)) {
 					rewriteInScope(desugarCondToIf(clauses, node), bound, valueUsed, scopeEnd);
 				} else {
 					var newClauses = [];
@@ -712,7 +712,7 @@ class ControlFlowStateHoistTransforms {
 				var newSubject = liftExpr(subject, bound, subjectLive, prelude);
 				newSubject == subject ? stmt : makeASTWithMeta(ECase(newSubject, clauses), stmt.metadata, stmt.pos);
 			case ECond(clauses):
-				if (condHasControlFlowCondition(clauses)) {
+				if (condHasControlFlowCondition(clauses, bound)) {
 					var desugared = desugarCondToIf(clauses, stmt);
 					liftStmtSubexpressions(rewriteInScope(desugared, clone(bound), true), bound, liveAfter, prelude);
 				} else {
@@ -766,7 +766,7 @@ class ControlFlowStateHoistTransforms {
 				var newSubject = liftExpr(subject, bound, subjectLive, prelude);
 				newSubject == subject ? rhs : makeASTWithMeta(ECase(newSubject, clauses), rhs.metadata, rhs.pos);
 			case ECond(clauses):
-				if (condHasControlFlowCondition(clauses)) {
+				if (condHasControlFlowCondition(clauses, bound)) {
 					var desugared = desugarCondToIf(clauses, rhs);
 					liftMatchRhs(rewriteInScope(desugared, clone(bound), true), bound, liveAfter, prelude);
 				} else {
@@ -828,7 +828,7 @@ class ControlFlowStateHoistTransforms {
 				return updates.length > 0 ? hoistValueSubexpr(updatedExpr, [updatedExpr], updates, bound, prelude) : updatedExpr;
 
 			case ECond(clauses):
-				if (condHasControlFlowCondition(clauses)) {
+				if (condHasControlFlowCondition(clauses, bound)) {
 					var desugared = desugarCondToIf(clauses, expr);
 					return liftExpr(rewriteInScope(desugared, clone(bound), true), bound, liveAfter, prelude);
 				}
@@ -1117,7 +1117,7 @@ class ControlFlowStateHoistTransforms {
 			case ECase(subject, clauses): willLiftExpr(subject, bound,
 					liveAfterWithCaseClauses(liveAfter, bound, clauses)) || collectNeededUpdates([expr], bound, liveAfter).length > 0;
 			case ECond(clauses):
-				if (condHasControlFlowCondition(clauses)) {
+				if (condHasControlFlowCondition(clauses, bound)) {
 					willLiftExpr(desugarCondToIf(clauses, expr), bound, liveAfter);
 				} else {
 					var bodies = valueBranchBodies(expr);
@@ -1661,11 +1661,12 @@ class ControlFlowStateHoistTransforms {
 		return makeASTWithMeta(EVar(primary), original.metadata, original.pos);
 	}
 
-	static function condHasControlFlowCondition(clauses:Array<ECondClause>):Bool {
+	static function condHasControlFlowCondition(clauses:Array<ECondClause>, bound:Map<String, Bool>):Bool {
 		if (clauses == null)
 			return false;
 		for (cl in clauses) {
-			if (exprContainsControlFlow(cl.condition))
+			if (exprContainsControlFlow(cl.condition)
+				&& (collectAssignedToBoundVars([cl.condition], bound).length > 0 || willLiftExpr(cl.condition, bound, bound)))
 				return true;
 		}
 		return false;
