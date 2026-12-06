@@ -1517,6 +1517,36 @@ class TestStdlibWarningTransforms {
 		var chained3Printed = ElixirASTPrinter.printAST(ControlFlowStateHoistTransforms.pass(chained3Fn));
 		if (chained3Printed.indexOf("b = if") < 0 || chained3Printed.indexOf("a = b") < 0 || chained3Printed.indexOf("pair(b, b)") < 0)
 			fail("ControlFlowStateHoistTransforms must hoist multi-level chained subexpression matches cleanly: " + chained3Printed);
+
+		// 10. ECond with control-flow condition and no final true clause preserves CondClauseError;
+		// ECond whose condition control flow does not update any outer variable remains cond.
+		var condNoElse = makeAST(ECond([
+			{
+				condition: makeAST(EIf(makeAST(EVar("c")), makeAST(EBlock([makeAST(EMatch(PVar("v"), makeAST(EInteger(9)))), makeAST(EBoolean(true))])),
+					makeAST(EBoolean(false)))),
+				body: makeAST(EString("hit"))
+			}
+		]));
+		var condNoElseFn = makeAST(EDef("cond_no_else", [PVar("c")], null, makeAST(EBlock([
+			initV,
+			makeAST(EMatch(PVar("r"), condNoElse)),
+			makeAST(ETuple([makeAST(EVar("r")), makeAST(EVar("v"))]))
+		]))));
+		var condNoElsePrinted = ElixirASTPrinter.printAST(ControlFlowStateHoistTransforms.pass(condNoElseFn));
+		if (condNoElsePrinted.indexOf("raise CondClauseError") < 0 || condNoElsePrinted.indexOf("cond do") >= 0)
+			fail("ControlFlowStateHoistTransforms must raise CondClauseError when desugared ECond has no true fallback: " + condNoElsePrinted);
+
+		var pureCond = makeAST(ECond([
+			{
+				condition: makeAST(EBinary(NotEqual, makeAST(EVar("x")), makeAST(EIf(makeAST(EVar("c")), makeAST(EInteger(1)), makeAST(EInteger(0)))))),
+				body: makeAST(EString("diff"))
+			},
+			{condition: makeAST(EBoolean(true)), body: makeAST(EString("same"))}
+		]));
+		var pureCondFn = makeAST(EDef("pure_cond", [PVar("x"), PVar("c")], null, pureCond));
+		var pureCondPrinted = ElixirASTPrinter.printAST(ControlFlowStateHoistTransforms.pass(pureCondFn));
+		if (pureCondPrinted.indexOf("cond do") < 0)
+			fail("ControlFlowStateHoistTransforms must keep ECond intact when condition control flow writes no outer variable: " + pureCondPrinted);
 	}
 
 	static function assertNode(actual:ElixirASTNode, expectedDef:ElixirASTDef, message:String):Void {

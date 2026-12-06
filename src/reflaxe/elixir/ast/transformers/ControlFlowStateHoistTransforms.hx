@@ -1718,7 +1718,7 @@ class ControlFlowStateHoistTransforms {
 	static function desugarCondToIf(clauses:Array<ECondClause>, original:ElixirAST):ElixirAST {
 		if (clauses == null || clauses.length == 0)
 			return original;
-		var acc:ElixirAST = makeAST(ENil);
+		var acc:ElixirAST = makeAST(ERaise(makeAST(EVar("CondClauseError")), null));
 		var idx = clauses.length - 1;
 		while (idx >= 0) {
 			var cl = clauses[idx];
