@@ -107,6 +107,29 @@ class CallExprBuilder {
 		return false;
 	}
 
+	static function buildResourcesTable():ElixirASTDef {
+		#if macro
+		var resources = Context.getResources();
+		var names:Array<String> = [];
+		for (name in resources.keys()) {
+			names.push(name);
+		}
+		names.sort(Reflect.compare);
+		var entries:Array<ElixirAST> = [];
+		for (name in names) {
+			var bytes = resources.get(name);
+			var encoded = bytes == null ? "" : haxe.crypto.Base64.encode(bytes);
+			entries.push(makeAST(EMap([
+				{key: makeAST(EAtom("name")), value: makeAST(EString(name))},
+				{key: makeAST(EAtom("data")), value: makeAST(EString(encoded))}
+			])));
+		}
+		return EList(entries);
+		#else
+		return EList([]);
+		#end
+	}
+
 	static function isLiveEventProtocolMarker(e:TypedExpr, markerName:String):Bool {
 		return switch (unwrapMeta(e).expr) {
 			case TField(_, FStatic(classRef, fieldRef)): var cls = classRef.get(); fieldRef.get()
@@ -325,6 +348,19 @@ class CallExprBuilder {
 					var needleExpr = buildExpression(args[0]);
 					return ERemoteCall(makeAST(EVar("Enum")), "member?", [listExpr, needleExpr]);
 				default:
+			}
+		}
+
+		// Lower Haxe's built-in __resources__() intrinsic from the compile-time
+		// resource table (`--resource file@name` and `Context.addResource`).
+		if (e != null && args.length == 0) {
+			var resourceTarget = unwrapMeta(e);
+			var isResourcesCall = switch (resourceTarget.expr) {
+				case TIdent("__resources__"): true;
+				case _: false;
+			};
+			if (isResourcesCall) {
+				return buildResourcesTable();
 			}
 		}
 
