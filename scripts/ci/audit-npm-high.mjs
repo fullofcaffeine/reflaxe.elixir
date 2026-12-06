@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 // Temporary, exact exception for dev-only bundled tar@7.5.22 advisories inside
 // npm@11.21.2 (pulled solely via semantic-release -> @semantic-release/npm,
 // which release.config.js never loads). Upstream npm@11.21.3 still bundles
-// tar@7.5.22 and 19 of the 20 fixes live only in breaking major tar@8.x, which
+// tar@7.5.22 and 20 of the 21 fixes live only in breaking major tar@8.x, which
 // npm/pacote do not yet support. Every field, including dev/inBundle lockfile
 // flags and the expiry date, must still match or the gate fails. Tracked in
 // haxe.elixir.codex-4oph; see docs/10-contributing/DEPENDENCY_MAINTENANCE.md.
@@ -141,6 +141,12 @@ const ACKNOWLEDGEMENTS = Object.freeze([
       {
         source: 1251320,
         url: "https://github.com/advisories/GHSA-9hmx-4f52-v64x",
+        severity: "high",
+        range: "<8.0.0",
+      },
+      {
+        source: 1251643,
+        url: "https://github.com/advisories/GHSA-9239-v992-p74f",
         severity: "high",
         range: "<8.0.0",
       },

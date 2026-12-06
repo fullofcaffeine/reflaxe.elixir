@@ -791,159 +791,269 @@ class InlineExpansionTransforms {
 	public static function extractTupleInlineAssignmentsPass(ast:ElixirAST):ElixirAST {
 		#if debug_inline_tuple_extraction
 		#end
+		return extractTuplesWithScope(ast, null);
+	}
 
-		return ElixirASTTransformer.transformNode(ast, function(node:ElixirAST):ElixirAST {
+	static function collectScopeTupleTempNames(node:ElixirAST, out:Map<String, Bool>):Void {
+		if (node == null || node.def == null)
+			return;
+		function recordName(name:Null<String>):Void {
+			if (name != null && StringTools.startsWith(name, "tuple_elem_"))
+				out.set(name, true);
+		}
+		function walkPattern(pattern:Null<ElixirAST.EPattern>):Void {
+			if (pattern == null)
+				return;
+			switch (pattern) {
+				case PVar(name):
+					recordName(name);
+				case PAlias(name, inner):
+					recordName(name);
+					walkPattern(inner);
+				default:
+					reflaxe.elixir.ast.ElixirPatternChildren.forEachImmediate(pattern, _ -> {}, walkPattern);
+			}
+		}
+		reflaxe.elixir.ast.ASTUtils.walk(node, function(inner:ElixirAST):Void {
+			switch (inner.def) {
+				case EVar(name):
+					recordName(name);
+				case EMatch(pattern, _):
+					walkPattern(pattern);
+				case EDef(_, args, _, _) | EDefp(_, args, _, _) | EDefmacro(_, args, _, _) | EDefmacrop(_, args, _, _):
+					if (args != null)
+						for (arg in args)
+							walkPattern(arg);
+				case EFn(clauses):
+					for (clause in clauses)
+						if (clause.args != null)
+							for (arg in clause.args)
+								walkPattern(arg);
+				case ECase(_, clauses) | EReceive(clauses, _):
+					for (clause in clauses)
+						walkPattern(clause.pattern);
+				case EWith(clauses, _, _):
+					for (clause in clauses)
+						walkPattern(clause.pattern);
+				case ETry(_, rescueClauses, catchClauses, _, _):
+					for (clause in rescueClauses) {
+						recordName(clause.varName);
+						walkPattern(clause.pattern);
+					}
+					for (clause in catchClauses)
+						walkPattern(clause.pattern);
+				case EFor(generators, _, _, _, _):
+					for (generator in generators)
+						walkPattern(generator.pattern);
+				default:
+			}
+		});
+	}
+
+	static function extractTuplesWithScope(node:ElixirAST, enclosingTempNames:Null<Map<String, Bool>>):ElixirAST {
+		if (node == null || node.def == null)
+			return node;
+		switch (node.def) {
+			case EDef(_, _, _, _) | EDefp(_, _, _, _) | EDefmacro(_, _, _, _) | EDefmacrop(_, _, _, _):
+				var fnNames = new Map<String, Bool>();
+				collectScopeTupleTempNames(node, fnNames);
+				return ElixirASTTransformer.transformAST(node, child -> extractTuplesWithScope(child, fnNames));
+			default:
+		}
+		var currentTempNames = enclosingTempNames;
+		if (currentTempNames == null) {
 			switch (node.def) {
-				case ETuple(elements):
+				case EModule(_, _, _) | EDefmodule(_, _):
+					return ElixirASTTransformer.transformAST(node, child -> extractTuplesWithScope(child, null));
+				default:
+					currentTempNames = new Map<String, Bool>();
+					collectScopeTupleTempNames(node, currentTempNames);
+			}
+		}
+		var rebuilt = ElixirASTTransformer.transformAST(node, child -> extractTuplesWithScope(child, currentTempNames));
+		return rewriteTupleNode(rebuilt, currentTempNames);
+	}
+
+	static function rewriteTupleNode(node:ElixirAST, enclosingTempNames:Null<Map<String, Bool>>):ElixirAST {
+		if (node == null || node.def == null)
+			return node;
+		switch (node.def) {
+			case ETuple(elements):
+				#if debug_inline_tuple_extraction
+				#end
+
+				// Check if any element contains inline assignments that need extraction
+				var needsExtraction = false;
+				var extractedAssignments:Array<ElixirAST> = [];
+				var newElements:Array<ElixirAST> = [];
+
+				// Names of temporaries already used in the enclosing function or inner
+				// tuples, so a newly introduced temporary never overwrites a live local.
+				var usedTempNames = new Map<String, Bool>();
+				if (enclosingTempNames != null)
+					for (k in enclosingTempNames.keys())
+						usedTempNames.set(k, true);
+				collectScopeTupleTempNames(node, usedTempNames);
+				function freshTempName(position:Int):String {
+					var name = 'tuple_elem_$position';
+					var attempt = 1;
+					while (usedTempNames.exists(name)) {
+						name = 'tuple_elem_${position}_$attempt';
+						attempt++;
+					}
+					usedTempNames.set(name, true);
+					if (enclosingTempNames != null)
+						enclosingTempNames.set(name, true);
+					return name;
+				}
+
+				// Elements still inside the tuple that are not plain values. Haxe
+				// evaluates arguments from left to right. Statements that move in front
+				// of the tuple would run before these elements, so each of them is first
+				// bound to a temporary, in order.
+				var keptInTuple:Array<Int> = [];
+				function bindKeptElements():Void {
+					for (position in keptInTuple) {
+						var tempName = freshTempName(position);
+						extractedAssignments.push(ElixirASTHelpers.make(EMatch(PVar(tempName), newElements[position])));
+						newElements[position] = ElixirASTHelpers.make(EVar(tempName));
+					}
+					keptInTuple = [];
+				}
+
+				function freezeOverlappingVars(assignedNames:Map<String, Bool>):Void {
+					if (assignedNames == null)
+						return;
+					for (position in 0...newElements.length) {
+						switch (newElements[position].def) {
+							case EVar(existingName) if (assignedNames.exists(existingName)):
+								var tempName = freshTempName(position);
+								extractedAssignments.push(ElixirASTHelpers.make(EMatch(PVar(tempName), newElements[position])));
+								newElements[position] = ElixirASTHelpers.make(EVar(tempName));
+							default:
+						}
+					}
+				}
+
+				function emitExtractedElement(expr:ElixirAST, position:Int):Void {
+					var unwrapped = unwrapParens(expr);
+					var directTarget = directAssignmentTarget(unwrapped);
+					if (directTarget != null) {
+						var assigned = new Map<String, Bool>();
+						collectDirectAssignedNames(unwrapped, assigned);
+						bindKeptElements();
+						freezeOverlappingVars(assigned);
+						extractedAssignments.push(unwrapped);
+						newElements.push(ElixirASTHelpers.make(EVar(directTarget)));
+						return;
+					}
+					var assigned = new Map<String, Bool>();
+					collectDirectAssignedNames(expr, assigned);
+					bindKeptElements();
+					freezeOverlappingVars(assigned);
+					var tempVar = freshTempName(position);
+					var extractedExpr = extractInlineExpression(expr);
+					var assignment = ElixirASTHelpers.make(EMatch(PVar(tempVar), extractedExpr));
+					extractedAssignments.push(assignment);
+					newElements.push(ElixirASTHelpers.make(EVar(tempVar)));
+				}
+
+				for (i in 0...elements.length) {
+					var element = elements[i];
+
+					#if debug_inline_tuple_extraction_verbose
+					#end
+
+					// Special check for EBlock patterns that come from inline expansion
+					// These have the pattern: EBlock([EMatch(PVar(len), ENil), EIf(...)])
+					var isProblematicBlock = switch (element.def) {
+						case EBlock(exprs) if (exprs.length >= 2):
+							#if debug_inline_tuple_extraction
+							if (exprs.length > 1) {}
+							#end
+
+							// Check if first is an assignment to nil (from optional parameter)
+							var hasNilAssignment = switch (exprs[0].def) {
+								case EMatch(PVar(name), {def: ENil}):
+									#if debug_inline_tuple_extraction
+									#end
+									true;
+								default: false;
+							};
+							// Check if second is an if statement
+							var hasIfStatement = exprs.length > 1 && switch (exprs[1].def) {
+								case EIf(_, _, _):
+									#if debug_inline_tuple_extraction
+									#end
+									true;
+								default: false;
+							};
+
+							var result = hasNilAssignment && hasIfStatement;
+							#if debug_inline_tuple_extraction
+							if (result) {}
+							#end
+							result;
+						default:
+							false;
+					};
+
+					// A block of helper statements followed by a value, such as
+					// `[receiver = batch.values, Enum.find_index(receiver, ...)]`. Move the
+					// helper statements in front of the tuple, in their order, and keep the
+					// value in the tuple. Every statement must survive: the value uses the
+					// names that the statements bind.
+					var helperBlock:Null<Array<ElixirAST>> = switch (element.def) {
+						case EBlock(exprs) if (!isProblematicBlock && exprs.length >= 2 && containsInlineAssignment(element)): exprs;
+						default: null;
+					};
+
+					if (helperBlock != null) {
+						var assigned = new Map<String, Bool>();
+						for (index in 0...helperBlock.length - 1)
+							collectDirectAssignedNames(helperBlock[index], assigned);
+						bindKeptElements();
+						freezeOverlappingVars(assigned);
+						for (index in 0...helperBlock.length - 1)
+							extractedAssignments.push(helperBlock[index]);
+						var value = helperBlock[helperBlock.length - 1];
+						if (containsInlineAssignment(value)) {
+							emitExtractedElement(value, i);
+						} else {
+							newElements.push(value);
+							if (!isPlainValue(value))
+								keptInTuple.push(i);
+						}
+						needsExtraction = true;
+					} else if (isProblematicBlock || containsInlineAssignment(element)) {
+						#if debug_inline_tuple_extraction
+						#end
+						emitExtractedElement(element, i);
+						needsExtraction = true;
+					} else {
+						// Keep element as-is
+						newElements.push(element);
+						if (!isPlainValue(element))
+							keptInTuple.push(i);
+					}
+				}
+
+				if (needsExtraction) {
 					#if debug_inline_tuple_extraction
 					#end
 
-					// Check if any element contains inline assignments that need extraction
-					var needsExtraction = false;
-					var extractedAssignments:Array<ElixirAST> = [];
-					var newElements:Array<ElixirAST> = [];
+					// Create a block with assignments followed by the tuple
+					var newTuple = ElixirASTHelpers.make(ETuple(newElements));
+					var blockExprs = extractedAssignments.copy();
+					blockExprs.push(newTuple);
 
-					// Names of temporaries that an inner tuple already uses. A new temporary
-					// must not take one of them, or it would be bound again before it is read.
-					var usedTempNames = new Map<String, Bool>();
-					reflaxe.elixir.ast.ASTUtils.walk(node, function(inner:ElixirAST):Void {
-						switch (inner.def) {
-							case EVar(name) | EMatch(PVar(name), _) if (StringTools.startsWith(name, "tuple_elem_")):
-								usedTempNames.set(name, true);
-							default:
-						}
-					});
-					function freshTempName(position:Int):String {
-						var name = 'tuple_elem_$position';
-						var attempt = 1;
-						while (usedTempNames.exists(name)) {
-							name = 'tuple_elem_${position}_$attempt';
-							attempt++;
-						}
-						usedTempNames.set(name, true);
-						return name;
-					}
+					return ElixirASTHelpers.make(EBlock(blockExprs));
+				}
 
-					// Elements still inside the tuple that are not plain values. Haxe
-					// evaluates arguments from left to right. Statements that move in front
-					// of the tuple would run before these elements, so each of them is first
-					// bound to a temporary, in order.
-					var keptInTuple:Array<Int> = [];
-					function bindKeptElements():Void {
-						for (position in keptInTuple) {
-							var tempName = freshTempName(position);
-							extractedAssignments.push(ElixirASTHelpers.make(EMatch(PVar(tempName), newElements[position])));
-							newElements[position] = ElixirASTHelpers.make(EVar(tempName));
-						}
-						keptInTuple = [];
-					}
-
-					for (i in 0...elements.length) {
-						var element = elements[i];
-
-						#if debug_inline_tuple_extraction_verbose
-						#end
-
-						// Special check for EBlock patterns that come from inline expansion
-						// These have the pattern: EBlock([EMatch(PVar(len), ENil), EIf(...)])
-						var isProblematicBlock = switch (element.def) {
-							case EBlock(exprs) if (exprs.length >= 2):
-								#if debug_inline_tuple_extraction
-								if (exprs.length > 1) {}
-								#end
-
-								// Check if first is an assignment to nil (from optional parameter)
-								var hasNilAssignment = switch (exprs[0].def) {
-									case EMatch(PVar(name), {def: ENil}):
-										#if debug_inline_tuple_extraction
-										#end
-										true;
-									default: false;
-								};
-								// Check if second is an if statement
-								var hasIfStatement = exprs.length > 1 && switch (exprs[1].def) {
-									case EIf(_, _, _):
-										#if debug_inline_tuple_extraction
-										#end
-										true;
-									default: false;
-								};
-
-								var result = hasNilAssignment && hasIfStatement;
-								#if debug_inline_tuple_extraction
-								if (result) {}
-								#end
-								result;
-							default:
-								false;
-						};
-
-						// A block of helper statements followed by a value, such as
-						// `[receiver = batch.values, Enum.find_index(receiver, ...)]`. Move the
-						// helper statements in front of the tuple, in their order, and keep the
-						// value in the tuple. Every statement must survive: the value uses the
-						// names that the statements bind.
-						var helperBlock:Null<Array<ElixirAST>> = switch (element.def) {
-							case EBlock(exprs) if (!isProblematicBlock && exprs.length >= 2 && containsInlineAssignment(element)): exprs;
-							default: null;
-						};
-
-						if (helperBlock != null) {
-							bindKeptElements();
-							for (index in 0...helperBlock.length - 1)
-								extractedAssignments.push(helperBlock[index]);
-							var value = helperBlock[helperBlock.length - 1];
-							if (containsInlineAssignment(value)) {
-								var valueVar = freshTempName(i);
-								extractedAssignments.push(ElixirASTHelpers.make(EMatch(PVar(valueVar), extractInlineExpression(value))));
-								newElements.push(ElixirASTHelpers.make(EVar(valueVar)));
-							} else {
-								newElements.push(value);
-								if (!isPlainValue(value))
-									keptInTuple.push(i);
-							}
-							needsExtraction = true;
-						} else if (isProblematicBlock || containsInlineAssignment(element)) {
-							#if debug_inline_tuple_extraction
-							#end
-							bindKeptElements();
-
-							// Extract the inline assignment to a temporary variable
-							var tempVar = freshTempName(i);
-
-							// Create the assignment: tuple_elem_i = <extracted expression>
-							var extractedExpr = extractInlineExpression(element);
-							var assignment = ElixirASTHelpers.make(EMatch(PVar(tempVar), extractedExpr));
-							extractedAssignments.push(assignment);
-
-							// Replace the element with the temporary variable
-							newElements.push(ElixirASTHelpers.make(EVar(tempVar)));
-							needsExtraction = true;
-						} else {
-							// Keep element as-is
-							newElements.push(element);
-							if (!isPlainValue(element))
-								keptInTuple.push(i);
-						}
-					}
-
-					if (needsExtraction) {
-						#if debug_inline_tuple_extraction
-						#end
-
-						// Create a block with assignments followed by the tuple
-						var newTuple = ElixirASTHelpers.make(ETuple(newElements));
-						var blockExprs = extractedAssignments.copy();
-						blockExprs.push(newTuple);
-
-						return ElixirASTHelpers.make(EBlock(blockExprs));
-					}
-
-				default:
-					// Not a tuple, continue traversal
-			}
-			return node;
-		});
+			default:
+				// Not a tuple, continue traversal
+		}
+		return node;
 	}
 
 	/**
@@ -965,42 +1075,164 @@ class InlineExpansionTransforms {
 	 * @return True if it contains problematic inline assignments
 	 */
 	static function containsInlineAssignment(expr:ElixirAST):Bool {
-		#if debug_inline_tuple_extraction_verbose
-		// Log what we're checking
-		switch (expr.def) {
-			case EBlock(_):
-				trace('[XRay InlineTupleExtraction] Checking EBlock for assignments');
-			case EIf(_, _, _):
-				trace('[XRay InlineTupleExtraction] Checking EIf for assignments');
-			case EMatch(_, _):
-				trace('[XRay InlineTupleExtraction] Found EMatch!');
-			case EBinary(Match, _, _):
-				trace('[XRay InlineTupleExtraction] Found EBinary(Match)!');
-			default:
-		}
-		#end
-
-		return switch (expr.def) {
-			// Direct assignment patterns
-			case EMatch(_, _): true;
-			case EBinary(Match, _, _): true;
-
-			// Blocks with assignments (from inline expansion)
-			case EBlock(exprs):
-				if (exprs.length > 0) {
-					for (e in exprs) {
-						if (containsInlineAssignment(e))
-							return true;
+		if (expr == null || expr.def == null)
+			return false;
+		var found = false;
+		function scan(node:ElixirAST, inValueSubexpr:Bool):Void {
+			if (found || node == null || node.def == null)
+				return;
+			switch (node.def) {
+				case EFn(_) | EDef(_, _, _, _) | EDefp(_, _, _, _) | EDefmacro(_, _, _, _) | EDefmacrop(_, _, _, _):
+					return;
+				case EMatch(_, _) | EBinary(Match, _, _):
+					found = true;
+					return;
+				case EBlock(stmts) | EDo(stmts):
+					// Multi-statement blocks nested inside value-position operands (e.g.
+					// `indexOf(...) + step(...)` or `to_form(params, block)`) are printed as
+					// self-contained IIFEs `(fn -> ... end).()`; their internal bindings do
+					// not escape into the enclosing tuple scope.
+					if (inValueSubexpr && stmts.length >= 2)
+						return;
+					for (stmt in stmts)
+						scan(stmt, false);
+					return;
+				case EParen(inner):
+					scan(inner, inValueSubexpr);
+					return;
+				case EIf(cond, thenBranch, elseBranch) | EUnless(cond, thenBranch, elseBranch):
+					scan(cond, true);
+					scan(thenBranch, false);
+					if (elseBranch != null)
+						scan(elseBranch, false);
+					return;
+				case ECase(target, clauses):
+					scan(target, true);
+					for (clause in clauses) {
+						if (clause.guard != null)
+							scan(clause.guard, true);
+						scan(clause.body, false);
 					}
+					return;
+				case ECond(clauses):
+					for (clause in clauses) {
+						scan(clause.condition, true);
+						scan(clause.body, false);
+					}
+					return;
+				default:
+			}
+			ElixirASTTransformer.iterateAST(node, child -> scan(child, true));
+		}
+		scan(expr, false);
+		return found;
+	}
+
+	static function unwrapParens(expr:ElixirAST):ElixirAST {
+		var current = expr;
+		while (current != null && current.def != null) {
+			switch (current.def) {
+				case EParen(inner):
+					current = inner;
+				default:
+					return current;
+			}
+		}
+		return current;
+	}
+
+	static function directAssignmentTarget(expr:ElixirAST):Null<String> {
+		if (expr == null || expr.def == null)
+			return null;
+		return switch (expr.def) {
+			case EMatch(PVar(name), _) if (name != null && name.length > 0 && name != "_"):
+				name;
+			case EBinary(Match, lhs, _):
+				var unwrappedLhs = unwrapParens(lhs);
+				switch (unwrappedLhs != null ? unwrappedLhs.def : null) {
+					case EVar(name) if (name != null && name.length > 0 && name != "_"): name;
+					default: null;
 				}
-				false;
-
-			// Check nested expressions
-			case EIf(cond, then, els): containsInlineAssignment(cond) || containsInlineAssignment(then) || (els != null && containsInlineAssignment(els));
-
 			default:
-				false;
+				null;
 		};
+	}
+
+	static function collectDirectAssignedNames(expr:ElixirAST, out:Map<String, Bool>):Void {
+		if (expr == null || expr.def == null)
+			return;
+		function scan(node:ElixirAST, inValueSubexpr:Bool):Void {
+			if (node == null || node.def == null)
+				return;
+			switch (node.def) {
+				case EFn(_) | EDef(_, _, _, _) | EDefp(_, _, _, _) | EDefmacro(_, _, _, _) | EDefmacrop(_, _, _, _):
+					return;
+				case EMatch(pattern, rhs):
+					scan(rhs, true);
+					collectPatternBinders(pattern, out);
+					return;
+				case EBinary(Match, lhs, rhs):
+					scan(rhs, true);
+					var unwrappedLhs = unwrapParens(lhs);
+					if (unwrappedLhs != null) {
+						switch (unwrappedLhs.def) {
+							case EVar(name) if (name != null && name.length > 0 && name != "_"):
+								out.set(name, true);
+							default:
+						}
+					}
+					return;
+				case EBlock(stmts) | EDo(stmts):
+					if (inValueSubexpr && stmts.length >= 2)
+						return;
+					for (stmt in stmts)
+						scan(stmt, false);
+					return;
+				case EParen(inner):
+					scan(inner, inValueSubexpr);
+					return;
+				case EIf(cond, thenBranch, elseBranch) | EUnless(cond, thenBranch, elseBranch):
+					scan(cond, true);
+					scan(thenBranch, false);
+					if (elseBranch != null)
+						scan(elseBranch, false);
+					return;
+				case ECase(target, clauses):
+					scan(target, true);
+					for (clause in clauses) {
+						if (clause.guard != null)
+							scan(clause.guard, true);
+						scan(clause.body, false);
+					}
+					return;
+				case ECond(clauses):
+					for (clause in clauses) {
+						scan(clause.condition, true);
+						scan(clause.body, false);
+					}
+					return;
+				default:
+			}
+			ElixirASTTransformer.iterateAST(node, child -> scan(child, true));
+		}
+		scan(expr, false);
+	}
+
+	static function collectPatternBinders(pattern:Null<ElixirAST.EPattern>, out:Map<String, Bool>):Void {
+		if (pattern == null)
+			return;
+		switch (pattern) {
+			case PPin(_):
+				return;
+			case PVar(name) if (name != null && name.length > 0 && name != "_"):
+				out.set(name, true);
+			case PAlias(name, inner):
+				if (name != null && name.length > 0 && name != "_")
+					out.set(name, true);
+				collectPatternBinders(inner, out);
+			default:
+				reflaxe.elixir.ast.ElixirPatternChildren.forEachImmediate(pattern, _ -> {}, child -> collectPatternBinders(child, out));
+		}
 	}
 
 	/**
@@ -1010,7 +1242,7 @@ class InlineExpansionTransforms {
 	 * this extracts the complete if-else expression
 	 * 
 	 * @param expr The expression containing inline assignments
-	 * @return The extracted expression without inline assignments
+	 * @return The extracted expression preserving all assignments
 	 */
 	static function extractInlineExpression(expr:ElixirAST):ElixirAST {
 		return switch (expr.def) {
@@ -1033,10 +1265,6 @@ class InlineExpansionTransforms {
 					// that its earlier statements bind, so no statement may be dropped.
 					expr;
 				}
-
-			// For simple assignments, extract the right-hand side
-			case EMatch(_, right): right;
-			case EBinary(Match, _, right): right;
 
 			default:
 				expr;

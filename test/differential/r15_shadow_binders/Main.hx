@@ -17,7 +17,7 @@ class Lexer {
 		return i < toks.length;
 
 	public function next():String
-		return toks[i++];
+		return toks[i];
 }
 
 class Main {

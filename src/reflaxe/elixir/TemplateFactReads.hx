@@ -120,6 +120,16 @@ class TemplateFactReads {
 	}
 
 	/**
+	 * Drops kept template-fact records when a compilation server switches
+	 * workspaces so reads from a previous project folder cannot influence the
+	 * new workspace.
+	 */
+	public static function resetForWorkspaceSwitch():Void {
+		publishedReads = new Map();
+		publishedFacts = new Map();
+	}
+
+	/**
 	 * Starts a request with this request's template facts. Computes the
 	 * fingerprint of each fact that Haxe typed since the last publication, or
 	 * that has no fingerprint yet; reuses the published one for every other.

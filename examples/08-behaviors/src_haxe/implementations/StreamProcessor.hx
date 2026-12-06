@@ -27,13 +27,12 @@ class StreamProcessor {
 
 	// GenServer callbacks
 	public function genserver_init(args:ProcessorConfig):{ok:ProcessorState} {
-		this.config = args;
-		this.processingState = {
+		var initialState:ProcessorState = {
 			processed_count: 0,
 			errors: 0,
 			last_processed: null
 		};
-		return {ok: this.processingState};
+		return {ok: initialState};
 	}
 
 	// DataProcessor behavior implementation

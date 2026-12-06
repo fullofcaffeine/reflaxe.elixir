@@ -18,6 +18,7 @@ import reflaxe.elixir.ast.transformers.ShadowedInitAssignPruneTransforms;
 import reflaxe.elixir.ast.transformers.IfConstSimplifyTransforms;
 import reflaxe.elixir.ast.transformers.UnderscorePromoteByUseLateTransforms;
 import reflaxe.elixir.ast.transformers.CaseTupleBinderUnshadowTransforms;
+import reflaxe.elixir.ast.transformers.ControlFlowStateHoistTransforms;
 import reflaxe.elixir.ast.transformers.ReduceWhileAccumulatorTransform;
 
 /** Focused executable contracts for warning-producing upstream stdlib AST shapes. */
@@ -63,6 +64,7 @@ class TestStdlibWarningTransforms {
 		testCaseBinderArgCollisionAvoidUnrewritableRefs();
 		testExportCallerReassignmentsPreservesTrailingBinaryMatch();
 		testReduceWhileAccumulatorPreservesPreControlTransferAssignments();
+		testControlFlowValueSubexprAndTryHoisting();
 
 		Sys.println("Stdlib warning transform contracts passed");
 		return macro null;
@@ -1399,6 +1401,152 @@ class TestStdlibWarningTransforms {
 		var tupleOverwritePrinted = ElixirASTPrinter.printAST(tupleOverwriteResult);
 		if (tupleOverwritePrinted.indexOf("{:cont, {true}}") >= 0 || tupleOverwritePrinted.indexOf("{:cont, {seen_acc}}") < 0)
 			fail("ReduceWhileAccumulatorTransform clobbered tuple-rebound accumulator in {:cont, {seen_acc}}: " + tupleOverwritePrinted);
+	}
+
+	static function testControlFlowValueSubexprAndTryHoisting():Void {
+		// 1. Call arg control flow captures earlier mutated sibling before lifting.
+		var initV = makeAST(EMatch(PVar("v"), makeAST(EInteger(1))));
+		var assignIf = makeAST(EIf(makeAST(EVar("c")), makeAST(EBlock([makeAST(EMatch(PVar("v"), makeAST(EInteger(2)))), makeAST(EString("a"))])),
+			makeAST(EString("b"))));
+		var pairCall = makeAST(EMatch(PVar("out"), makeAST(ECall(null, "pair", [makeAST(EVar("v")), assignIf]))));
+		var callOrderFn = makeAST(EDef("call_order", [PVar("c")], null,
+			makeAST(EBlock([initV, pairCall, makeAST(ETuple([makeAST(EVar("out")), makeAST(EVar("v"))]))]))));
+		var callOrderPrinted = ElixirASTPrinter.printAST(ControlFlowStateHoistTransforms.pass(callOrderFn));
+		if (callOrderPrinted.indexOf("reflaxe_outer_arg_") < 0
+			|| callOrderPrinted.indexOf("{reflaxe_outer_val_") < 0
+			|| callOrderPrinted.indexOf("pair(reflaxe_outer_arg_") < 0)
+			fail("ControlFlowStateHoistTransforms must capture earlier sibling v before lifting call-arg if: " + callOrderPrinted);
+
+		// 2. Value-position ETry exports updated outer local alongside try result.
+		var tryExpr = makeAST(ETry(makeAST(EBlock([makeAST(EMatch(PVar("v"), makeAST(EInteger(2)))), makeAST(EString("ok"))])), [
+			{
+				pattern: PVar("err"),
+				varName: "err",
+				body: makeAST(EBlock([makeAST(EMatch(PVar("v"), makeAST(EInteger(9)))), makeAST(EString("caught"))]))
+			}
+		], [], null, null));
+		var valueTryFn = makeAST(EDef("val_try", [], null, makeAST(EBlock([
+			initV,
+			makeAST(EMatch(PVar("r"), tryExpr)),
+			makeAST(ETuple([makeAST(EVar("r")), makeAST(EVar("v"))]))
+		]))));
+		var valueTryPrinted = ElixirASTPrinter.printAST(ControlFlowStateHoistTransforms.pass(valueTryFn));
+		if (valueTryPrinted.indexOf("{r, v} = try do") < 0
+			|| valueTryPrinted.indexOf("{\"ok\", v}") < 0
+			|| valueTryPrinted.indexOf("{\"caught\", v}") < 0)
+			fail("ControlFlowStateHoistTransforms must hoist value-position ETry updates: " + valueTryPrinted);
+
+		// 3. Short-circuit `first and (if ...)` desugars to nested `if` instead of eager lifting.
+		var shortCircuitRhs = makeAST(EIf(makeAST(EVar("second")),
+			makeAST(EBlock([makeAST(EMatch(PVar("v"), makeAST(EInteger(9)))), makeAST(EBoolean(true))])), makeAST(EBoolean(false))));
+		var shortCircuitFn = makeAST(EDef("short_and", [PVar("first"), PVar("second")], null, makeAST(EBlock([
+			initV,
+			makeAST(EMatch(PVar("ok"), makeAST(EBinary(And, makeAST(EVar("first")), shortCircuitRhs)))),
+			makeAST(ETuple([makeAST(EVar("ok")), makeAST(EVar("v"))]))
+		]))));
+		var shortCircuitPrinted = ElixirASTPrinter.printAST(ControlFlowStateHoistTransforms.pass(shortCircuitFn));
+		if (shortCircuitPrinted.indexOf("{ok, v} = if (first) do") < 0 || shortCircuitPrinted.indexOf(" and ") >= 0)
+			fail("ControlFlowStateHoistTransforms must preserve short-circuit evaluation for RHS updates: " + shortCircuitPrinted);
+
+		// 4. Tail expression skips dead hoist when unread, but lifts when a later sibling reads the variable.
+		var deadTailFn = makeAST(EDef("dead_tail", [PVar("c")], null, makeAST(EBlock([initV, makeAST(ECall(null, "wrap", [assignIf]))]))));
+		var deadTailPrinted = ElixirASTPrinter.printAST(ControlFlowStateHoistTransforms.pass(deadTailFn));
+		if (deadTailPrinted.indexOf("reflaxe_outer_val_") >= 0)
+			fail("ControlFlowStateHoistTransforms must not emit a dead lift for unread tail-expression updates: " + deadTailPrinted);
+
+		var liveTailFn = makeAST(EDef("live_tail", [PVar("c")], null, makeAST(EBlock([initV, makeAST(ECall(null, "pair", [assignIf, makeAST(EVar("v"))]))]))));
+		var liveTailPrinted = ElixirASTPrinter.printAST(ControlFlowStateHoistTransforms.pass(liveTailFn));
+		if (liveTailPrinted.indexOf("{reflaxe_outer_val_") < 0 || liveTailPrinted.indexOf("pair(reflaxe_outer_val_") < 0)
+			fail("ControlFlowStateHoistTransforms must lift tail-expression updates read by a later sibling: " + liveTailPrinted);
+
+		// 5. ECond clause condition containing control flow desugars to nested if without `->` syntax error.
+		var condWithIf = makeAST(ECond([
+			{condition: makeAST(EVar("first")), body: makeAST(EString("first"))},
+			{
+				condition: makeAST(EIf(makeAST(EVar("c")), makeAST(EBlock([makeAST(EMatch(PVar("v"), makeAST(EInteger(42)))), makeAST(EBoolean(true))])),
+					makeAST(EBoolean(false)))),
+				body: makeAST(EString("hit"))
+			},
+			{condition: makeAST(EBoolean(true)), body: makeAST(EString("miss"))}
+		]));
+		var condFn = makeAST(EDef("cond_cf", [PVar("first"), PVar("c")], null, makeAST(EBlock([
+			initV,
+			makeAST(EMatch(PVar("r"), condWithIf)),
+			makeAST(ETuple([makeAST(EVar("r")), makeAST(EVar("v"))]))
+		]))));
+		var condPrinted = ElixirASTPrinter.printAST(ControlFlowStateHoistTransforms.pass(condFn));
+		if (condPrinted.indexOf("cond do") >= 0 || condPrinted.indexOf("{r, v} = if (first) do") < 0 || condPrinted.indexOf("v = 42") < 0)
+			fail("ControlFlowStateHoistTransforms must desugar ECond with control-flow condition cleanly: " + condPrinted);
+
+		// 6. Tail EString interpolation checks only inside #{...}, not literal substring text.
+		var interpTailFn = makeAST(EDef("interp_tail", [PVar("c"), PVar("x")], null,
+			makeAST(EBlock([initV, makeAST(ECall(null, "pair", [assignIf, makeAST(EString("value=#{x}"))]))]))));
+		var interpTailPrinted = ElixirASTPrinter.printAST(ControlFlowStateHoistTransforms.pass(interpTailFn));
+		if (interpTailPrinted.indexOf("reflaxe_outer_val_") >= 0)
+			fail("ControlFlowStateHoistTransforms must not false-positive on literal substring text outside #{...}: " + interpTailPrinted);
+
+		// 7. ECond with control-flow condition inside a call argument desugars even when updates are dead.
+		var condInCallArgFn = makeAST(EDef("cond_in_call_arg", [PVar("first"), PVar("c")], null,
+			makeAST(EBlock([initV, makeAST(ECall(null, "pair", [makeAST(EInteger(1)), condWithIf]))]))));
+		var condInCallArgPrinted = ElixirASTPrinter.printAST(ControlFlowStateHoistTransforms.pass(condInCallArgFn));
+		if (condInCallArgPrinted.indexOf("cond do") >= 0)
+			fail("ControlFlowStateHoistTransforms must desugar ECond with control-flow condition inside call arguments: " + condInCallArgPrinted);
+
+		// 8. Printer wraps EMatch/EBinary(Match) whose RHS is an inline if inside maps, structs, struct updates, and keyword lists.
+		var inlineIfMatch = makeAST(EBinary(Match, makeAST(EVar("a")), makeAST(EIf(makeAST(EVar("c")), makeAST(EInteger(10)), makeAST(EInteger(20))))));
+		var mapPrinted = ElixirASTPrinter.printAST(makeAST(EMap([{key: makeAST(EAtom("k")), value: inlineIfMatch}])));
+		var structPrinted = ElixirASTPrinter.printAST(makeAST(EStruct("Foo", [{key: "k", value: inlineIfMatch}])));
+		var structUpdatePrinted = ElixirASTPrinter.printAST(makeAST(EStructUpdate(makeAST(EVar("s")), [{key: "k", value: inlineIfMatch}])));
+		var kwPrinted = ElixirASTPrinter.printAST(makeAST(EKeywordList([{key: "k", value: inlineIfMatch}])));
+		for (rendered in [mapPrinted, structPrinted, structUpdatePrinted, kwPrinted]) {
+			if (rendered.indexOf("k: (a = if") < 0)
+				fail("ElixirASTPrinter must wrap match-to-inline-if values in parentheses in map/struct/keyword contexts; got: " + rendered);
+		}
+
+		// 9. Multi-level chained subexpression match lifts both targets into prelude when live.
+		var initA = makeAST(EMatch(PVar("a"), makeAST(EInteger(1))));
+		var initB = makeAST(EMatch(PVar("b"), makeAST(EInteger(1))));
+		var chained3 = makeAST(EBinary(Match, makeAST(EVar("b")),
+			makeAST(EBinary(Match, makeAST(EVar("a")), makeAST(EIf(makeAST(EVar("c")), makeAST(EInteger(10)), makeAST(EInteger(20))))))));
+		var chained3Fn = makeAST(EDef("chained_three", [PVar("c")], null, makeAST(EBlock([
+			initA,
+			initB,
+			makeAST(EMatch(PVar("out"), makeAST(ECall(null, "pair", [chained3, makeAST(EVar("b"))])))),
+			makeAST(ETuple([makeAST(EVar("out")), makeAST(EVar("a")), makeAST(EVar("b"))]))
+		]))));
+		var chained3Printed = ElixirASTPrinter.printAST(ControlFlowStateHoistTransforms.pass(chained3Fn));
+		if (chained3Printed.indexOf("b = if") < 0 || chained3Printed.indexOf("a = b") < 0 || chained3Printed.indexOf("pair(b, b)") < 0)
+			fail("ControlFlowStateHoistTransforms must hoist multi-level chained subexpression matches cleanly: " + chained3Printed);
+
+		// 10. ECond with control-flow condition and no final true clause preserves CondClauseError;
+		// ECond whose condition control flow does not update any outer variable remains cond.
+		var condNoElse = makeAST(ECond([
+			{
+				condition: makeAST(EIf(makeAST(EVar("c")), makeAST(EBlock([makeAST(EMatch(PVar("v"), makeAST(EInteger(9)))), makeAST(EBoolean(true))])),
+					makeAST(EBoolean(false)))),
+				body: makeAST(EString("hit"))
+			}
+		]));
+		var condNoElseFn = makeAST(EDef("cond_no_else", [PVar("c")], null, makeAST(EBlock([
+			initV,
+			makeAST(EMatch(PVar("r"), condNoElse)),
+			makeAST(ETuple([makeAST(EVar("r")), makeAST(EVar("v"))]))
+		]))));
+		var condNoElsePrinted = ElixirASTPrinter.printAST(ControlFlowStateHoistTransforms.pass(condNoElseFn));
+		if (condNoElsePrinted.indexOf("raise CondClauseError") < 0 || condNoElsePrinted.indexOf("cond do") >= 0)
+			fail("ControlFlowStateHoistTransforms must raise CondClauseError when desugared ECond has no true fallback: " + condNoElsePrinted);
+
+		var pureCond = makeAST(ECond([
+			{
+				condition: makeAST(EBinary(NotEqual, makeAST(EVar("x")), makeAST(EIf(makeAST(EVar("c")), makeAST(EInteger(1)), makeAST(EInteger(0)))))),
+				body: makeAST(EString("diff"))
+			},
+			{condition: makeAST(EBoolean(true)), body: makeAST(EString("same"))}
+		]));
+		var pureCondFn = makeAST(EDef("pure_cond", [PVar("x"), PVar("c")], null, pureCond));
+		var pureCondPrinted = ElixirASTPrinter.printAST(ControlFlowStateHoistTransforms.pass(pureCondFn));
+		if (pureCondPrinted.indexOf("cond do") < 0)
+			fail("ControlFlowStateHoistTransforms must keep ECond intact when condition control flow writes no outer variable: " + pureCondPrinted);
 	}
 
 	static function assertNode(actual:ElixirASTNode, expectedDef:ElixirASTDef, message:String):Void {

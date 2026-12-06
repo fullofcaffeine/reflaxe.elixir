@@ -6,10 +6,10 @@ defmodule Calculator do
     struct
   end
   def add(struct, n) do
-    _ = %{struct | value: struct.value + n}
+    %{struct | value: struct.value + n}
   end
   def multiply(struct, factor) do
-    _ = %{struct | value: struct.value * factor}
+    %{struct | value: struct.value * factor}
   end
   def get_value(struct) do
     struct.value

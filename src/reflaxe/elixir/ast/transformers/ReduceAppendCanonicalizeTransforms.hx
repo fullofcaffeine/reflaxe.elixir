@@ -40,20 +40,23 @@ import reflaxe.elixir.ast.ElixirASTPrinter;
 class ReduceAppendCanonicalizeTransforms {
 	static function containsVar(ast:ElixirAST, name:String):Bool {
 		var found = false;
-		ElixirASTTransformer.transformNode(ast, function(n:ElixirAST):ElixirAST {
+		walkCurrentScope(ast, function(n:ElixirAST):Void {
+			if (found)
+				return;
 			switch (n.def) {
 				case EVar(v) if (v == name):
 					found = true;
 				default:
 			}
-			return n;
 		});
 		return found;
 	}
 
 	static function containsSelfAppend(ast:ElixirAST, name:String):Bool {
 		var found = false;
-		ElixirASTTransformer.transformNode(ast, function(n:ElixirAST):ElixirAST {
+		walkCurrentScope(ast, function(n:ElixirAST):Void {
+			if (found)
+				return;
 			switch (n.def) {
 				case ERemoteCall(_, "concat", args) | ECall(_, "concat", args) if (args.length == 2 && containsVar(args[0], name)):
 					found = true;
@@ -61,7 +64,6 @@ class ReduceAppendCanonicalizeTransforms {
 					found = true;
 				default:
 			}
-			return n;
 		});
 		return found;
 	}
@@ -240,14 +242,14 @@ class ReduceAppendCanonicalizeTransforms {
 											};
 											if (lhs != null && containsSelfAppend(rhs, lhs) && isAlias(lhs)) {
 												localRewrote = true;
-												var rhs2 = ElixirASTTransformer.transformNode(rhs, function(t:ElixirAST):ElixirAST {
+												var rhs2 = ElixirASTTransformer.transformNodeUntil(rhs, function(t:ElixirAST):ElixirAST {
 													return switch (t.def) {
 														case EVar(v) if (v == lhs): makeASTWithMeta(EVar(accName), t.metadata, t.pos);
 														case EVar(v2) if (elementAlias != null && v2 == elementAlias): makeASTWithMeta(EVar(binderName),
 																t.metadata, t.pos);
 														default: t;
 													}
-												});
+												}, isNestedCallback);
 												makeASTWithMeta(EBinary(Match, makeAST(EVar(accName)), rhs2), node.metadata, node.pos);
 											} else switch (rhs.def) {
 												case ERemoteCall(_, "concat", cargs) if (lhs != null && cargs.length == 2):
@@ -257,13 +259,13 @@ class ReduceAppendCanonicalizeTransforms {
 													};
 													if (arg0IsLhs) {
 														localRewrote = true;
-														var rhsList2 = (elementAlias == null) ? cargs[1] : ElixirASTTransformer.transformNode(cargs[1],
+														var rhsList2 = (elementAlias == null) ? cargs[1] : ElixirASTTransformer.transformNodeUntil(cargs[1],
 															function(x:ElixirAST):ElixirAST {
 																return switch (x.def) {
 																	case EVar(v) if (v == elementAlias): makeASTWithMeta(EVar(binderName), x.metadata, x.pos);
 																	default: x;
 																}
-															});
+															}, isNestedCallback);
 														makeASTWithMeta(EBinary(Match, makeAST(EVar(accName)),
 															makeAST(ERemoteCall(makeAST(EVar("Enum")), "concat", [makeAST(EVar(accName)), rhsList2]))),
 															node.metadata, node.pos);
@@ -275,14 +277,14 @@ class ReduceAppendCanonicalizeTransforms {
 													};
 													if (lhsIsCat) {
 														localRewrote = true;
-														var list2 = (elementAlias == null) ? rcat : ElixirASTTransformer.transformNode(rcat,
+														var list2 = (elementAlias == null) ? rcat : ElixirASTTransformer.transformNodeUntil(rcat,
 															function(x2:ElixirAST):ElixirAST {
 																return switch (x2.def) {
 																	case EVar(vv) if (vv == elementAlias): makeASTWithMeta(EVar(binderName), x2.metadata,
 																			x2.pos);
 																	default: x2;
 																}
-															});
+															}, isNestedCallback);
 														makeASTWithMeta(EBinary(Match, makeAST(EVar(accName)),
 															makeAST(ERemoteCall(makeAST(EVar("Enum")), "concat", [makeAST(EVar(accName)), list2]))),
 															node.metadata, node.pos);
@@ -294,13 +296,13 @@ class ReduceAppendCanonicalizeTransforms {
 													};
 													if (isSelfC) {
 														localRewrote = true;
-														var rhsL2 = (elementAlias == null) ? cargsC[1] : ElixirASTTransformer.transformNode(cargsC[1],
+														var rhsL2 = (elementAlias == null) ? cargsC[1] : ElixirASTTransformer.transformNodeUntil(cargsC[1],
 															function(z:ElixirAST):ElixirAST {
 																return switch (z.def) {
 																	case EVar(vz) if (vz == elementAlias): makeASTWithMeta(EVar(binderName), z.metadata, z.pos);
 																	default: z;
 																}
-															});
+															}, isNestedCallback);
 														makeASTWithMeta(EBinary(Match, makeAST(EVar(accName)),
 															makeAST(ERemoteCall(makeAST(EVar("Enum")), "concat", [makeAST(EVar(accName)), rhsL2]))),
 															node.metadata, node.pos);
@@ -315,14 +317,14 @@ class ReduceAppendCanonicalizeTransforms {
 											};
 											if (lhs2 != null && containsSelfAppend(rhs2, lhs2) && isAlias(lhs2)) {
 												localRewrote = true;
-												var rhs2b = ElixirASTTransformer.transformNode(rhs2, function(t2:ElixirAST):ElixirAST {
+												var rhs2b = ElixirASTTransformer.transformNodeUntil(rhs2, function(t2:ElixirAST):ElixirAST {
 													return switch (t2.def) {
 														case EVar(vp) if (vp == lhs2): makeASTWithMeta(EVar(accName), t2.metadata, t2.pos);
 														case EVar(vp2) if (elementAlias != null && vp2 == elementAlias): makeASTWithMeta(EVar(binderName),
 																t2.metadata, t2.pos);
 														default: t2;
 													}
-												});
+												}, isNestedCallback);
 												makeASTWithMeta(EBinary(Match, makeAST(EVar(accName)), rhs2b), node.metadata, node.pos);
 											} else switch (rhs2.def) {
 												case ERemoteCall(_, "concat", cargs2) if (lhs2 != null && cargs2.length == 2):
@@ -332,13 +334,13 @@ class ReduceAppendCanonicalizeTransforms {
 													};
 													if (arg0IsLhs2) {
 														localRewrote = true;
-														var rhsListM2 = (elementAlias == null) ? cargs2[1] : ElixirASTTransformer.transformNode(cargs2[1],
+														var rhsListM2 = (elementAlias == null) ? cargs2[1] : ElixirASTTransformer.transformNodeUntil(cargs2[1],
 															function(y:ElixirAST):ElixirAST {
-																return switch (y.def) {
-																	case EVar(v2) if (v2 == elementAlias): makeASTWithMeta(EVar(binderName), y.metadata, y.pos);
-																	default: y;
-																}
-															});
+															return switch (y.def) {
+																case EVar(v2) if (v2 == elementAlias): makeASTWithMeta(EVar(binderName), y.metadata, y.pos);
+																default: y;
+															}
+														}, isNestedCallback);
 														makeASTWithMeta(EBinary(Match, makeAST(EVar(accName)),
 															makeAST(ERemoteCall(makeAST(EVar("Enum")), "concat", [makeAST(EVar(accName)), rhsListM2]))),
 															node.metadata, node.pos);
@@ -354,69 +356,50 @@ class ReduceAppendCanonicalizeTransforms {
 									didRewrite = true;
 								newBody.push(rewritten);
 							}
-							// Fallback: If no specific statement was rewritten but there is any
-							// Enum.concat(_, list) call in the body, rebuild body as
-							// acc = Enum.concat(acc, list') ; acc
+							// Fallback: if no assignment statement was rewritten, only canonicalize a
+							// bare statement `Enum.concat(target, list)` / `concat(target, list)` whose
+							// first operand is the reducer's accumulator itself (never an unrelated list
+							// such as `prefix.concat([x])` and never a bare `[x]` literal in a non-list
+							// reducer). Preserve surrounding statements rather than rebuilding the whole body.
 							var usedSpecificRewrite = didRewrite;
 							if (!usedSpecificRewrite && !declinedSelfAppend) {
-								#if debug_reduce_append_canon
-								#end
-								var foundList:Null<ElixirAST> = null;
-								var foundExpr:Null<ElixirAST> = null;
-								for (stmt2 in bodyStmts) {
-									if (isEnumReduceCall(stmt2))
-										continue;
-									// Only appends of this reducer count. An append inside a nested
-									// callback, such as `acc = Enum.reduce(ys, acc, fn y, inner -> ... end)`,
-									// belongs to that callback; rebuilding the body from it drops the inner loop.
-									walkCurrentScope(stmt2, function(n2:ElixirAST) {
-										switch (n2.def) {
-											case ERemoteCall(modX, "concat", argsX) if (argsX.length == 2):
-												// Capture list arg
-												foundList = argsX[1];
-												#if debug_reduce_append_canon
-												// DEBUG: Sys.println('[ReduceAppendCanonicalize] walk found ERemoteCall concat: ' + ElixirASTPrinter.print(n2, 0));
-												#end
-											case ECall(_, "concat", argsCX) if (argsCX.length == 2):
-												foundList = argsCX[1];
-												#if debug_reduce_append_canon
-												// DEBUG: Sys.println('[ReduceAppendCanonicalize] walk found ECall concat: ' + ElixirASTPrinter.print(n2, 0));
-												#end
-											case EList(itemsX) if (itemsX.length == 1):
-												// Capture singleton list element if present
-												if (foundExpr == null)
-													foundExpr = itemsX[0];
-											default:
-										}
-									});
-									if (foundList != null)
-										break;
-								}
-								#if debug_reduce_append_canon
-								// DEBUG: Sys.println('[ReduceAppendCanonicalize] fallback foundList=' + (foundList == null ? 'null' : ElixirASTPrinter.print(foundList, 0)) + ', foundExpr=' + (foundExpr == null ? 'null' : ElixirASTPrinter.print(foundExpr, 0)));
-								#end
-								// Guard: only rebuild if body currently returns acc
 								var returnsAcc = switch (bodyStmts.length > 0 ? bodyStmts[bodyStmts.length - 1].def : ENil) {
 									case EVar(v) if (v == accName): true;
 									default: false;
 								};
-								if ((foundList != null || foundExpr != null) && returnsAcc) {
-									var listNode:ElixirAST = (foundList != null) ? foundList : makeAST(EList([foundExpr]));
-									var listPrime = (elementAlias == null) ? listNode : ElixirASTTransformer.transformNode(listNode,
-										function(w:ElixirAST):ElixirAST {
-											return switch (w.def) {
-												case EVar(vw) if (vw == elementAlias): makeASTWithMeta(EVar(binderName), w.metadata, w.pos);
-												default: w;
-											}
-										});
-									#if debug_reduce_append_canon
-									// DEBUG: Sys.println('[ReduceAppendCanonicalize] fallback rebuilding acc concat with list=' + ElixirASTPrinter.print(listPrime, 0));
-									#end
-									newBody = [
-										makeAST(EBinary(Match, makeAST(EVar(accName)),
-											makeAST(ERemoteCall(makeAST(EVar("Enum")), "concat", [makeAST(EVar(accName)), listPrime])))),
-										makeAST(EVar(accName))
-									];
+								if (returnsAcc) {
+									var rewrittenBareBody:Array<ElixirAST> = [];
+									var rewroteBare = false;
+									for (stmt2 in newBody) {
+										var bareList:Null<ElixirAST> = switch (stmt2.def) {
+											case ERemoteCall(_, "concat", argsX) | ECall(_, "concat", argsX) if (argsX.length == 2):
+												switch (argsX[0].def) {
+													case EVar(targetName) if (targetName == accName):
+														argsX[1];
+													default:
+														null;
+												}
+											default:
+												null;
+										};
+										if (bareList != null) {
+											rewroteBare = true;
+											var listPrime = (elementAlias == null) ? bareList : ElixirASTTransformer.transformNodeUntil(bareList,
+												function(w:ElixirAST):ElixirAST {
+													return switch (w.def) {
+														case EVar(vw) if (vw == elementAlias): makeASTWithMeta(EVar(binderName), w.metadata, w.pos);
+														default: w;
+													}
+												}, isNestedCallback);
+											rewrittenBareBody.push(makeASTWithMeta(EBinary(Match, makeAST(EVar(accName)),
+												makeAST(ERemoteCall(makeAST(EVar("Enum")), "concat", [makeAST(EVar(accName)), listPrime]))),
+												stmt2.metadata, stmt2.pos));
+										} else {
+											rewrittenBareBody.push(stmt2);
+										}
+									}
+									if (rewroteBare)
+										newBody = rewrittenBareBody;
 								}
 							}
 

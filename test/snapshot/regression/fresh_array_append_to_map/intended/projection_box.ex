@@ -5,7 +5,6 @@ defmodule ProjectionBox do
     struct
   end
   def project(struct, value) do
-    struct = %{struct | offset: struct.offset + 1}
     value + struct.offset
   end
 end

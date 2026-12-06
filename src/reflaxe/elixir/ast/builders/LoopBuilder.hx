@@ -2879,17 +2879,17 @@ class LoopBuilder {
 				makeAST(ETuple(makeTupleVars([for (m in mutatedList) m.accName])));
 			};
 
-			// Temporarily remap mutated outer vars to accumulator names while compiling the reducer body.
+			// Temporarily remap mutated outer vars by TVar.id to accumulator names while compiling the reducer body.
+			// Never key by originalName: inner comprehensions or shadowed locals can share the same spelling (e.g. `g`)
+			// with a different TVar.id and must not inherit the outer reducer's accumulator binding.
 			var savedMappings:Array<{key:String, had:Bool, value:Null<String>}> = [];
 			if (compilationContext != null) {
 				for (m in mutatedList) {
 					var idKey = Std.string(m.id);
-					for (k in [idKey, m.originalName]) {
-						var had = compilationContext.tempVarRenameMap.exists(k);
-						var old = had ? compilationContext.tempVarRenameMap.get(k) : null;
-						savedMappings.push({key: k, had: had, value: old});
-						compilationContext.tempVarRenameMap.set(k, m.accName);
-					}
+					var had = compilationContext.tempVarRenameMap.exists(idKey);
+					var old = had ? compilationContext.tempVarRenameMap.get(idKey) : null;
+					savedMappings.push({key: idKey, had: had, value: old});
+					compilationContext.tempVarRenameMap.set(idKey, m.accName);
 				}
 			}
 			if (bodyContainsLoopControl && compilationContext != null && compilationContext.loopControlStateStack != null) {
@@ -3629,17 +3629,16 @@ class LoopBuilder {
 			makeAST(ETuple(makeTupleVars([for (m in mutatedList) m.accName])));
 		};
 
-		// Temporarily remap mutated outer vars to accumulator names while compiling the reducer body.
+		// Temporarily remap mutated outer vars by TVar.id to accumulator names while compiling the reducer body.
+		// Never key by originalName so same-named inner locals/comprehensions stay isolated.
 		var savedMappings:Array<{key:String, had:Bool, value:Null<String>}> = [];
 		if (compilationContext != null) {
 			for (m in mutatedList) {
 				var idKey = Std.string(m.id);
-				for (k in [idKey, m.originalName]) {
-					var had = compilationContext.tempVarRenameMap.exists(k);
-					var old = had ? compilationContext.tempVarRenameMap.get(k) : null;
-					savedMappings.push({key: k, had: had, value: old});
-					compilationContext.tempVarRenameMap.set(k, m.accName);
-				}
+				var had = compilationContext.tempVarRenameMap.exists(idKey);
+				var old = had ? compilationContext.tempVarRenameMap.get(idKey) : null;
+				savedMappings.push({key: idKey, had: had, value: old});
+				compilationContext.tempVarRenameMap.set(idKey, m.accName);
 			}
 		}
 		if (bodyContainsLoopControl && compilationContext != null && compilationContext.loopControlStateStack != null) {
@@ -4102,7 +4101,6 @@ class LoopBuilder {
 			saveAndSet(Std.string(pattern.iteratorVar.id), iteratorAccName);
 			for (entry in mutatedEntries) {
 				saveAndSet(Std.string(entry.id), entry.accName);
-				saveAndSet(entry.originalName, entry.accName);
 			}
 			if (compilationContext.loopControlStateStack != null) {
 				var stateNames = [for (entry in stateEntries) entry.accName];

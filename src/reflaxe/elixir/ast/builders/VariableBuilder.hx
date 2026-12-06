@@ -576,9 +576,14 @@ class VariableBuilder {
 		// Do not guess from numeric suffixes: ordinary locals like `path2` are valid source
 		// names and must not be rewritten to `path` just because they are constructor args.
 		if (context.isInConstructorArgContext) {
-			if (context.tempVarRenameMap != null && context.tempVarRenameMap.exists(defaultName)) {
-				var mappedName = context.tempVarRenameMap.get(defaultName);
-				return mappedName;
+			if (context.tempVarRenameMap != null) {
+				var idKey = Std.string(tvarId);
+				if (context.tempVarRenameMap.exists(idKey)) {
+					return context.tempVarRenameMap.get(idKey);
+				}
+				if (context.tempVarRenameMap.exists(defaultName)) {
+					return context.tempVarRenameMap.get(defaultName);
+				}
 			}
 
 			return reflaxe.elixir.ast.analyzers.VariableAnalyzer.toElixirVarName(defaultName);

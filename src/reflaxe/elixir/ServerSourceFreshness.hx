@@ -2,6 +2,7 @@ package reflaxe.elixir;
 
 #if (macro || reflaxe_runtime)
 import haxe.io.Bytes;
+import haxe.io.Path;
 import haxe.macro.Context;
 import haxe.macro.Type;
 import sys.FileSystem;
@@ -14,6 +15,18 @@ import sys.io.File;
 private typedef SourceSnapshot = {
 	final modifiedMs:Float;
 	final bytes:Bytes;
+}
+
+/**
+ * Canonical workspace identity for a compilation-server request: working
+ * directory and resolved class-path roots. Two projects with identical relative
+ * HXML flags (for example `-cp src`) differ here and must not share cached
+ * modules across folders.
+ */
+private typedef WorkspaceSignature = {
+	final key:String;
+	final rawCwd:String;
+	final canonicalClassPaths:Array<String>;
 }
 
 /**
@@ -113,6 +126,37 @@ class ServerSourceFreshness {
 	// A new compiler process starts with nothing remembered.
 	@:persistent static var snapshots:Null<Map<String, SourceSnapshot>> = null;
 
+	/** Raw `pos.file` strings mapped to their resolved full paths in the active workspace. */
+	@:persistent static var recordedRawFiles:Null<Map<String, String>> = null;
+
+	/** Workspace identity of the previous request on this compilation server. */
+	@:persistent static var lastWorkspace:Null<WorkspaceSignature> = null;
+
+	/**
+	 * True after a workspace switch until a full non-display request finishes
+	 * `refuseStaleReuse`, so an intervening display or syntax-error request
+	 * cannot skip cross-workspace reuse verification.
+	 */
+	@:persistent static var workspaceSwitchUnverified:Bool = false;
+
+	/**
+	 * True after a workspace switch until `ElixirCompiler.onOutputComplete`
+	 * commits a full build in the new workspace, so an intervening `--display`,
+	 * typing error, or `refuseStaleReuse` failure cannot skip clearing kept
+	 * compiler caches on the retry request.
+	 */
+	@:persistent static var workspaceResetPending:Bool = false;
+
+	/** Canonical class paths that were newly added since the last verified workspace. */
+	@:persistent static var pendingAddedClassPaths:Null<Array<String>> = null;
+
+	/**
+	 * Types freshly typed in the current workspace while a switch is still
+	 * awaiting its first full `refuseStaleReuse` check (for example, during a
+	 * JSON-RPC `display/diagnostics` request after switching project folders).
+	 */
+	@:persistent static var typedInCurrentWorkspace:Null<Map<String, Bool>> = null;
+
 	/**
 	 * Start time, in seconds, of the oldest request whose files were not
 	 * recorded, or null when the last request recorded its files. An editor
@@ -132,6 +176,26 @@ class ServerSourceFreshness {
 	 */
 	static var changedThisRequest:Null<Map<String, Bool>> = null;
 
+	/** Canonical class paths of the current request (not persistent). */
+	static var currentCanonicalClassPaths:Null<Array<String>> = null;
+
+	/**
+	 * Returns true when this compilation server switched working directory or
+	 * resolved class paths and has not yet completed a full output commit in the
+	 * active workspace.
+	 */
+	public static function didSwitchWorkspaceThisRequest():Bool {
+		return workspaceResetPending;
+	}
+
+	/**
+	 * Clears the pending workspace-switch reset flag once a full build in the
+	 * active workspace commits its output and fresh per-workspace caches.
+	 */
+	public static function markWorkspaceResetApplied():Void {
+		workspaceResetPending = false;
+	}
+
 	/**
 	 * Compares every known source file with its snapshot and tells Haxe to
 	 * forget each file that differs. Must run before anything asks Haxe for a
@@ -139,6 +203,28 @@ class ServerSourceFreshness {
 	 */
 	public static function start():Void {
 		#if macro
+		final currentWorkspace = captureWorkspaceSignature();
+		currentCanonicalClassPaths = currentWorkspace.canonicalClassPaths;
+
+		final previousWorkspace = lastWorkspace;
+		if (previousWorkspace != null && previousWorkspace.key != currentWorkspace.key) {
+			workspaceSwitchUnverified = true;
+			workspaceResetPending = true;
+			typedInCurrentWorkspace = null;
+			final addedDirs = strictlyAddedClassPaths(previousWorkspace.canonicalClassPaths, currentWorkspace.canonicalClassPaths);
+			if (pendingAddedClassPaths == null) {
+				pendingAddedClassPaths = addedDirs;
+			} else {
+				for (dir in addedDirs)
+					if (pendingAddedClassPaths.indexOf(dir) == -1)
+						pendingAddedClassPaths.push(dir);
+			}
+			final toInvalidate = invalidateStaleWorkspaceFiles(previousWorkspace, currentWorkspace);
+			if (toInvalidate.length > 0)
+				haxe.macro.CompilationServer.invalidateFiles(toInvalidate);
+		}
+		lastWorkspace = currentWorkspace;
+
 		final earliestUnrecorded = unrecordedSince;
 		final trustedBeforeSeconds = earliestUnrecorded != null ? earliestUnrecorded : Sys.time();
 		unrecordedSince = trustedBeforeSeconds;
@@ -178,8 +264,17 @@ class ServerSourceFreshness {
 				}
 				known.set(path, current);
 			}
-			if (changed.length > 0)
+			if (changed.length > 0) {
+				if (typedInCurrentWorkspace != null) {
+					for (changedPath in changed) {
+						final suffix = "\u0000" + Path.normalize(changedPath);
+						for (key in [for (k in typedInCurrentWorkspace.keys()) k])
+							if (StringTools.endsWith(key, suffix))
+								typedInCurrentWorkspace.remove(key);
+					}
+				}
 				haxe.macro.CompilationServer.invalidateFiles(changed);
+			}
 			reflaxe.elixir.debug.CompilerPhaseTimings.finishEarly("source_freshness_check", checkStarted, Lambda.count(known));
 		}
 
@@ -215,14 +310,19 @@ class ServerSourceFreshness {
 	public static function refuseStaleReuse(types:Array<ModuleType>):Void {
 		#if macro
 		final changed = changedThisRequest;
-		if (changed == null)
+		final switchedWorkspace = workspaceSwitchUnverified;
+		if (changed == null && !switchedWorkspace)
 			return;
 		final staleNames:Array<String> = [];
+		final crossWorkspaceNames:Array<String> = [];
+		final crossWorkspaceInvalidate:Array<String> = [];
 		final reportedModules = new Map<String, Bool>();
+		final reportedCrossModules = new Map<String, Bool>();
 		// Full path of each source file, or null when it is not a changed file.
 		// One file system call per file, not per type.
-		final changedPaths = new Map<String, Null<String>>();
+		final fullPathCache = new Map<String, Null<String>>();
 		var firstPosition:Null<haxe.macro.Expr.Position> = null;
+		var firstCrossPosition:Null<haxe.macro.Expr.Position> = null;
 		for (type in types) {
 			final baseType:BaseType = switch (type) {
 				case TClassDecl(_.get() => classType): classType;
@@ -233,19 +333,65 @@ class ServerSourceFreshness {
 			final file = Context.getPosInfos(baseType.pos).file;
 			if (file == null || file.length == 0)
 				continue;
-			if (!changedPaths.exists(file)) {
-				final path = changed.exists(file) ? file : try FileSystem.fullPath(file) catch (_:haxe.Exception) null;
-				changedPaths.set(file, path != null && changed.exists(path) ? path : null);
+			if (!fullPathCache.exists(file)) {
+				final resolved = try FileSystem.fullPath(file) catch (_:haxe.Exception) null;
+				fullPathCache.set(file, resolved);
 			}
-			if (changedPaths.get(file) == null || reflaxe.ReflectCompiler.wasTypedThisRequest(baseType))
-				continue;
-			// An abstract and its implementation class share one module: name it once.
-			if (reportedModules.exists(baseType.module))
-				continue;
-			reportedModules.set(baseType.module, true);
-			staleNames.push(baseType.module + " (" + file + ")");
-			if (firstPosition == null)
-				firstPosition = baseType.pos;
+			final resolvedPath = fullPathCache.get(file);
+
+			if (switchedWorkspace && resolvedPath != null) {
+				final outsideClassPaths = currentCanonicalClassPaths != null
+					&& !isUnderAnyDirectory(resolvedPath, currentCanonicalClassPaths);
+				final typedThisRequest = reflaxe.ReflectCompiler.wasTypedThisRequest(baseType);
+				final typedInWorkspace = typedThisRequest
+					|| (typedInCurrentWorkspace != null && typedInCurrentWorkspace.exists(workspaceTypeKey(baseType, resolvedPath)));
+				final reusedInAddedClassPath = !typedInWorkspace
+					&& pendingAddedClassPaths != null
+					&& isUnderAnyDirectory(resolvedPath, pendingAddedClassPaths);
+				final shadowingPath = !typedThisRequest
+					&& currentCanonicalClassPaths != null ? findShadowingPath(resolvedPath, currentCanonicalClassPaths) : null;
+				if (outsideClassPaths || reusedInAddedClassPath || shadowingPath != null) {
+					if (!reportedCrossModules.exists(baseType.module)) {
+						reportedCrossModules.set(baseType.module, true);
+						crossWorkspaceNames.push(baseType.module + " (" + file + ")");
+						crossWorkspaceInvalidate.push(file);
+						if (resolvedPath != file)
+							crossWorkspaceInvalidate.push(resolvedPath);
+						if (shadowingPath != null && shadowingPath != file && shadowingPath != resolvedPath)
+							crossWorkspaceInvalidate.push(shadowingPath);
+						if (firstCrossPosition == null)
+							firstCrossPosition = baseType.pos;
+					}
+					continue;
+				}
+			}
+
+			if (changed != null) {
+				final isChanged = changed.exists(file) || (resolvedPath != null && changed.exists(resolvedPath));
+				if (!isChanged || reflaxe.ReflectCompiler.wasTypedThisRequest(baseType))
+					continue;
+				// An abstract and its implementation class share one module: name it once.
+				if (reportedModules.exists(baseType.module))
+					continue;
+				reportedModules.set(baseType.module, true);
+				staleNames.push(baseType.module + " (" + file + ")");
+				if (firstPosition == null)
+					firstPosition = baseType.pos;
+			}
+		}
+		if (firstCrossPosition != null) {
+			if (crossWorkspaceInvalidate.length > 0)
+				haxe.macro.CompilationServer.invalidateFiles(crossWorkspaceInvalidate);
+			Context.error("reflaxe.elixir: the compilation server reused cached module(s) across project folders: "
+				+ crossWorkspaceNames.join(", ")
+				+ ". Two projects with the same defines cannot safely share cached modules on one haxe --wait server."
+				+ " Use one compilation server per project folder, or rerun now that the stale files were invalidated.",
+				firstCrossPosition);
+		}
+		if (switchedWorkspace) {
+			workspaceSwitchUnverified = false;
+			pendingAddedClassPaths = null;
+			typedInCurrentWorkspace = null;
 		}
 		if (firstPosition == null)
 			return;
@@ -267,33 +413,263 @@ class ServerSourceFreshness {
 		var known = snapshots;
 		if (known == null)
 			snapshots = known = new Map();
+		var rawFiles = recordedRawFiles;
+		if (rawFiles == null)
+			recordedRawFiles = rawFiles = new Map();
 
+		final resolvedByFile = new Map<String, Null<String>>();
 		final seenFiles = new Map<String, Bool>();
 		for (type in types) {
-			final position = switch (type) {
-				case TClassDecl(_.get() => classType): classType.pos;
-				case TEnumDecl(_.get() => enumType): enumType.pos;
-				case TTypeDecl(_.get() => defType): defType.pos;
-				case TAbstract(_.get() => abstractType): abstractType.pos;
+			final baseType:BaseType = switch (type) {
+				case TClassDecl(_.get() => classType): classType;
+				case TEnumDecl(_.get() => enumType): enumType;
+				case TTypeDecl(_.get() => defType): defType;
+				case TAbstract(_.get() => abstractType): abstractType;
 			}
-			final file = Context.getPosInfos(position).file;
-			if (file == null || file.length == 0 || seenFiles.exists(file))
+			final file = Context.getPosInfos(baseType.pos).file;
+			if (file == null || file.length == 0)
+				continue;
+			final resolvedPath = if (resolvedByFile.exists(file)) {
+				resolvedByFile.get(file);
+			} else {
+				final path = known.exists(file) ? file : try FileSystem.fullPath(file) catch (_:haxe.Exception) null;
+				resolvedByFile.set(file, path);
+				path;
+			};
+			if (workspaceSwitchUnverified && resolvedPath != null && reflaxe.ReflectCompiler.wasTypedThisRequest(baseType)) {
+				if (typedInCurrentWorkspace == null)
+					typedInCurrentWorkspace = new Map();
+				typedInCurrentWorkspace.set(workspaceTypeKey(baseType, resolvedPath), true);
+			}
+			if (seenFiles.exists(file))
 				continue;
 			seenFiles.set(file, true);
 			// The keys are full paths. Haxe names most library files by their
 			// full path already, and those need no file system call here.
-			if (known.exists(file))
+			if (known.exists(file)) {
+				rawFiles.set(file, file);
 				continue;
+			}
 
-			// A type that a macro defines can name a file that does not exist.
-			final path = try FileSystem.fullPath(file) catch (_:haxe.Exception) null;
-			if (path == null || known.exists(path))
+			// A type that a macro defines can name a file that does not exist
+			// (for example "?" or a bare builtin name like "String.hx").
+			if (resolvedPath == null)
 				continue;
-			final first = firstSnapshotOf(path);
+			rawFiles.set(file, resolvedPath);
+			if (known.exists(resolvedPath))
+				continue;
+			final first = firstSnapshotOf(resolvedPath);
 			if (first != null)
-				known.set(path, first);
+				known.set(resolvedPath, first);
 		}
 		unrecordedSince = null;
+	}
+
+	/** Builds a stable per-declaration key scoped to its normalized source file path. */
+	static function workspaceTypeKey(baseType:BaseType, resolvedPath:String):String {
+		return baseType.module + "\u0000" + baseType.name + "\u0000" + Path.normalize(resolvedPath);
+	}
+
+	/** Captures the canonical working directory and ordered class paths for the active request. */
+	static function captureWorkspaceSignature():WorkspaceSignature {
+		final rawCwd = Sys.getCwd();
+		final cwd = canonicalDirectory(rawCwd);
+		final canonicalClassPaths:Array<String> = [];
+		final seen = new Map<String, Bool>();
+		for (entry in Context.getClassPath()) {
+			final normalized = canonicalClassPathEntry(entry);
+			if (normalized != null && !seen.exists(normalized)) {
+				seen.set(normalized, true);
+				canonicalClassPaths.push(normalized);
+			}
+		}
+		return {
+			key: cwd + "\u0000" + canonicalClassPaths.join("\u0000"),
+			rawCwd: rawCwd,
+			canonicalClassPaths: canonicalClassPaths
+		};
+	}
+
+	/** Resolves a directory path to its canonical normalized form with a trailing slash. */
+	static function canonicalDirectory(path:String):String {
+		final resolved = try FileSystem.fullPath(path) catch (_:haxe.Exception) Path.normalize(path);
+		return ensureTrailingSlash(Path.normalize(resolved));
+	}
+
+	/** Resolves a single Haxe class-path entry against the active working directory. */
+	static function canonicalClassPathEntry(entry:String):Null<String> {
+		if (entry == null)
+			return null;
+		final target = entry.length == 0 ? Sys.getCwd() : entry;
+		final resolved = try FileSystem.fullPath(target) catch (_:haxe.Exception) {
+			final joined = Path.isAbsolute(target) ? target : Path.join([Sys.getCwd(), target]);
+			Path.normalize(joined);
+		};
+		return ensureTrailingSlash(Path.normalize(resolved));
+	}
+
+	/** Appends a trailing `/` when `path` does not already end with one. */
+	static function ensureTrailingSlash(path:String):String {
+		return StringTools.endsWith(path, "/") ? path : path + "/";
+	}
+
+	/**
+	 * Returns canonical class paths present in `current` that were absent from
+	 * `previous`. Reordered existing class paths are intentionally excluded so
+	 * unshadowed shared modules stay reusable without false refusals.
+	 */
+	static function strictlyAddedClassPaths(previous:Array<String>, current:Array<String>):Array<String> {
+		final prevSet = new Map<String, Bool>();
+		for (dir in previous)
+			prevSet.set(dir, true);
+		final result:Array<String> = [];
+		for (dir in current)
+			if (!prevSet.exists(dir))
+				result.push(dir);
+		return result;
+	}
+
+	/**
+	 * Returns the first shadowing file path in an earlier entry of
+	 * `classPaths` when `filePath` belongs to a later class-path directory, or
+	 * `null` when no earlier class path shadows it.
+	 */
+	static function findShadowingPath(filePath:String, classPaths:Array<String>):Null<String> {
+		final normalized = Path.normalize(filePath);
+		final ownerDir = longestContainingDirectory(normalized, classPaths);
+		if (ownerDir == null)
+			return null;
+		final ownerIdx = classPaths.indexOf(ownerDir);
+		if (ownerIdx <= 0)
+			return null;
+		final rel = normalized.substr(ownerDir.length);
+		for (j in 0...ownerIdx) {
+			final candidate = classPaths[j] + rel;
+			if (FileSystem.exists(candidate))
+				return candidate;
+		}
+		return null;
+	}
+
+	/** Returns the longest canonical directory prefix containing `filePath`, or `null`. */
+	static function longestContainingDirectory(filePath:String, directories:Array<String>):Null<String> {
+		final normalized = Path.normalize(filePath);
+		var best:Null<String> = null;
+		for (dir in directories) {
+			if (StringTools.startsWith(normalized, dir) && (best == null || dir.length > best.length))
+				best = dir;
+		}
+		return best;
+	}
+
+	/** Returns true when `filePath` is contained under any canonical directory in `directories`. */
+	static function isUnderAnyDirectory(filePath:String, directories:Array<String>):Bool {
+		final normalized = Path.normalize(filePath);
+		for (dir in directories)
+			if (StringTools.startsWith(normalized, dir))
+				return true;
+		return false;
+	}
+
+	/**
+	 * Invalidates only cached source files that no longer resolve identically in
+	 * `current` (removed class paths, relative paths that changed cwd target, or
+	 * files shadowed by a newly added/promoted class path), and prunes only those
+	 * entries from `snapshots`/`recordedRawFiles`.
+	 *
+	 * WHY: keeping unchanged stdlib, library, and shared-directory files out of
+	 * `CompilationServer.invalidateFiles` avoids discarding Haxe's macro
+	 * interpreter context across workspace switches while preserving same-second
+	 * byte tracking for shared source directories.
+	 */
+	static function invalidateStaleWorkspaceFiles(previous:WorkspaceSignature, current:WorkspaceSignature):Array<String> {
+		final out:Array<String> = [];
+		final seen = new Map<String, Bool>();
+		final invalidatedFullPaths = new Map<String, Bool>();
+		function add(path:Null<String>):Void {
+			if (path == null || path.length == 0 || seen.exists(path))
+				return;
+			seen.set(path, true);
+			out.push(path);
+		}
+		final previousIndex = new Map<String, Int>();
+		for (i in 0...previous.canonicalClassPaths.length)
+			previousIndex.set(previous.canonicalClassPaths[i], i);
+		final currentIndex = new Map<String, Int>();
+		for (i in 0...current.canonicalClassPaths.length)
+			currentIndex.set(current.canonicalClassPaths[i], i);
+
+		if (snapshots != null) {
+			for (fullPath in [for (k in snapshots.keys()) k]) {
+				final normalizedFull = Path.normalize(fullPath);
+				final prevOwner = longestContainingDirectory(normalizedFull, previous.canonicalClassPaths);
+				var stale = false;
+				var shadowingPath:Null<String> = null;
+				if (prevOwner == null) {
+					stale = !isUnderAnyDirectory(normalizedFull, current.canonicalClassPaths);
+				} else {
+					final currIdx = currentIndex.get(prevOwner);
+					if (currIdx == null) {
+						stale = true;
+					} else {
+						final prevOwnerIdx = previousIndex.get(prevOwner);
+						final rel = normalizedFull.substr(prevOwner.length);
+						for (j in 0...currIdx) {
+							final earlierDir = current.canonicalClassPaths[j];
+							final earlierPrevIdx = previousIndex.get(earlierDir);
+							// Only directories newly added or promoted ahead of `prevOwner`
+							// can shadow a file that `previous` already resolved under `prevOwner`.
+							if (earlierPrevIdx != null && prevOwnerIdx != null && earlierPrevIdx < prevOwnerIdx)
+								continue;
+							final candidate = earlierDir + rel;
+							if (FileSystem.exists(candidate)) {
+								stale = true;
+								shadowingPath = candidate;
+								break;
+							}
+						}
+					}
+				}
+				if (stale) {
+					add(fullPath);
+					add(shadowingPath);
+					invalidatedFullPaths.set(fullPath, true);
+					invalidatedFullPaths.set(normalizedFull, true);
+					snapshots.remove(fullPath);
+				}
+			}
+		}
+
+		if (recordedRawFiles != null) {
+			for (rawFile in [for (k in recordedRawFiles.keys()) k]) {
+				final prevFull = recordedRawFiles.get(rawFile);
+				if (prevFull == null)
+					continue;
+				final normalizedPrev = Path.normalize(prevFull);
+				final wasInvalidated = invalidatedFullPaths.exists(prevFull) || invalidatedFullPaths.exists(normalizedPrev);
+				if (Path.isAbsolute(rawFile)) {
+					if (wasInvalidated || invalidatedFullPaths.exists(rawFile)) {
+						add(rawFile);
+						add(prevFull);
+						recordedRawFiles.remove(rawFile);
+					}
+				} else {
+					final currJoined = Path.normalize(Path.join([current.rawCwd, rawFile]));
+					final currFull = try FileSystem.fullPath(currJoined) catch (_:haxe.Exception) currJoined;
+					final changedTarget = Path.normalize(currFull) != normalizedPrev;
+					if (changedTarget || wasInvalidated) {
+						add(rawFile);
+						add(prevFull);
+						add(currJoined);
+						add(currFull);
+						if (snapshots != null)
+							snapshots.remove(prevFull);
+						recordedRawFiles.remove(rawFile);
+					}
+				}
+			}
+		}
+		return out;
 	}
 
 	/**

@@ -5,6 +5,7 @@
 		"std.ex",
 		"reflaxe/exception.ex",
 		"reflaxe/elixir/haxe_throw.ex",
+		"reflaxe/elixir/haxe_int.ex",
 		"reflaxe/elixir/haxe_float.ex",
 		"main.ex",
 		"haxe/iterators/array_key_value_iterator.ex",
@@ -18,7 +19,7 @@
 	"ownedFiles": [
 		{
 			"path": "haxe/_call_stack/call_stack_impl_.ex",
-			"sha256": "ab46ba4f786a95420ae1cd78188f77ebebc3ced2db90d1351297f573f30dadf8"
+			"sha256": "c77b161d05e1094665a37413ce6e0af07159fcdbc2f2cd20c19ceec25be5d818"
 		},
 		{
 			"path": "haxe/iterators/array_iterator.ex",
@@ -30,32 +31,36 @@
 		},
 		{
 			"path": "main.ex",
-			"sha256": "d85959a55d4976fa0f70efc8a413895b29dbbb56e6ee7fb567315b7190ad2ca9"
+			"sha256": "fbc294ab375b86e7965b0f9daebea11fe88439ba4fdafc4508e7ea0c3926defb"
 		},
 		{
 			"path": "reflaxe/elixir/haxe_float.ex",
-			"sha256": "bc021d23f7a9c094c760d4ad341755619236d1d45ae688b47f0517c0b5557013"
+			"sha256": "6786d5bfb513f44365615186bd6c8f2589222501729873f517d82d2ee23822f4"
+		},
+		{
+			"path": "reflaxe/elixir/haxe_int.ex",
+			"sha256": "61392d67ec3807b64ea717b125498909d6fb903f8600b77dc18a17a65a955515"
 		},
 		{
 			"path": "reflaxe/elixir/haxe_throw.ex",
-			"sha256": "642bbf29d073acc9eb2ffcea4a8e6016396a43f1a4180a79331b537bfefc6094"
+			"sha256": "4118c571eee08edcfc6d1e167f0bcb2174d66c903266acd8fa8bb116b60f25b0"
 		},
 		{
 			"path": "reflaxe/exception.ex",
-			"sha256": "02fc779b3a5c750db17ab47e624c22bbb8887786a22a767969ab23d1946be755"
+			"sha256": "0a933096bd71c3832467fc32117c622f2f3bea788bb303dd07873603cf2257ee"
 		},
 		{
 			"path": "std.ex",
-			"sha256": "cfc6ad389294bc64c9d82be070797b4e65041a3d225fc0741500ca7cc6c8f804"
+			"sha256": "8a84e0a9ac56b570713a432d5e9d2de5bc2a0cb19aacdc3a80284a6a439bcf97"
 		},
 		{
 			"path": "test_struct.ex",
-			"sha256": "963df4ff8bcd10cb3765a1f8e8da82319dc4105cea50cef31a842d72f8fbf561"
+			"sha256": "1ac538c7ef198a1702dc33810fe55b72e22b20e193e18c776c26afe1d0c0b91a"
 		},
 		{
 			"path": "type.ex",
 			"sha256": "7050c5def57907bbb793022fe8e1bf8d07865bcab165fff31af4e14b05bbab2b"
 		}
 	],
-	"generation": "e252dbc75084a3a584d4669f31f3cd812242e200208b930c20b26df28de38af8"
+	"generation": "f12eb4890b31c4eda3571fb62320f3f15926267867cda6c23835ca815c7b0d6c"
 }

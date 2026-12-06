@@ -173,7 +173,7 @@ class ShadowedLocals {
 			if (loopVariables != null)
 				for (loopVariable in loopVariables)
 					end = end > scan.liveEnd(loopVariable.id) ? end : scan.liveEnd(loopVariable.id);
-			final key = ElixirNaming.toVarName(v.name);
+			final key = ElixirNaming.toVarName(shadowBaseName(v));
 			var group = groups.get(key);
 			if (group == null) {
 				group = [];
@@ -222,9 +222,10 @@ class ShadowedLocals {
 					break;
 				}
 			if (slot == null) {
-				var name = shadowName(shadow.v.name, nextIndex++);
+				final baseName = shadowBaseName(shadow.v);
+				var name = shadowName(baseName, nextIndex++);
 				while (usedNames.exists(ElixirNaming.toVarName(name)))
-					name = shadowName(shadow.v.name, nextIndex++);
+					name = shadowName(baseName, nextIndex++);
 				usedNames.set(ElixirNaming.toVarName(name), true);
 				slot = {name: name, end: shadow.end};
 				slots.push(slot);
@@ -294,6 +295,87 @@ class ShadowedLocals {
 				true;
 			default: false;
 		};
+	}
+
+	/**
+	 * Returns true when `init` creates a fresh collection accumulator for a Haxe
+	 * comprehension (`[]` or a new `haxe.ds.*Map()`). Unlike loop counters and
+	 * switch temps, inner comprehension accumulators can be safely renamed when
+	 * they shadow an outer live local with the same Elixir name.
+	 */
+	public static function isTempAccumulatorInit(init:Null<TypedExpr>):Bool {
+		if (init == null)
+			return false;
+		return switch (init.expr) {
+			case TParenthesis(inner) | TMeta(_, inner) | TCast(inner, _):
+				isTempAccumulatorInit(inner);
+			case TArrayDecl(values) if (values.length == 0):
+				true;
+			case TNew(c, _, args) if (args.length == 0):
+				isEmptyMapClass(c.get());
+			case TCall({expr: TField(_, FStatic(c, cf))}, args) if (args.length == 0):
+				final cls = c.get();
+				final field = cf.get();
+				cls != null
+				&& field != null
+				&& field.name == "_new"
+				&& (isEmptyMapClass(cls)
+					|| (cls.pack != null && cls.pack.length == 2 && cls.pack[0] == "haxe" && cls.pack[1] == "ds" && cls.name == "Map_Impl_"));
+			case TIf(_, thenExpr, elseExpr): isMapType(init.t) && (isTempAccumulatorInit(thenExpr) || isTempAccumulatorInit(elseExpr));
+			case TBlock(stmts) if (stmts != null && stmts.length > 0):
+				if (stmts.length == 1)
+					return isTempAccumulatorInit(stmts[0]);
+				if (!isMapType(init.t))
+					return false;
+				for (stmt in stmts) {
+					switch (stmt.expr) {
+						case TVar(_, rhs) if (isTempAccumulatorInit(rhs)):
+							return true;
+						default:
+							if (isTempAccumulatorInit(stmt)) return true;
+					}
+				}
+				false;
+			default:
+				false;
+		};
+	}
+
+	static function isEmptyMapClass(cls:Null<haxe.macro.Type.ClassType>):Bool {
+		if (cls == null || cls.pack == null)
+			return false;
+		if (cls.pack.length == 0 && cls.name == "Map")
+			return true;
+		return cls.pack.length == 2
+			&& cls.pack[0] == "haxe"
+			&& cls.pack[1] == "ds"
+			&& (cls.name == "StringMap" || cls.name == "IntMap" || cls.name == "ObjectMap" || cls.name == "EnumValueMap" || cls.name == "Map");
+	}
+
+	static function isMapType(t:Null<haxe.macro.Type>):Bool {
+		if (t == null)
+			return false;
+		return switch (haxe.macro.TypeTools.follow(t)) {
+			case TInst(c, _): final cls = c.get(); isEmptyMapClass(cls) || (cls != null && cls.pack != null && cls.pack.length == 1
+					&& cls.pack[0] == "haxe" && cls.name == "IMap") || (cls != null && cls.pack != null && cls.pack.length == 2 && cls.pack[0] == "haxe"
+					&& cls.pack[1] == "Constraints" && cls.name == "IMap");
+			case TAbstract(a, _): final abs = a.get(); abs != null && abs.name == "Map" && (abs.pack == null
+					|| abs.pack.length == 0
+					|| (abs.pack.length == 2 && abs.pack[0] == "haxe" && abs.pack[1] == "ds"));
+			default:
+				false;
+		};
+	}
+
+	static function shadowBaseName(v:TVar):String {
+		var base = v.name;
+		if (!HaxeTempLocals.isSourceLocal(v)) {
+			while (StringTools.startsWith(base, "_"))
+				base = base.substr(1);
+			if (base.length == 0)
+				base = "g";
+		}
+		return base;
 	}
 
 	static final SHADOW_SUFFIX = "_shadow";
@@ -382,6 +464,9 @@ private class ShadowScan {
 	/** IDs of `var x = it.next()` declared as the first statement of `while (it.hasNext())`. */
 	final iteratorElements = new Map<Int, Bool>();
 
+	/** IDs of Haxe temp collection accumulators (`var g = []` or `new Map()`). */
+	final tempAccumulators = new Map<Int, Bool>();
+
 	var position = 0;
 	var returnCount = 0;
 	var loopExitCount = 0;
@@ -403,35 +488,61 @@ private class ShadowScan {
 	 * (a `var`), it first pairs `v` with each open local of the same Elixir name,
 	 * except `iterator` when `v` is the loop variable `iterator.next()`.
 	 */
-	public function declare(v:Null<TVar>, canRename:Bool, ?iterator:TVar, ?matchSwitch:SwitchScope, ?matchArm:PositionRange):Void {
+	public function declare(v:Null<TVar>, canRename:Bool, ?iterator:TVar, ?matchSwitch:SwitchScope, ?matchArm:PositionRange,
+			isTempAccumulator:Bool = false):Void {
 		if (v == null || v.name == null)
 			return;
 		position++;
 		final name = ElixirNaming.toVarName(v.name);
 		usedNames.set(name, true);
 		declaredAt.set(v.id, position);
-		if (canRename && HaxeTempLocals.isSourceLocal(v) && !HaxeTempLocals.hasTempName(v)) {
+		if (isTempAccumulator)
+			tempAccumulators.set(v.id, true);
+		final canRenameLocal = canRename && ((HaxeTempLocals.isSourceLocal(v) && !HaxeTempLocals.hasTempName(v)) || isTempAccumulator);
+		if (canRenameLocal) {
+			final keys:Array<String> = [name];
+			if (isTempAccumulator) {
+				var stripped = name;
+				while (StringTools.startsWith(stripped, "_"))
+					stripped = stripped.substr(1);
+				if (stripped.length > 0) {
+					if (keys.indexOf(stripped) == -1)
+						keys.push(stripped);
+					final underscored = "_" + stripped;
+					if (keys.indexOf(underscored) == -1)
+						keys.push(underscored);
+				}
+			}
+			final seenOuters = new Map<Int, Bool>();
 			for (scope in scopes) {
-				final outers = scope.get(name);
-				if (outers == null)
-					continue;
-				for (outer in outers) {
-					// `for (k in m.keys())`: Haxe names the iterator after the loop variable
-					// (`var k = m.keys(); while (k.hasNext()) { var k = k.next(); ... }`).
-					// The pair keeps one name, as in `HaxeTempLocals`, because the loop
-					// lowering matches the `k = k.next()` shape by name.
-					if (outer.id == v.id || (iterator != null && iterator.id == outer.id))
+				for (lookupKey in keys) {
+					final outers = scope.get(lookupKey);
+					if (outers == null)
 						continue;
-					pairs.push({
-						inner: v,
-						outer: outer,
-						declaredAt: position,
-						outerDeclaredAt: declaredAt.exists(outer.id) ? declaredAt.get(outer.id) : 0,
-						enclosingFunction: functions[functions.length - 1],
-						enclosingLoops: loops.copy(),
-						matchSwitch: matchSwitch,
-						matchArm: matchArm
-					});
+					for (outer in outers) {
+						// `for (k in m.keys())`: Haxe names the iterator after the loop variable
+						// (`var k = m.keys(); while (k.hasNext()) { var k = k.next(); ... }`).
+						// The pair keeps one name, as in `HaxeTempLocals`, because the loop
+						// lowering matches the `k = k.next()` shape by name.
+						if (outer.id == v.id || seenOuters.exists(outer.id) || (iterator != null && iterator.id == outer.id))
+							continue;
+						// A comprehension accumulator temp (`var g = []` / `new Map()`) only needs
+						// shadowing protection against an enclosing accumulator temp or source local,
+						// not against an unrelated switch scrutinee or discarded loop counter temp.
+						if (isTempAccumulator && !tempAccumulators.exists(outer.id) && !HaxeTempLocals.isSourceLocal(outer))
+							continue;
+						seenOuters.set(outer.id, true);
+						pairs.push({
+							inner: v,
+							outer: outer,
+							declaredAt: position,
+							outerDeclaredAt: declaredAt.exists(outer.id) ? declaredAt.get(outer.id) : 0,
+							enclosingFunction: functions[functions.length - 1],
+							enclosingLoops: loops.copy(),
+							matchSwitch: matchSwitch,
+							matchArm: matchArm
+						});
+					}
 				}
 			}
 		}
@@ -586,7 +697,8 @@ private class ShadowScan {
 				final isMatchBinder = HaxeTempLocals.isMatchBinderInit(init);
 				final matchSwitch = isMatchBinder && switches.length > 0 ? switches[switches.length - 1] : null;
 				final matchArm = isMatchBinder && switchArms.length > 0 ? switchArms[switchArms.length - 1] : null;
-				declare(v, iterator == null && !ShadowedLocals.isLoweredBinderInit(init), iterator, matchSwitch, matchArm);
+				final isTempAcc = HaxeTempLocals.isTemp(v) && ShadowedLocals.isTempAccumulatorInit(init);
+				declare(v, iterator == null && !ShadowedLocals.isLoweredBinderInit(init), iterator, matchSwitch, matchArm, isTempAcc);
 			case TBinop(OpAssign, lhs, rhs):
 				walk(lhs);
 				final returnsBefore = returnCount;
