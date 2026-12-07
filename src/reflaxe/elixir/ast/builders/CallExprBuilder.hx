@@ -1130,6 +1130,19 @@ class CallExprBuilder {
 											writeback: Always
 										})).def;
 									}
+									if (AssignmentBuilder.isMutableStaticVarTarget(obj)) {
+										var staticPushSetter = AssignmentBuilder.buildStaticVarSetterCall(obj,
+											makeAST(EBinary(Concat, receiverAst, listOf(argASTs[0]))));
+										if (staticPushSetter != null) {
+											return makeAST(EReceiverEffect({
+												receiver: {varId: -1, name: ""},
+												operation: staticPushSetter,
+												resultShape: UpdatedReceiver,
+												valueProjection: ReceiverLength,
+												writeback: Never
+											})).def;
+										}
+									}
 									var nonLocalAppended = makeAST(EBinary(Concat, receiverAst, listOf(argASTs[0])));
 									return makeAST(EReceiverEffect({
 										receiver: {varId: -1, name: ""},
@@ -1277,6 +1290,19 @@ class CallExprBuilder {
 											valueProjection: NoValue,
 											writeback: Always
 										})).def;
+									}
+									if (AssignmentBuilder.isMutableStaticVarTarget(obj)) {
+										var staticUnshiftSetter = AssignmentBuilder.buildStaticVarSetterCall(obj,
+											makeAST(EBinary(Concat, listOf(argASTs[0]), receiverAst)));
+										if (staticUnshiftSetter != null) {
+											return makeAST(EReceiverEffect({
+												receiver: {varId: -1, name: ""},
+												operation: staticUnshiftSetter,
+												resultShape: UpdatedReceiver,
+												valueProjection: NoValue,
+												writeback: Never
+											})).def;
+										}
 									}
 									return makeAST(EReceiverEffect({
 										receiver: {varId: -1, name: ""},

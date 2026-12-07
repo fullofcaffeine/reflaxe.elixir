@@ -277,7 +277,12 @@ class Main {
 		staticLog.push(10);
 		staticLog.push(20);
 		staticLog.unshift(5);
-		return staticLog.join(",");
+		if (true)
+			staticLog.push(30);
+		var len = staticLog.push(40);
+		var other = [99];
+		other.concat(staticLog);
+		return len + ":" + staticLog.join(",");
 	}
 
 	static function discardedNonLocalMutators():String {

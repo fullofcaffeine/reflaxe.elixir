@@ -406,8 +406,6 @@ class StaticVarMutationRewriteTransforms {
 			case EBinary(Concat, left, right):
 				var accessor = isStaticGetterCall(left, moduleExpr, accessors);
 				if (accessor == null)
-					accessor = isStaticGetterCall(right, moduleExpr, accessors);
-				if (accessor == null)
 					return null;
 				{moduleExpr: moduleExpr, accessor: accessor, concatExpr: makeAST(EBinary(Concat, left, right))};
 			default:
@@ -517,11 +515,6 @@ class StaticVarMutationRewriteTransforms {
 		switch (unwrapped.def) {
 			case EBinary(Concat, left, right):
 				switch (left.def) {
-					case EVar(tmp) if (tempToAccessor.exists(tmp)):
-						return {tempName: tmp, concatExpr: makeAST(EBinary(Concat, left, right))};
-					default:
-				}
-				switch (right.def) {
 					case EVar(tmp) if (tempToAccessor.exists(tmp)):
 						return {tempName: tmp, concatExpr: makeAST(EBinary(Concat, left, right))};
 					default:
