@@ -2657,6 +2657,7 @@ class ElixirASTBuilder {
 
 				var args = [];
 				var paramRenaming = new Map<String, String>();
+				var argDefaults:Array<{paramName:String, valueExpr:TypedExpr}> = [];
 
 				// FIXED: Don't reset tempVarRenameMap - preserve registrations from buildClassAST
 				// ElixirCompiler.buildClassAST already registered parameter mappings in the context
@@ -2793,6 +2794,13 @@ class ElixirASTBuilder {
 					// Add the parameter to the function signature
 					args.push(PVar(finalName));
 
+					if (arg.value != null) {
+						var unwrappedDefault = flattenNoOpWrappers(arg.value);
+						if (!unwrappedDefault.expr.match(TConst(TNull))) {
+							argDefaults.push({paramName: finalName, valueExpr: arg.value});
+						}
+					}
+
 					currentContext.functionParameterIds.set(idKey, true); // Mark as function parameter
 					#if debug_ast_pipeline
 					#if debug_ast_builder
@@ -2833,6 +2841,51 @@ class ElixirASTBuilder {
 					#end
 					#end
 					body = applyParameterRenaming(body, paramRenaming);
+				}
+
+				// Apply Haxe closure default arguments (calls to function values are padded with `nil`).
+				// Guard with `Kernel.is_nil/1` so falsy values like `false`, `0`, or `""` are preserved,
+				// and skip unused parameters so unused-parameter hygiene can still underscore them cleanly.
+				if (argDefaults.length > 0 && body != null) {
+					function closureBodyReferencesParam(root:ElixirAST, name:String):Bool {
+						var used = false;
+						reflaxe.elixir.ast.ASTUtils.walk(root, function(n:ElixirAST):Void {
+							if (used || n == null || n.def == null)
+								return;
+							switch (n.def) {
+								case EVar(v) if (v == name):
+									used = true;
+								case EReceiverEffect(effect) if (effect != null && effect.receiver != null && effect.receiver.name == name):
+									used = true;
+								case EString(s) | ERaw(s) | ESigil(_, s, _) if (s != null && s.indexOf(name) >= 0):
+									used = true;
+								default:
+							}
+						});
+						return used;
+					}
+
+					var defaultStmts:Array<ElixirAST> = [];
+					for (entry in argDefaults) {
+						if (!closureBodyReferencesParam(body, entry.paramName))
+							continue;
+						var defaultAst = buildFromTypedExpr(entry.valueExpr, currentContext);
+						var paramRef = makeAST(EVar(entry.paramName));
+						var isNilCheck = makeAST(ERemoteCall(makeAST(EVar("Kernel")), "is_nil", [paramRef]));
+						var resolvedValue = makeAST(EIf(isNilCheck, defaultAst, paramRef));
+						defaultStmts.push(makeAST(EMatch(PVar(entry.paramName), resolvedValue)));
+					}
+
+					if (defaultStmts.length > 0) {
+						body = switch (body.def) {
+							case EBlock(stmts):
+								makeASTWithMeta(EBlock(defaultStmts.concat(stmts)), body.metadata, body.pos);
+							case EDo(stmts):
+								makeASTWithMeta(EDo(defaultStmts.concat(stmts)), body.metadata, body.pos);
+							default:
+								makeASTWithMeta(EBlock(defaultStmts.concat([body])), body.metadata, body.pos);
+						};
+					}
 				}
 
 				// Create the function AST with fluent API metadata if detected

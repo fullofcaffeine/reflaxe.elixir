@@ -231,6 +231,16 @@ class CompilationContext implements BuildContext {
 	public var loopControlStateStack:Array<LoopControlStateSpec>;
 
 	/**
+	 * Exact `while`-loop reducer binder name currently active for each TVar ID in `tempVarRenameMap`.
+	 *
+	 * WHY
+	 * - Distinguishes an immediately enclosing `while`-loop accumulator from both
+	 *   user locals named `acc_*` and enclosing `for`-loop (`Enum.reduce`) accumulators
+	 *   nested inside a `while` loop without inspecting identifier prefixes.
+	 */
+	public var whileLoopAccumulatorNames:Map<Int, String>;
+
+	/**
 	 * Infrastructure variable substitutions from TypedExprPreprocessor.
 	 *
 	 * WHY
@@ -364,6 +374,7 @@ class CompilationContext implements BuildContext {
 		infrastructureVarInitValues = new Map();
 		localVarInitValuesById = new Map();
 		loopControlStateStack = [];
+		whileLoopAccumulatorNames = new Map();
 		anonymousTempVarCounter = 0;
 
 		// Initialize infrastructure variable substitutions

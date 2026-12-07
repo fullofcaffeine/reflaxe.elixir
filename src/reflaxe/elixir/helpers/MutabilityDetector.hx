@@ -39,6 +39,7 @@ class MutabilityDetector {
 	public static function detectMutatedVariables(expr:TypedExpr):Map<Int, TVar> {
 		var mutatedVars = new Map<Int, TVar>();
 		var locallyDeclaredVarIds = new Map<Int, Bool>();
+		var syntheticAliasOrigins = new Map<Int, TVar>();
 
 		function isLocallyDeclared(varId:Int):Bool {
 			return locallyDeclaredVarIds.exists(varId);
@@ -65,6 +66,56 @@ class MutabilityDetector {
 			};
 		}
 
+		function unwrapTarget(target:TypedExpr):TypedExpr {
+			var cur = target;
+			while (cur != null) {
+				switch (cur.expr) {
+					case TParenthesis(inner) | TMeta(_, inner):
+						cur = inner;
+					default:
+						return cur;
+				}
+			}
+			return cur;
+		}
+
+		function markMutatedTarget(target:TypedExpr):Void {
+			var unwrapped = unwrapTarget(target);
+			if (unwrapped == null)
+				return;
+			switch (unwrapped.expr) {
+				case TLocal(v):
+					markMutated(v);
+				case TArray(base, _):
+					var unwrappedBase = unwrapTarget(base);
+					if (unwrappedBase != null) {
+						switch (unwrappedBase.expr) {
+							case TLocal(v):
+								if (syntheticAliasOrigins.exists(v.id)) {
+									markMutated(syntheticAliasOrigins.get(v.id));
+								} else {
+									markMutated(v);
+								}
+							case TField(fieldBase, _):
+								var unwrappedFieldBase = unwrapTarget(fieldBase);
+								if (unwrappedFieldBase != null) {
+									switch (unwrappedFieldBase.expr) {
+										case TLocal(v):
+											markMutated(v);
+										// Note: `this.field[i] = ...` (`TConst(TThis)`) is intentionally
+										// not tracked as a loop accumulator because Elixir loops do not
+										// thread `struct` across iterations (lost `this` writes inside
+										// loops are handled by ReferenceSemanticsDiagnostics).
+										default:
+									}
+								}
+							default:
+						}
+					}
+				default:
+			}
+		}
+
 		function traverse(e:TypedExpr):Void {
 			if (e == null)
 				return;
@@ -73,26 +124,42 @@ class MutabilityDetector {
 				case TBinop(OpAssign | OpAssignOp(_), e1, e2):
 					traverse(e2);
 					traverse(e1);
-					// Check if left side is a variable
-					switch (e1.expr) {
-						case TLocal(v):
-							// Mark as mutated
-							markMutated(v);
-						default:
-					}
+					markMutatedTarget(e1);
 				case TUnop(OpIncrement | OpDecrement, _, target):
 					traverse(target);
-					// ++/-- mutates the target (when it's a local)
-					switch (target.expr) {
-						case TLocal(v):
-							markMutated(v);
-						default:
-					}
+					markMutatedTarget(target);
 
 				case TVar(v, init):
 					// Track locals declared within this expression scope so we don't
 					// incorrectly treat them as cross-iteration mutable state.
 					locallyDeclaredVarIds.set(v.id, true);
+					// Haxe desugars `obj.items[i] += v` to `var base = obj.items; base[i] += v`
+					// where the synthetic declaration keeps the exact span of `init`.
+					// Remember the underlying local target so array-index writes on `base`
+					// still thread the owning local through enclosing loops.
+					if (init != null && e.pos != null && init.pos != null) {
+						var dPos = haxe.macro.Context.getPosInfos(e.pos);
+						var iPos = haxe.macro.Context.getPosInfos(init.pos);
+						if (dPos.file == iPos.file && dPos.min == iPos.min && dPos.max == iPos.max) {
+							var unwrappedInit = unwrapTarget(init);
+							if (unwrappedInit != null) {
+								switch (unwrappedInit.expr) {
+									case TLocal(orig):
+										syntheticAliasOrigins.set(v.id, orig);
+									case TField(fieldBase, _):
+										var unwrappedFieldBase = unwrapTarget(fieldBase);
+										if (unwrappedFieldBase != null) {
+											switch (unwrappedFieldBase.expr) {
+												case TLocal(orig):
+													syntheticAliasOrigins.set(v.id, orig);
+												default:
+											}
+										}
+									default:
+								}
+							}
+						}
+					}
 					// Still traverse init to detect mutations of *other* vars (e.g. `_g++`).
 					if (init != null)
 						traverse(init);

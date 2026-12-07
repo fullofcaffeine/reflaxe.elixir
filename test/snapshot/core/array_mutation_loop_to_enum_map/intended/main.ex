@@ -9,14 +9,21 @@ defmodule Main do
   end
   def keep_stateful_when_counter_observed(values) do
     i = 0
-    {i} = Enum.reduce_while(Stream.iterate(0, fn n -> n + 1 end), {i}, fn _, {acc_i} ->
+    {_values, i} = Enum.reduce_while(Stream.iterate(0, fn n -> n + 1 end), {values, i}, fn _, {acc_values, acc_i} ->
       try do
-        if (acc_i < length(values)) do
-          _ = Enum.at(values, acc_i) * 2
+        if (acc_i < length(acc_values)) do
+          array_assign_idx_node_2 = acc_i
+          array_assign_val_node_2 = Enum.at(acc_values, acc_i) * 2
+          _ = array_assign_val_node_2
+          acc_values = cond do
+            array_assign_idx_node_2 < 0 -> acc_values
+            array_assign_idx_node_2 < length(acc_values) -> List.replace_at(acc_values, array_assign_idx_node_2, array_assign_val_node_2)
+            true -> acc_values ++ List.duplicate(nil, (array_assign_idx_node_2 - length(acc_values))) ++ [array_assign_val_node_2]
+          end
           acc_i = acc_i + 1
-          {:cont, {acc_i}}
+          {:cont, {acc_values, acc_i}}
         else
-          {:halt, {acc_i}}
+          {:halt, {acc_values, acc_i}}
         end
       catch
         :throw, {:break, break_state} ->
@@ -24,9 +31,9 @@ defmodule Main do
         :throw, {:continue, continue_state} ->
           {:cont, continue_state}
         :throw, :break ->
-          {:halt, {acc_i}}
+          {:halt, {acc_values, acc_i}}
         :throw, :continue ->
-          {:cont, {acc_i}}
+          {:cont, {acc_values, acc_i}}
       end
     end)
     i

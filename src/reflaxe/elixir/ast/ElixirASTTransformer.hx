@@ -1589,8 +1589,102 @@ class ElixirASTTransformer {
 
 		collectModuleMetadata(ast);
 
-		// Second pass: transform with context
-		return transformNode(ast, function(node:ElixirAST):ElixirAST {
+		function patternBindsSelf(pattern:EPattern):Bool {
+			if (pattern == null)
+				return false;
+			return switch (pattern) {
+				case PVar(name):
+					name == "self";
+				case PAlias(varName, inner): varName == "self" || patternBindsSelf(inner);
+				case PTuple(items) | PList(items):
+					var found = false;
+					for (item in items) {
+						if (patternBindsSelf(item)) {
+							found = true;
+							break;
+						}
+					}
+					found;
+				case PCons(head, tail): patternBindsSelf(head) || patternBindsSelf(tail);
+				case PMap(pairs):
+					var found = false;
+					for (pair in pairs) {
+						if (patternBindsSelf(pair.value)) {
+							found = true;
+							break;
+						}
+					}
+					found;
+				case PStruct(_, fields):
+					var found = false;
+					for (field in fields) {
+						if (patternBindsSelf(field.value)) {
+							found = true;
+							break;
+						}
+					}
+					found;
+				case PBinary(segments):
+					var found = false;
+					for (seg in segments) {
+						if (patternBindsSelf(seg.pattern)) {
+							found = true;
+							break;
+						}
+					}
+					found;
+				case PPin(_) | PLiteral(_) | PWildcard:
+					false;
+			};
+		}
+
+		function patternListBindsSelf(patterns:Array<EPattern>):Bool {
+			if (patterns == null)
+				return false;
+			for (pattern in patterns) {
+				if (patternBindsSelf(pattern))
+					return true;
+			}
+			return false;
+		}
+
+		function exprBindsSelf(expr:ElixirAST):Bool {
+			if (expr == null || expr.def == null)
+				return false;
+			return switch (expr.def) {
+				case EVar(name):
+					name == "self";
+				case EParen(inner):
+					exprBindsSelf(inner);
+				case ETuple(items) | EList(items):
+					var found = false;
+					for (item in items) {
+						if (exprBindsSelf(item)) {
+							found = true;
+							break;
+						}
+					}
+					found;
+				case ECons(head, tail): exprBindsSelf(head) || exprBindsSelf(tail);
+				case EBinary(Match, left, right): exprBindsSelf(left) || exprBindsSelf(right);
+				default:
+					false;
+			};
+		}
+
+		function isScopedNode(node:ElixirAST):Bool {
+			if (node == null || node.def == null)
+				return false;
+			return switch (node.def) {
+				case EDef(_, _, _, _) | EDefp(_, _, _, _) | EDefmacro(_, _, _, _) | EDefmacrop(_, _, _, _) | EFn(_) | EBlock(_) | EDo(_) | ECase(_, _) |
+					EWith(_, _, _) | EFor(_, _, _, _, _) | ETry(_, _, _, _, _) | EReceive(_, _) | EBinary(Match, _, _):
+					true;
+				default:
+					false;
+			};
+		}
+
+		function transformNonScoped(node:ElixirAST, selfBound:Bool):ElixirAST {
 			return switch (node.def) {
 				// Transform method calls on super
 				// Note: In ElixirASTBuilder, super.toString() becomes:
@@ -1756,12 +1850,12 @@ class ElixirASTTransformer {
 						node;
 					}
 
-				// Transform self.field and super.field
+				// Transform self.field and super.field unless `self` is lexically bound as a user parameter/local
 				case EField(target, fieldName):
 					switch (target.def) {
-						case EVar("self"):
-							// Replace 'self' with 'struct' (the conventional first parameter)
-							makeAST(EField(makeAST(EVar("struct")), fieldName));
+						case EVar("self") if (!selfBound && (target.metadata == null || target.metadata.sourceVarId == null)):
+							// Replace synthetic receiver 'self' with 'struct' (the conventional first parameter)
+							makeASTWithMeta(EField(makeASTWithMeta(EVar("struct"), target.metadata, target.pos), fieldName), node.metadata, node.pos);
 						case EVar("super"):
 							// Don't transform super field access here anymore - handle in ECall
 							node;
@@ -1769,21 +1863,326 @@ class ElixirASTTransformer {
 							node;
 					}
 
-				// Transform standalone 'self' references
-				case EVar("self"):
-					makeAST(EVar("struct"));
-
-				// Transform standalone 'super' references
-				// NOTE: Don't transform super to nil - this causes issues with super.method() calls
-				// Super method delegation should be handled at the TCall level when super is the target
-				// case EVar("super"):
-				//     makeAST(ENil);
+				// Transform standalone synthetic 'self' references unless lexically bound as a user parameter/local
+				case EVar("self") if (!selfBound && (node.metadata == null || node.metadata.sourceVarId == null)):
+					makeASTWithMeta(EVar("struct"), node.metadata, node.pos);
 
 				// fallthrough
 				default:
 					node;
+			};
+		}
+
+		function transformScoped(node:ElixirAST, selfBound:Bool):ElixirAST {
+			if (node == null || node.def == null)
+				return node;
+
+			function transformPatternScoped(pattern:EPattern, bound:Bool):EPattern {
+				if (pattern == null)
+					return pattern;
+				return switch (pattern) {
+					case PLiteral(expr):
+						var newExpr = transformScoped(expr, bound);
+						newExpr != expr ? PLiteral(newExpr) : pattern;
+					case PTuple(items):
+						var changed = false;
+						var next = [
+							for (item in items) {
+								var updated = transformPatternScoped(item, bound);
+								if (updated != item) changed = true;
+								updated;
+							}
+						];
+						changed ? PTuple(next) : pattern;
+					case PList(items):
+						var changed = false;
+						var next = [
+							for (item in items) {
+								var updated = transformPatternScoped(item, bound);
+								if (updated != item) changed = true;
+								updated;
+							}
+						];
+						changed ? PList(next) : pattern;
+					case PCons(head, tail):
+						var newHead = transformPatternScoped(head, bound);
+						var newTail = transformPatternScoped(tail, bound);
+						(newHead != head || newTail != tail) ? PCons(newHead, newTail) : pattern;
+					case PMap(pairs):
+						var changed = false;
+						var next = [
+							for (pair in pairs) {
+								var newKey = transformScoped(pair.key, bound);
+								var newVal = transformPatternScoped(pair.value, bound);
+								if (newKey != pair.key || newVal != pair.value) changed = true;
+								{key: newKey, value: newVal};
+							}
+						];
+						changed ? PMap(next) : pattern;
+					case PStruct(moduleName, fields):
+						var changed = false;
+						var next = [
+							for (field in fields) {
+								var newVal = transformPatternScoped(field.value, bound);
+								if (newVal != field.value) changed = true;
+								{key: field.key, value: newVal};
+							}
+						];
+						changed ? PStruct(moduleName, next) : pattern;
+					case PAlias(varName, inner):
+						var newInner = transformPatternScoped(inner, bound);
+						newInner != inner ? PAlias(varName, newInner) : pattern;
+					case PPin(inner):
+						var newInner = transformPatternScoped(inner, bound);
+						newInner != inner ? PPin(newInner) : pattern;
+					default:
+						pattern;
+				};
 			}
-		});
+
+			function transformStatementSequence(stmts:Array<ElixirAST>, initialBound:Bool):Array<ElixirAST> {
+				var curBound = initialBound;
+				var changed = false;
+				var out = stmts;
+				for (i in 0...stmts.length) {
+					var stmt = stmts[i];
+					var nextStmt = if (stmt != null && stmt.def != null) {
+						switch (stmt.def) {
+							case EMatch(pattern, rhs):
+								var newPattern = transformPatternScoped(pattern, curBound);
+								var newRhs = transformScoped(rhs, curBound);
+								if (patternBindsSelf(pattern))
+									curBound = true;
+								(newPattern != pattern || newRhs != rhs) ? makeASTWithMeta(EMatch(newPattern, newRhs), stmt.metadata, stmt.pos) : stmt;
+							case EBinary(Match, lhs, rhs):
+								var newRhs = transformScoped(rhs, curBound);
+								var lhsBinds = exprBindsSelf(lhs);
+								var newLhs = lhsBinds ? lhs : transformScoped(lhs, curBound);
+								if (lhsBinds)
+									curBound = true;
+								(newLhs != lhs || newRhs != rhs) ? makeASTWithMeta(EBinary(Match, newLhs, newRhs), stmt.metadata, stmt.pos) : stmt;
+							default:
+								transformScoped(stmt, curBound);
+						}
+					} else {
+						stmt;
+					};
+					if (nextStmt != stmt) {
+						if (!changed) {
+							out = stmts.copy();
+							changed = true;
+						}
+						out[i] = nextStmt;
+					}
+				}
+				return out;
+			}
+
+			return switch (node.def) {
+				case EDef(name, args, guards, body):
+					var fnBound = patternListBindsSelf(args);
+					var newGuards = guards != null ? transformScoped(guards, fnBound) : null;
+					var newBody = transformScoped(body, fnBound);
+					(newGuards != guards || newBody != body) ? makeASTWithMeta(EDef(name, args, newGuards, newBody), node.metadata, node.pos) : node;
+
+				case EDefp(name, args, guards, body):
+					var fnBound = patternListBindsSelf(args);
+					var newGuards = guards != null ? transformScoped(guards, fnBound) : null;
+					var newBody = transformScoped(body, fnBound);
+					(newGuards != guards || newBody != body) ? makeASTWithMeta(EDefp(name, args, newGuards, newBody), node.metadata, node.pos) : node;
+
+				case EDefmacro(name, args, guards, body):
+					var fnBound = patternListBindsSelf(args);
+					var newGuards = guards != null ? transformScoped(guards, fnBound) : null;
+					var newBody = transformScoped(body, fnBound);
+					(newGuards != guards || newBody != body) ? makeASTWithMeta(EDefmacro(name, args, newGuards, newBody), node.metadata, node.pos) : node;
+
+				case EDefmacrop(name, args, guards, body):
+					var fnBound = patternListBindsSelf(args);
+					var newGuards = guards != null ? transformScoped(guards, fnBound) : null;
+					var newBody = transformScoped(body, fnBound);
+					(newGuards != guards || newBody != body) ? makeASTWithMeta(EDefmacrop(name, args, newGuards, newBody), node.metadata, node.pos) : node;
+
+				case EFn(clauses):
+					var changed = false;
+					var newClauses = clauses;
+					for (i in 0...clauses.length) {
+						var clause = clauses[i];
+						var clauseBound = selfBound || patternListBindsSelf(clause.args);
+						var newGuard = clause.guard != null ? transformScoped(clause.guard, clauseBound) : null;
+						var newBody = transformScoped(clause.body, clauseBound);
+						if (newGuard != clause.guard || newBody != clause.body) {
+							if (!changed) {
+								newClauses = clauses.copy();
+								changed = true;
+							}
+							newClauses[i] = {args: clause.args, guard: newGuard, body: newBody};
+						}
+					}
+					changed ? makeASTWithMeta(EFn(newClauses), node.metadata, node.pos) : node;
+
+				case EBlock(expressions):
+					var nextExprs = transformStatementSequence(expressions, selfBound);
+					nextExprs != expressions ? makeASTWithMeta(EBlock(nextExprs), node.metadata, node.pos) : node;
+
+				case EDo(expressions):
+					var nextExprs = transformStatementSequence(expressions, selfBound);
+					nextExprs != expressions ? makeASTWithMeta(EDo(nextExprs), node.metadata, node.pos) : node;
+
+				case EBinary(Match, lhs, rhs):
+					var newRhs = transformScoped(rhs, selfBound);
+					var newLhs = exprBindsSelf(lhs) ? lhs : transformScoped(lhs, selfBound);
+						(newLhs != lhs || newRhs != rhs) ? makeASTWithMeta(EBinary(Match, newLhs, newRhs), node.metadata, node.pos) : node;
+
+				case ECase(expr, clauses):
+					var newExpr = transformScoped(expr, selfBound);
+					var changed = newExpr != expr;
+					var newClauses = clauses;
+					for (i in 0...clauses.length) {
+						var clause = clauses[i];
+						var newPattern = transformPatternScoped(clause.pattern, selfBound);
+						var clauseBound = selfBound || patternBindsSelf(clause.pattern);
+						var newGuard = clause.guard != null ? transformScoped(clause.guard, clauseBound) : null;
+						var newBody = transformScoped(clause.body, clauseBound);
+						if (newPattern != clause.pattern || newGuard != clause.guard || newBody != clause.body) {
+							if (newClauses == clauses)
+								newClauses = clauses.copy();
+							newClauses[i] = {pattern: newPattern, guard: newGuard, body: newBody};
+							changed = true;
+						}
+					}
+					changed ? makeASTWithMeta(ECase(newExpr, newClauses), node.metadata, node.pos) : node;
+
+				case EWith(clauses, doBlock, elseBlock):
+					var withBound = selfBound;
+					var changed = false;
+					var newClauses = clauses;
+					for (i in 0...clauses.length) {
+						var clause = clauses[i];
+						var newPattern = transformPatternScoped(clause.pattern, withBound);
+						var newExpr = transformScoped(clause.expr, withBound);
+						if (patternBindsSelf(clause.pattern))
+							withBound = true;
+						if (newPattern != clause.pattern || newExpr != clause.expr) {
+							if (!changed) {
+								newClauses = clauses.copy();
+								changed = true;
+							}
+							newClauses[i] = {pattern: newPattern, expr: newExpr};
+						}
+					}
+					var newDo = transformScoped(doBlock, withBound);
+					var newElse = elseBlock != null ? transformScoped(elseBlock, selfBound) : null;
+						(changed || newDo != doBlock || newElse != elseBlock) ? makeASTWithMeta(EWith(newClauses, newDo, newElse), node.metadata,
+							node.pos) : node;
+
+				case EFor(generators, filters, body, into, uniq):
+					var forBound = selfBound;
+					var changed = false;
+					var newGenerators = generators;
+					for (i in 0...generators.length) {
+						var gen = generators[i];
+						var newPattern = transformPatternScoped(gen.pattern, forBound);
+						var newExpr = transformScoped(gen.expr, forBound);
+						if (patternBindsSelf(gen.pattern))
+							forBound = true;
+						if (newPattern != gen.pattern || newExpr != gen.expr) {
+							if (!changed) {
+								newGenerators = generators.copy();
+								changed = true;
+							}
+							newGenerators[i] = {pattern: newPattern, expr: newExpr};
+						}
+					}
+					var newFilters = filters;
+					var filtersChanged = false;
+					for (i in 0...filters.length) {
+						var newFilter = transformScoped(filters[i], forBound);
+						if (newFilter != filters[i]) {
+							if (!filtersChanged) {
+								newFilters = filters.copy();
+								filtersChanged = true;
+							}
+							newFilters[i] = newFilter;
+						}
+					}
+					var newBody = transformScoped(body, forBound);
+					var newInto = into != null ? transformScoped(into, selfBound) : null;
+						(changed || filtersChanged || newBody != body || newInto != into) ? makeASTWithMeta(EFor(newGenerators, newFilters, newBody, newInto,
+							uniq), node.metadata, node.pos) : node;
+
+				case ETry(body, rescueClauses, catchClauses, afterBlock, elseBlock):
+					var newBody = transformScoped(body, selfBound);
+					var changed = newBody != body;
+					var newRescues = rescueClauses;
+					for (i in 0...rescueClauses.length) {
+						var clause = rescueClauses[i];
+						var clauseBound = selfBound || clause.varName == "self" || patternBindsSelf(clause.pattern);
+						var newClauseBody = transformScoped(clause.body, clauseBound);
+						if (newClauseBody != clause.body) {
+							if (newRescues == rescueClauses)
+								newRescues = rescueClauses.copy();
+							newRescues[i] = {pattern: clause.pattern, varName: clause.varName, body: newClauseBody};
+							changed = true;
+						}
+					}
+					var newCatches = catchClauses;
+					for (i in 0...catchClauses.length) {
+						var clause = catchClauses[i];
+						var clauseBound = selfBound || patternBindsSelf(clause.pattern);
+						var newClauseBody = transformScoped(clause.body, clauseBound);
+						if (newClauseBody != clause.body) {
+							if (newCatches == catchClauses)
+								newCatches = catchClauses.copy();
+							newCatches[i] = {kind: clause.kind, pattern: clause.pattern, body: newClauseBody};
+							changed = true;
+						}
+					}
+					var newAfter = afterBlock != null ? transformScoped(afterBlock, selfBound) : null;
+					var newElse = elseBlock != null ? transformScoped(elseBlock, selfBound) : null;
+						(changed || newAfter != afterBlock || newElse != elseBlock) ? makeASTWithMeta(ETry(newBody, newRescues, newCatches, newAfter,
+							newElse), node.metadata, node.pos) : node;
+
+				case EReceive(clauses, after):
+					var changed = false;
+					var newClauses = clauses;
+					for (i in 0...clauses.length) {
+						var clause = clauses[i];
+						var newPattern = transformPatternScoped(clause.pattern, selfBound);
+						var clauseBound = selfBound || patternBindsSelf(clause.pattern);
+						var newGuard = clause.guard != null ? transformScoped(clause.guard, clauseBound) : null;
+						var newBody = transformScoped(clause.body, clauseBound);
+						if (newPattern != clause.pattern || newGuard != clause.guard || newBody != clause.body) {
+							if (!changed) {
+								newClauses = clauses.copy();
+								changed = true;
+							}
+							newClauses[i] = {pattern: newPattern, guard: newGuard, body: newBody};
+						}
+					}
+					var newAfter = after;
+					if (after != null) {
+						var newTimeout = transformScoped(after.timeout, selfBound);
+						var newBody = transformScoped(after.body, selfBound);
+						if (newTimeout != after.timeout || newBody != after.body) {
+							newAfter = {timeout: newTimeout, body: newBody};
+							changed = true;
+						}
+					}
+					changed ? makeASTWithMeta(EReceive(newClauses, newAfter), node.metadata, node.pos) : node;
+
+				default:
+					transformNodeScopedInternal(node, n -> {
+						if (n != node && isScopedNode(n)) {
+							return transformScoped(n, selfBound);
+						}
+						return transformNonScoped(n, selfBound);
+					}, n -> n != node && isScopedNode(n));
+			};
+		}
+
+		// Second pass: transform with lexical scope tracking
+		return transformScoped(ast, false);
 	}
 
 	/**

@@ -669,7 +669,7 @@ class VariableBuilder {
 	 * HOW: Pattern matching on variable name prefix
 	 */
 	static function isInfrastructureVariable(name:String):Bool {
-		return name.startsWith("g_") || name.startsWith("rec_") || name.startsWith("__") || name == "this" || name == "self";
+		return name.startsWith("g_") || name.startsWith("rec_") || name.startsWith("__") || name == "this";
 	}
 
 	/**
@@ -702,7 +702,7 @@ class VariableBuilder {
 		}
 
 		// Handle 'this' reference
-		if (name == "this" || name == "self") {
+		if (name == "this") {
 			// Use context to determine the actual receiver name
 			if (context.currentReceiverParamName != null) {
 				return context.currentReceiverParamName;
