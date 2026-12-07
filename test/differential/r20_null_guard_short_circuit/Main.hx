@@ -171,10 +171,8 @@ class Main {
 		return head.a;
 	}
 
-	// The second operand binds a variable (`n++`, `n += 1`, `v.a++`). The binding
-	// must reach the code after the `if`. Only non-null values run here: for a null
-	// value the compiler still runs the binding before the nil test
-	// (an open gap, see the pass documentation).
+	// The second operand binds a variable (`n++`, `n += 1`, `v.a++`). Both null
+	// short-circuiting and non-null binding propagation must match haxe --interp.
 	static function postIncr(x:Int):Int {
 		var n = 2;
 		var r = 0;
@@ -350,7 +348,7 @@ class Main {
 		run("binderNameNilFirst0", () -> binderNameNilFirst(0));
 		run("binderNameNilFirst2", () -> binderNameNilFirst(2));
 		run("binderNameNilFirst3", () -> binderNameNilFirst(3));
-		for (x in [2, 3]) {
+		for (x in [0, 2, 3]) {
 			run("postIncr" + x, () -> postIncr(x));
 			run("preIncr" + x, () -> preIncr(x));
 			run("postDecr" + x, () -> postDecr(x));

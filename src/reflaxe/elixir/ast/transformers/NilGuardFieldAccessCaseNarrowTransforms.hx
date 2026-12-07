@@ -5,7 +5,6 @@ import reflaxe.elixir.ast.ElixirAST;
 import reflaxe.elixir.ast.ElixirAST.makeAST;
 import reflaxe.elixir.ast.ElixirAST.makeASTWithMeta;
 import reflaxe.elixir.ast.ElixirASTTransformer;
-import reflaxe.elixir.ast.ElixirPatternChildren;
 
 /**
  * NilGuardFieldAccessCaseNarrowTransforms
@@ -47,12 +46,14 @@ import reflaxe.elixir.ast.ElixirPatternChildren;
  * HOW
  * - Match EIf whose condition is `EBinary(Or, ...)` with `Kernel.is_nil(var)` as
  *   either operand, and whose else-branch reads at least one `var.field`.
- * - `is_nil(var) or other` where `other` binds a variable (`n++`, `n += 1`, a match,
- *   a receiver update such as `v.a++`): a binding in an `if` condition stays visible
- *   after the `if`, but one inside a case clause does not. So the pass keeps
- *   `other` in the `if` condition, as earlier versions did, and uses the
- *   `other or is_nil(var)` shape. This still tests `other` before the nil test; see
- *   `conditionBinds`.
+ * - `is_nil(var) or other` where `other` binds an enclosing variable directly in
+ *   the condition: a binding in an `if` condition stays visible after the `if`,
+ *   but one inside a case clause does not. Never invert `other` ahead of
+ *   `is_nil(var)` (that would evaluate `other` on `nil`); leave the `if` unchanged
+ *   when `conditionBinds(other)` is true. Strictly scoped constructs inside
+ *   `other` (`try`/`rescue`/`catch`, `case`, `receive`, `with`, `for`, `fn`,
+ *   or source-local `var` declarations) do not export bindings in Elixir and stay
+ *   narrowed inside `case var do nil -> ...; _ -> if other ... end`.
  *
  * EXAMPLES
  * Haxe:
@@ -124,70 +125,67 @@ class NilGuardFieldAccessCaseNarrowTransforms {
 			]), original.metadata, original.pos);
 		}
 
-		if (nilInfo.nilFirst && !conditionBinds(otherCond))
+		if (nilInfo.nilFirst) {
+			if (conditionBinds(otherCond))
+				return null;
 			return nonNilCase(makeAST(EIf(otherCond, thenBranch, elseBranch)));
+		}
 
 		return makeASTWithMeta(EIf(otherCond, thenBranch, nonNilCase(elseBranch)), original.metadata, original.pos);
 	}
 
 	/**
-	 * Returns true when `cond` binds a variable outside a nested anonymous function:
-	 * a match (`{n, old} = {n + 1, n}`, which is how `n++` lowers), a receiver
-	 * update, or a pattern in a case, with, receive, try, or comprehension.
+	 * Returns true when `cond` directly binds an enclosing variable in Elixir's
+	 * condition scope (an outer match or receiver update).
 	 *
-	 * Such a binding must stay in the `if` condition: there it stays visible after
-	 * the `if`, but inside a case clause it is lost. For `x == null || x.a == n++`
-	 * the pass therefore still evaluates `n++` before the nil test, as earlier
-	 * versions did. That keeps `n` correct when `x` is not null, but raises
-	 * KeyError when `x` is null. A binding nested in a condition is lost even
-	 * without this pass (`if (flag || x == n++)`), so the general fix belongs to
-	 * condition lowering, not here.
+	 * Strictly scoped Elixir constructs (`fn`, `try`/`rescue`/`catch`, `receive`,
+	 * `with`, `for`, `cond`, `case` clauses, `if`/`unless` branches, right-hand
+	 * short-circuit operands) and source-local `TVar` declarations cannot export
+	 * bindings out of an `if` condition in Elixir, so they do not block safe
+	 * `nilFirst` narrowing.
 	 */
 	static function conditionBinds(cond:ElixirAST):Bool {
 		var found = false;
-		function checkPattern(pattern:EPattern):Void {
-			if (found || pattern == null)
-				return;
-			ElixirPatternChildren.walk(pattern, _ -> {}, p -> switch (p) {
-				case PVar(_) | PAlias(_, _):
-					found = true;
-				default:
-			});
-		}
 		function visit(node:ElixirAST):Void {
 			if (found || node == null || node.def == null)
 				return;
 			switch (node.def) {
-				case EFn(_):
+				case EFn(_) | EReceive(_, _) | EWith(_, _, _) | ETry(_, _, _, _, _) | EFor(_, _, _, _, _) | ECond(_):
+					return;
+				case ECase(scrutinee, _):
+					visit(scrutinee);
+					return;
+				case EIf(innerCond, _, _) | EUnless(innerCond, _, _):
+					visit(innerCond);
+					return;
+				case EBinary(And | AndAlso | Or | OrElse, left, _):
+					visit(left);
+					return;
+				case EMatch(_, rhs) | EBinary(Match, _, rhs) if (isSourceLocalDeclaration(node)):
+					visit(rhs);
 					return;
 				case EMatch(_, _) | EBinary(Match, _, _) | EReceiverEffect(_):
 					found = true;
 					return;
-				case ECase(_, clauses) | EReceive(clauses, _):
-					for (clause in clauses)
-						checkPattern(clause.pattern);
-				case EWith(clauses, _, _):
-					for (clause in clauses)
-						checkPattern(clause.pattern);
-				case ETry(_, rescueClauses, catchClauses, _, _):
-					if (rescueClauses != null)
-						for (clause in rescueClauses) {
-							if (clause.varName != null)
-								found = true;
-							checkPattern(clause.pattern);
-						}
-					if (catchClauses != null)
-						for (clause in catchClauses)
-							checkPattern(clause.pattern);
-				case EFor(generators, _, _, _, _):
-					for (generator in generators)
-						checkPattern(generator.pattern);
 				default:
 			}
 			ElixirASTTransformer.iterateAST(node, visit);
 		}
 		visit(cond);
 		return found;
+	}
+
+	static function isSourceLocalDeclaration(node:ElixirAST):Bool {
+		var current = unwrapParen(node);
+		var sourceExpr = current != null && current.metadata != null ? current.metadata.sourceExpr : null;
+		if (sourceExpr == null && node != null && node.metadata != null)
+			sourceExpr = node.metadata.sourceExpr;
+		if (sourceExpr == null)
+			return false;
+		return switch (sourceExpr.expr) {
+			case TVar(_, _): true;
+			default: false;
+		};
 	}
 
 	static function unwrapParen(e:ElixirAST):ElixirAST {
