@@ -50,16 +50,17 @@ maintainers prepare focused, reviewable updates instead of accepting broad autom
 `npm run audit:npm-high` fails on every high- or critical-severity finding except one narrowly pinned,
 time-bounded acknowledgement for bundled `tar@7.5.22` tracked in `haxe.elixir.codex-4oph`:
 
-- **Advisories**: The 21 `node-tar` advisories reported on `tar@7.5.22` (20 high and 1 moderate
+- **Advisories**: The 23 `node-tar` advisories reported on `tar@7.5.22` (22 high and 1 moderate
   attached to the high-severity `tar` node: `GHSA-25mm-r35j-6hgm`, `GHSA-mhqm-9wj8-w7r4`,
   `GHSA-jmj2-9c5q-vw73`, `GHSA-hqgx-p3r3-2cfg`, `GHSA-gvrf-jx37-rjv5`, `GHSA-6wwr-g865-f46r`,
   `GHSA-4pf9-5fpx-xmr6`, `GHSA-3wwj-8j6r-q339`, `GHSA-98v3-7xjr-fg83`, `GHSA-wpwg-r92p-fjjh`,
   `GHSA-rgjp-p5j7-w36x`, `GHSA-qv2w-fc3h-pm27`, `GHSA-p96f-8xj2-g85p`, `GHSA-mpg7-vg3p-wc3m`,
   `GHSA-ffhw-4r4q-5cwv`, `GHSA-7c32-79xj-j3jp`, `GHSA-72fp-85cc-g945`, `GHSA-ph3c-p786-j4rp`,
-  `GHSA-xm6h-2993-3ch9`, `GHSA-9hmx-4f52-v64x`, and `GHSA-9239-v992-p74f`).
+  `GHSA-xm6h-2993-3ch9`, `GHSA-9hmx-4f52-v64x`, `GHSA-9239-v992-p74f`, `GHSA-5qxq-cgm8-6j7r`,
+  and `GHSA-343g-5v7x-x325`).
 - **Affected lockfile entry**: `node_modules/npm/node_modules/tar` at `7.5.22` (`dev: true`,
   `inBundle: true`), bundled inside `npm@11.21.2` via `semantic-release@25.0.6 -> @semantic-release/npm@13.1.5`.
-- **Why it is deferred**: 20 of the 21 advisories are fixed upstream only in the breaking major
+- **Why it is deferred**: 22 of the 23 advisories are fixed upstream only in the breaking major
   `tar@8.0.0`/`8.0.2`, while `GHSA-ph3c-p786-j4rp` is fixed in `tar@7.5.24`. Upstream `npm@11.21.3`
   still bundles `tar@7.5.22` inside its tarball (`inBundle: true`, not overrideable via npm
   `overrides`), and `npm@12.2.3` / `pacote@22.0.2` still depend on `tar@^7.x` (`pacote` fails against
