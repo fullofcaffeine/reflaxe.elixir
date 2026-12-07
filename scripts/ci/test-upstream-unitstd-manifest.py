@@ -55,7 +55,7 @@ class UpstreamUnitstdManifestTest(unittest.TestCase):
 		self.assertEqual(
 			checker.validate_manifest(self.root),
 			{
-				"modules": 125,
+				"modules": 127,
 				"runtimeEntries": 37,
 				"uniqueFixtures": 36,
 				"adaptedEntries": 11,

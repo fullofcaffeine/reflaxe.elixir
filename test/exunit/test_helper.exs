@@ -103,6 +103,23 @@ if missing_haxe_test_sources == [] do
 
   haxe_source_args = Enum.flat_map(haxe_test_sources, &["-cp", &1])
 
+  haxe_resource_dir = Path.join(project_root, "test/haxe_exunit/stdlib_parity/resources")
+
+  haxe_resource_args = [
+    "-resource",
+    "#{Path.join(haxe_resource_dir, "greeting.txt")}@parity/greeting.txt",
+    "-resource",
+    "#{Path.join(haxe_resource_dir, "greeting.txt")}@parity/café 🚀.txt",
+    "-resource",
+    "#{Path.join(haxe_resource_dir, "greeting.txt")}@parity/interp_\#{1+1}\"'\\.txt",
+    "-resource",
+    "#{Path.join(haxe_resource_dir, "empty.txt")}@parity/empty.txt",
+    "-resource",
+    "#{Path.join(haxe_resource_dir, "sample.bin")}@parity/sample.bin",
+    "-resource",
+    "#{Path.join(haxe_resource_dir, "trunc.bin")}@parity/trunc.bin"
+  ]
+
   {output, status} =
     System.cmd(
       bash_bin,
@@ -114,6 +131,7 @@ if missing_haxe_test_sources == [] do
         haxe_bin
       ] ++
         haxe_source_args ++
+        haxe_resource_args ++
         [
           "-lib",
           "reflaxe.elixir",

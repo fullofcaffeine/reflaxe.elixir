@@ -1,7 +1,7 @@
 {
   "diff": {
     "intersection": {
-      "count": 118,
+      "count": 119,
       "modules": [
         "Array",
         "Date",
@@ -32,6 +32,7 @@
         "haxe.Json",
         "haxe.Log",
         "haxe.NativeStackTrace",
+        "haxe.Resource",
         "haxe.Serializer",
         "haxe.Template",
         "haxe.Timer",
@@ -138,7 +139,7 @@
       ]
     },
     "reference_only": {
-      "count": 86,
+      "count": 85,
       "modules": [
         "Any",
         "Class",
@@ -151,7 +152,6 @@
         "haxe.EnumTools",
         "haxe.MainLoop",
         "haxe.PosInfos",
-        "haxe.Resource",
         "haxe.Rest",
         "haxe.SysTools",
         "haxe.Ucs2",
@@ -232,7 +232,7 @@
   "local": {
     "counts_by_prefix": {
       "<top-level>": 19,
-      "haxe": 74,
+      "haxe": 75,
       "sys": 34
     },
     "nonstdlib_modules_under_std_dir": [
@@ -255,8 +255,8 @@
       "std/elixir/_std",
       "src/haxe"
     ],
-    "total_candidates": 126,
-    "total_std_modules": 127
+    "total_candidates": 127,
+    "total_std_modules": 128
   },
   "reference": {
     "counts_by_prefix": {

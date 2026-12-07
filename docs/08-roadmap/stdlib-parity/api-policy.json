@@ -730,14 +730,19 @@
       "surfaceDigest": "db356fedd78d01882b28a6a35827411538f1c9048f657e0c0c3bcda0424d1dc4",
       "applicability": "runtime",
       "applicabilityReason": "Public API that can be used by Haxe code compiled to Elixir.",
-      "supportState": "unknown",
-      "evidenceState": "missing",
-      "evidence": [],
+      "supportState": "supported",
+      "evidenceState": "module-runtime",
+      "evidence": [
+        {
+          "kind": "haxe-exunit",
+          "path": "test/haxe_exunit/stdlib_parity/src_haxe/stdlib_parity/StdlibParityTest.hx",
+          "selector": "testResourceEmbeddedTextBinaryAndMissing"
+        }
+      ],
       "blockers": [
-        "haxe.elixir.codex-0yn.10.3.20",
         "haxe.elixir.codex-0yn.10.5"
       ],
-      "reviewNote": "No module-level runtime-conformance decision exists yet. The resource and shell-quoting task owns the remaining APIs."
+      "reviewNote": "Haxe-authored runtime tests verify compile-time --resource tables via listNames, getString, and getBytes for UTF-8 text, empty, raw binary, missing, and fresh-copy isolation semantics on the BEAM."
     },
     {
       "module": "haxe.Rest",
@@ -772,14 +777,19 @@
       "surfaceDigest": "6e9c95a1815edc4169cc7ecdcdc444d198d4bccf612b867ebbf7fe79d9d1ee45",
       "applicability": "runtime",
       "applicabilityReason": "Public API that can be used by Haxe code compiled to Elixir.",
-      "supportState": "unknown",
-      "evidenceState": "missing",
-      "evidence": [],
+      "supportState": "supported",
+      "evidenceState": "module-runtime",
+      "evidence": [
+        {
+          "kind": "haxe-exunit",
+          "path": "test/haxe_exunit/stdlib_parity/src_haxe/stdlib_parity/StdlibParityTest.hx",
+          "selector": "testSysToolsUnixAndWindowsQuotingContracts"
+        }
+      ],
       "blockers": [
-        "haxe.elixir.codex-0yn.10.3.20",
         "haxe.elixir.codex-0yn.10.5"
       ],
-      "reviewNote": "No module-level runtime-conformance decision exists yet. The resource and shell-quoting task owns the remaining APIs."
+      "reviewNote": "Official Haxe haxe.SysTools fallback compiles cleanly without target overrides. Haxe-authored runtime tests verify winMetaCharacters, quoteUnixArg, and quoteWinArg across spaces, quotes, backslashes, slashes, newlines, Unicode, and shell metacharacters on the BEAM."
     },
     {
       "module": "haxe.Template",

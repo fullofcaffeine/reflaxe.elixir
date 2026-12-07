@@ -107,6 +107,50 @@ class CallExprBuilder {
 		return false;
 	}
 
+	/**
+	 * Normalizes a resource name returned by `Context.getResources()` into a
+	 * standard Haxe `String` whose `.length` matches Unicode codepoint length.
+	 *
+	 * Haxe 4.3.7's eval interpreter returns map keys from `Context.getResources()`
+	 * with byte length rather than codepoint length, which causes `.charAt` scans
+	 * to throw `Invalid_argument("index out of bounds")` on non-ASCII names.
+	 */
+	public static function normalizeResourceName(rawName:String):String {
+		if (rawName == null)
+			return "";
+		return haxe.io.Bytes.ofString(rawName).toString();
+	}
+
+	static function buildResourcesTable(context:CompilationContext):ElixirASTDef {
+		#if macro
+		if (context != null) {
+			var currentClass = context.getCurrentClass();
+			if (currentClass != null) {
+				reflaxe.elixir.ElixirCompiler.noteResourceConsumer(currentClass);
+			}
+		}
+		var resources = Context.getResources();
+		var rows:Array<{name:String, encoded:String}> = [];
+		for (rawName in resources.keys()) {
+			var bytes = resources.get(rawName);
+			var normalizedName = normalizeResourceName(rawName);
+			var encoded = bytes == null ? "" : haxe.crypto.Base64.encode(bytes);
+			rows.push({name: normalizedName, encoded: encoded});
+		}
+		rows.sort((a, b) -> Reflect.compare(a.name, b.name));
+		var entries:Array<ElixirAST> = [];
+		for (row in rows) {
+			entries.push(makeAST(EMap([
+				{key: makeAST(EAtom("name")), value: makeAST(EStringLiteral(row.name))},
+				{key: makeAST(EAtom("data")), value: makeAST(EStringLiteral(row.encoded))}
+			])));
+		}
+		return EList(entries);
+		#else
+		return EList([]);
+		#end
+	}
+
 	static function isLiveEventProtocolMarker(e:TypedExpr, markerName:String):Bool {
 		return switch (unwrapMeta(e).expr) {
 			case TField(_, FStatic(classRef, fieldRef)): var cls = classRef.get(); fieldRef.get()
@@ -325,6 +369,19 @@ class CallExprBuilder {
 					var needleExpr = buildExpression(args[0]);
 					return ERemoteCall(makeAST(EVar("Enum")), "member?", [listExpr, needleExpr]);
 				default:
+			}
+		}
+
+		// Lower Haxe's built-in __resources__() intrinsic from the compile-time
+		// resource table (`--resource file@name` and `Context.addResource`).
+		if (e != null && args.length == 0) {
+			var resourceTarget = unwrapMeta(e);
+			var isResourcesCall = switch (resourceTarget.expr) {
+				case TIdent("__resources__"): true;
+				case _: false;
+			};
+			if (isResourcesCall) {
+				return buildResourcesTable(context);
 			}
 		}
 

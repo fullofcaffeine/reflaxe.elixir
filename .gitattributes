@@ -28,6 +28,7 @@ test/upstream_unitstd/upstream/** whitespace=-blank-at-eof
 Makefile text eol=lf
 
 # Binary assets (never normalize)
+*.bin binary
 *.png binary
 *.jpg binary
 *.jpeg binary

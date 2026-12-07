@@ -89,21 +89,21 @@
     "bySupportState": {
       "not-applicable": 1711,
       "partial": 738,
-      "supported": 795,
-      "unknown": 389,
+      "supported": 803,
+      "unknown": 381,
       "unsupported": 59
     },
     "byEvidenceState": {
       "api-runtime": 103,
-      "missing": 804,
-      "module-runtime": 1074,
+      "missing": 796,
+      "module-runtime": 1082,
       "not-required": 1711
     },
     "byImplementationOwner": {
       "haxe-compiler": 1466,
       "haxe-other-target": 245,
-      "official-haxe-stdlib-fallback": 905,
-      "reflaxe-elixir-target": 1076
+      "official-haxe-stdlib-fallback": 901,
+      "reflaxe-elixir-target": 1080
     }
   },
   "modules": [
@@ -879,11 +879,10 @@
       "apiApplicability": {
         "runtime": 4
       },
-      "implementationOwner": "official-haxe-stdlib-fallback",
-      "supportState": "unknown",
-      "evidenceState": "missing",
+      "implementationOwner": "reflaxe-elixir-target",
+      "supportState": "supported",
+      "evidenceState": "module-runtime",
       "blockers": [
-        "haxe.elixir.codex-0yn.10.3.20",
         "haxe.elixir.codex-0yn.10.5"
       ]
     },
@@ -937,10 +936,9 @@
         "runtime": 4
       },
       "implementationOwner": "official-haxe-stdlib-fallback",
-      "supportState": "unknown",
-      "evidenceState": "missing",
+      "supportState": "supported",
+      "evidenceState": "module-runtime",
       "blockers": [
-        "haxe.elixir.codex-0yn.10.3.20",
         "haxe.elixir.codex-0yn.10.5"
       ]
     },
@@ -33370,17 +33368,22 @@
       "classification": {
         "applicability": "runtime",
         "applicabilityReason": "Public API that can be used by Haxe code compiled to Elixir.",
-        "supportState": "unknown",
-        "evidenceState": "missing",
-        "evidence": [],
+        "supportState": "supported",
+        "evidenceState": "module-runtime",
+        "evidence": [
+          {
+            "kind": "haxe-exunit",
+            "path": "test/haxe_exunit/stdlib_parity/src_haxe/stdlib_parity/StdlibParityTest.hx",
+            "selector": "testResourceEmbeddedTextBinaryAndMissing"
+          }
+        ],
         "blockers": [
-          "haxe.elixir.codex-0yn.10.3.20",
           "haxe.elixir.codex-0yn.10.5"
         ],
-        "reviewNote": "No module-level runtime-conformance decision exists yet. The resource and shell-quoting task owns the remaining APIs.",
-        "implementationOwner": "official-haxe-stdlib-fallback",
+        "reviewNote": "Haxe-authored runtime tests verify compile-time --resource tables via listNames, getString, and getBytes for UTF-8 text, empty, raw binary, missing, and fresh-copy isolation semantics on the BEAM.",
+        "implementationOwner": "reflaxe-elixir-target",
         "ownerEvidence": [
-          "std/haxe/Resource.hx"
+          "std/elixir/_std/haxe/Resource.hx"
         ]
       }
     },
@@ -33425,17 +33428,22 @@
       "classification": {
         "applicability": "runtime",
         "applicabilityReason": "Public API that can be used by Haxe code compiled to Elixir.",
-        "supportState": "unknown",
-        "evidenceState": "missing",
-        "evidence": [],
+        "supportState": "supported",
+        "evidenceState": "module-runtime",
+        "evidence": [
+          {
+            "kind": "haxe-exunit",
+            "path": "test/haxe_exunit/stdlib_parity/src_haxe/stdlib_parity/StdlibParityTest.hx",
+            "selector": "testResourceEmbeddedTextBinaryAndMissing"
+          }
+        ],
         "blockers": [
-          "haxe.elixir.codex-0yn.10.3.20",
           "haxe.elixir.codex-0yn.10.5"
         ],
-        "reviewNote": "No module-level runtime-conformance decision exists yet. The resource and shell-quoting task owns the remaining APIs.",
-        "implementationOwner": "official-haxe-stdlib-fallback",
+        "reviewNote": "Haxe-authored runtime tests verify compile-time --resource tables via listNames, getString, and getBytes for UTF-8 text, empty, raw binary, missing, and fresh-copy isolation semantics on the BEAM.",
+        "implementationOwner": "reflaxe-elixir-target",
         "ownerEvidence": [
-          "std/haxe/Resource.hx"
+          "std/elixir/_std/haxe/Resource.hx"
         ]
       }
     },
@@ -33480,17 +33488,22 @@
       "classification": {
         "applicability": "runtime",
         "applicabilityReason": "Public API that can be used by Haxe code compiled to Elixir.",
-        "supportState": "unknown",
-        "evidenceState": "missing",
-        "evidence": [],
+        "supportState": "supported",
+        "evidenceState": "module-runtime",
+        "evidence": [
+          {
+            "kind": "haxe-exunit",
+            "path": "test/haxe_exunit/stdlib_parity/src_haxe/stdlib_parity/StdlibParityTest.hx",
+            "selector": "testResourceEmbeddedTextBinaryAndMissing"
+          }
+        ],
         "blockers": [
-          "haxe.elixir.codex-0yn.10.3.20",
           "haxe.elixir.codex-0yn.10.5"
         ],
-        "reviewNote": "No module-level runtime-conformance decision exists yet. The resource and shell-quoting task owns the remaining APIs.",
-        "implementationOwner": "official-haxe-stdlib-fallback",
+        "reviewNote": "Haxe-authored runtime tests verify compile-time --resource tables via listNames, getString, and getBytes for UTF-8 text, empty, raw binary, missing, and fresh-copy isolation semantics on the BEAM.",
+        "implementationOwner": "reflaxe-elixir-target",
         "ownerEvidence": [
-          "std/haxe/Resource.hx"
+          "std/elixir/_std/haxe/Resource.hx"
         ]
       }
     },
@@ -33547,17 +33560,22 @@
       "classification": {
         "applicability": "runtime",
         "applicabilityReason": "Public API that can be used by Haxe code compiled to Elixir.",
-        "supportState": "unknown",
-        "evidenceState": "missing",
-        "evidence": [],
+        "supportState": "supported",
+        "evidenceState": "module-runtime",
+        "evidence": [
+          {
+            "kind": "haxe-exunit",
+            "path": "test/haxe_exunit/stdlib_parity/src_haxe/stdlib_parity/StdlibParityTest.hx",
+            "selector": "testResourceEmbeddedTextBinaryAndMissing"
+          }
+        ],
         "blockers": [
-          "haxe.elixir.codex-0yn.10.3.20",
           "haxe.elixir.codex-0yn.10.5"
         ],
-        "reviewNote": "No module-level runtime-conformance decision exists yet. The resource and shell-quoting task owns the remaining APIs.",
-        "implementationOwner": "official-haxe-stdlib-fallback",
+        "reviewNote": "Haxe-authored runtime tests verify compile-time --resource tables via listNames, getString, and getBytes for UTF-8 text, empty, raw binary, missing, and fresh-copy isolation semantics on the BEAM.",
+        "implementationOwner": "reflaxe-elixir-target",
         "ownerEvidence": [
-          "std/haxe/Resource.hx"
+          "std/elixir/_std/haxe/Resource.hx"
         ]
       }
     },
@@ -34419,14 +34437,19 @@
       "classification": {
         "applicability": "runtime",
         "applicabilityReason": "Public API that can be used by Haxe code compiled to Elixir.",
-        "supportState": "unknown",
-        "evidenceState": "missing",
-        "evidence": [],
+        "supportState": "supported",
+        "evidenceState": "module-runtime",
+        "evidence": [
+          {
+            "kind": "haxe-exunit",
+            "path": "test/haxe_exunit/stdlib_parity/src_haxe/stdlib_parity/StdlibParityTest.hx",
+            "selector": "testSysToolsUnixAndWindowsQuotingContracts"
+          }
+        ],
         "blockers": [
-          "haxe.elixir.codex-0yn.10.3.20",
           "haxe.elixir.codex-0yn.10.5"
         ],
-        "reviewNote": "No module-level runtime-conformance decision exists yet. The resource and shell-quoting task owns the remaining APIs.",
+        "reviewNote": "Official Haxe haxe.SysTools fallback compiles cleanly without target overrides. Haxe-authored runtime tests verify winMetaCharacters, quoteUnixArg, and quoteWinArg across spaces, quotes, backslashes, slashes, newlines, Unicode, and shell metacharacters on the BEAM.",
         "implementationOwner": "official-haxe-stdlib-fallback",
         "ownerEvidence": [
           "std/haxe/SysTools.hx"
@@ -34465,14 +34488,19 @@
       "classification": {
         "applicability": "runtime",
         "applicabilityReason": "Public API that can be used by Haxe code compiled to Elixir.",
-        "supportState": "unknown",
-        "evidenceState": "missing",
-        "evidence": [],
+        "supportState": "supported",
+        "evidenceState": "module-runtime",
+        "evidence": [
+          {
+            "kind": "haxe-exunit",
+            "path": "test/haxe_exunit/stdlib_parity/src_haxe/stdlib_parity/StdlibParityTest.hx",
+            "selector": "testSysToolsUnixAndWindowsQuotingContracts"
+          }
+        ],
         "blockers": [
-          "haxe.elixir.codex-0yn.10.3.20",
           "haxe.elixir.codex-0yn.10.5"
         ],
-        "reviewNote": "No module-level runtime-conformance decision exists yet. The resource and shell-quoting task owns the remaining APIs.",
+        "reviewNote": "Official Haxe haxe.SysTools fallback compiles cleanly without target overrides. Haxe-authored runtime tests verify winMetaCharacters, quoteUnixArg, and quoteWinArg across spaces, quotes, backslashes, slashes, newlines, Unicode, and shell metacharacters on the BEAM.",
         "implementationOwner": "official-haxe-stdlib-fallback",
         "ownerEvidence": [
           "std/haxe/SysTools.hx"
@@ -34511,14 +34539,19 @@
       "classification": {
         "applicability": "runtime",
         "applicabilityReason": "Public API that can be used by Haxe code compiled to Elixir.",
-        "supportState": "unknown",
-        "evidenceState": "missing",
-        "evidence": [],
+        "supportState": "supported",
+        "evidenceState": "module-runtime",
+        "evidence": [
+          {
+            "kind": "haxe-exunit",
+            "path": "test/haxe_exunit/stdlib_parity/src_haxe/stdlib_parity/StdlibParityTest.hx",
+            "selector": "testSysToolsUnixAndWindowsQuotingContracts"
+          }
+        ],
         "blockers": [
-          "haxe.elixir.codex-0yn.10.3.20",
           "haxe.elixir.codex-0yn.10.5"
         ],
-        "reviewNote": "No module-level runtime-conformance decision exists yet. The resource and shell-quoting task owns the remaining APIs.",
+        "reviewNote": "Official Haxe haxe.SysTools fallback compiles cleanly without target overrides. Haxe-authored runtime tests verify winMetaCharacters, quoteUnixArg, and quoteWinArg across spaces, quotes, backslashes, slashes, newlines, Unicode, and shell metacharacters on the BEAM.",
         "implementationOwner": "official-haxe-stdlib-fallback",
         "ownerEvidence": [
           "std/haxe/SysTools.hx"
@@ -34571,14 +34604,19 @@
       "classification": {
         "applicability": "runtime",
         "applicabilityReason": "Public API that can be used by Haxe code compiled to Elixir.",
-        "supportState": "unknown",
-        "evidenceState": "missing",
-        "evidence": [],
+        "supportState": "supported",
+        "evidenceState": "module-runtime",
+        "evidence": [
+          {
+            "kind": "haxe-exunit",
+            "path": "test/haxe_exunit/stdlib_parity/src_haxe/stdlib_parity/StdlibParityTest.hx",
+            "selector": "testSysToolsUnixAndWindowsQuotingContracts"
+          }
+        ],
         "blockers": [
-          "haxe.elixir.codex-0yn.10.3.20",
           "haxe.elixir.codex-0yn.10.5"
         ],
-        "reviewNote": "No module-level runtime-conformance decision exists yet. The resource and shell-quoting task owns the remaining APIs.",
+        "reviewNote": "Official Haxe haxe.SysTools fallback compiles cleanly without target overrides. Haxe-authored runtime tests verify winMetaCharacters, quoteUnixArg, and quoteWinArg across spaces, quotes, backslashes, slashes, newlines, Unicode, and shell metacharacters on the BEAM.",
         "implementationOwner": "official-haxe-stdlib-fallback",
         "ownerEvidence": [
           "std/haxe/SysTools.hx"

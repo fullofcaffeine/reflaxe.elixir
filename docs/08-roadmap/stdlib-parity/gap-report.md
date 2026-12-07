@@ -1,6 +1,6 @@
 # Stdlib Parity Gap Report (Module-Level)
 
-Generated: 2026-08-28
+Generated: 2026-12-06
 
 This report compares this repo’s Elixir-target stdlib overrides against the reference repository.
 
@@ -20,15 +20,15 @@ scripts/stdlib-parity-report.sh --markdown > docs/08-roadmap/stdlib-parity/gap-r
 ## Summary
 
 - Reference std modules: **204**
-- Local std modules present: **127** (candidates scanned: 126)
-- Intersection (local provides): **118**
-- Not yet covered by Elixir target stdlib surface: **86**
+- Local std modules present: **128** (candidates scanned: 127)
+- Intersection (local provides): **119**
+- Not yet covered by Elixir target stdlib surface: **85**
 - Local-only: **9**
 
 ## Modules not yet covered (high-level)
 Top-level (5): `Any`, `Class`, `Enum`, `EnumValue`, `StdTypes`
 
-`haxe.*` (81): heavy gaps.
+`haxe.*` (80): heavy gaps.
 `sys.*` (0): gaps across host/runtime integration surfaces.
 
 Note: This report counts the compiler-emitted runtime overrides as “present”: `EReg`, `haxe.exceptions.PosException`, `haxe.iterators.ArrayIterator`.

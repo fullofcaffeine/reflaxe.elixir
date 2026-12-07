@@ -9,7 +9,9 @@ import haxe.DynamicAccess;
 import haxe.EnumFlags;
 import haxe.EnumTools.EnumValueTools;
 import haxe.Json;
+import haxe.Resource;
 import haxe.Serializer;
+import haxe.SysTools;
 import haxe.Template;
 import haxe.Timer;
 import haxe.Utf8;
@@ -3358,6 +3360,157 @@ class StdlibParityTest extends TestCase {
 		binary.set(1, 0xFF);
 		binary.set(2, 0x10);
 		Assert.equals("fb00d9d04bdeeb4c51a031ab62ad806c6b8d293efafb8456deae0320", Sha224.make(binary).toHex());
+	}
+
+	/**
+	 * Real compile-time `--resource file@name` table behavior for `haxe.Resource` on BEAM.
+	 */
+	@:test
+	public function testResourceEmbeddedTextBinaryAndMissing():Void {
+		var interpName = "parity/interp_#{1+1}\"'\\.txt";
+		var unicodeName = "parity/café 🚀.txt";
+		var expectedNames = [
+			unicodeName,
+			"parity/empty.txt",
+			"parity/greeting.txt",
+			interpName,
+			"parity/sample.bin",
+			"parity/trunc.bin"
+		].join(",");
+
+		var names = Resource.listNames();
+		Assert.equals(expectedNames, names.join(","));
+
+		// Mutating the returned array must not corrupt subsequent listNames() calls.
+		names.push("parity/injected");
+		Assert.equals(expectedNames, Resource.listNames().join(","));
+
+		// Text, non-ASCII name, interpolation-literal name, empty, and missing string lookups.
+		Assert.equals("Hello, café 🚀!\nLine 2\n", Resource.getString("parity/greeting.txt"));
+		Assert.equals("Hello, café 🚀!\nLine 2\n", Resource.getString(unicodeName));
+		Assert.equals("Hello, café 🚀!\nLine 2\n", Resource.getString(interpName));
+		Assert.equals("", Resource.getString("parity/empty.txt"));
+		Assert.isNull(Resource.getString("parity/missing"));
+		Assert.isNull(Resource.getString(null));
+
+		// Non-UTF-8 and truncated UTF-8 payloads must still return a BEAM String (binary),
+		// never an Erlang `{:error, ...}` or `{:incomplete, ...}` tuple.
+		var rawStr = Resource.getString("parity/sample.bin");
+		Assert.isNotNull(rawStr);
+		Assert.isTrue(Std.isOfType(rawStr, String));
+
+		var truncStr = Resource.getString("parity/trunc.bin");
+		Assert.isNotNull(truncStr);
+		Assert.isTrue(Std.isOfType(truncStr, String));
+
+		// Binary bytes lookup preserves exact raw bytes including NUL and high-bit values.
+		var bin = Resource.getBytes("parity/sample.bin");
+		Assert.isNotNull(bin);
+		Assert.equals(7, bin.length);
+		var expectedBytes = [0, 1, 2, 127, 128, 254, 255];
+		for (i in 0...expectedBytes.length) {
+			Assert.equals(expectedBytes[i], bin.get(i));
+		}
+
+		var truncBytes = Resource.getBytes("parity/trunc.bin");
+		Assert.isNotNull(truncBytes);
+		Assert.equals(6, truncBytes.length);
+		var expectedTruncBytes = [104, 101, 108, 108, 111, 195];
+		for (i in 0...expectedTruncBytes.length) {
+			Assert.equals(expectedTruncBytes[i], truncBytes.get(i));
+		}
+
+		// Mutating returned Bytes must not affect subsequent getBytes() calls.
+		bin.set(0, 99);
+		var fresh = Resource.getBytes("parity/sample.bin");
+		Assert.isNotNull(fresh);
+		Assert.equals(0, fresh.get(0));
+
+		// Empty and UTF-8 text resources through getBytes().
+		var emptyBytes = Resource.getBytes("parity/empty.txt");
+		Assert.isNotNull(emptyBytes);
+		Assert.equals(0, emptyBytes.length);
+
+		var textBytes = Resource.getBytes("parity/greeting.txt");
+		Assert.isNotNull(textBytes);
+		Assert.equals("Hello, café 🚀!\nLine 2\n", textBytes.toString());
+
+		Assert.isNull(Resource.getBytes("parity/missing"));
+		Assert.isNull(Resource.getBytes(null));
+	}
+
+	/**
+	 * Table-driven Unix and Windows shell-quoting contracts for `haxe.SysTools` from pinned Haxe 4.3.7.
+	 */
+	@:test
+	public function testSysToolsUnixAndWindowsQuotingContracts():Void {
+		var expectedMeta = [
+			" ".code,
+			"(".code,
+			")".code,
+			"%".code,
+			"!".code,
+			"^".code,
+			"\"".code,
+			"<".code,
+			">".code,
+			"&".code,
+			"|".code,
+			"\n".code,
+			"\r".code,
+			",".code,
+			";".code
+		];
+		Assert.equals(expectedMeta.length, SysTools.winMetaCharacters.length);
+		for (i in 0...expectedMeta.length) {
+			Assert.equals(expectedMeta[i], SysTools.winMetaCharacters[i]);
+		}
+
+		var unixCases:Array<{input:String, expected:String}> = [
+			{input: "", expected: "''"},
+			{input: "abc", expected: "abc"},
+			{input: "a_1-2./+:=@%,", expected: "a_1-2./+:=@%,"},
+			{input: "a b", expected: "'a b'"},
+			{input: "a'b", expected: "'a'\"'\"'b'"},
+			{input: "'''", expected: "''\"'\"''\"'\"''\"'\"''"},
+			{input: "a\"b", expected: "'a\"b'"},
+			{input: "$HOME", expected: "'$HOME'"},
+			{input: "a\nb", expected: "'a\nb'"},
+			{input: "abc\n", expected: "'abc\n'"},
+			{input: "a\tb", expected: "'a\tb'"},
+			{input: "a\\b", expected: "'a\\b'"},
+			{input: "café", expected: "'café'"},
+			{input: "a;b|c&d(e)", expected: "'a;b|c&d(e)'"}
+		];
+		for (entry in unixCases) {
+			Assert.equals(entry.expected, SysTools.quoteUnixArg(entry.input));
+		}
+
+		var winCases:Array<{input:String, plain:String, meta:String}> = [
+			{input: "", plain: "\"\"", meta: "^\"^\""},
+			{input: "abc", plain: "abc", meta: "abc"},
+			{input: "/flag", plain: "/flag", meta: "/flag"},
+			{input: "/a/b", plain: "/a/b", meta: "/a/b"},
+			{input: "a/b", plain: "\"a/b\"", meta: "^\"a/b^\""},
+			{input: "a b", plain: "\"a b\"", meta: "^\"a^ b^\""},
+			{input: "a\tb", plain: "\"a\tb\"", meta: "^\"a\tb^\""},
+			{input: "a\\b", plain: "a\\b", meta: "a\\b"},
+			{input: "a\\", plain: "a\\", meta: "a\\"},
+			{input: "a b\\", plain: "\"a b\\\\\"", meta: "^\"a^ b\\\\^\""},
+			{input: "a\"b", plain: "a\\\"b", meta: "a\\^\"b"},
+			{input: "a\\\"b", plain: "a\\\\\\\"b", meta: "a\\\\\\^\"b"},
+			{input: "a\\\\\"b", plain: "a\\\\\\\\\\\"b", meta: "a\\\\\\\\\\^\"b"},
+			{input: "a b\\\"c\\", plain: "\"a b\\\\\\\"c\\\\\"", meta: "^\"a^ b\\\\\\^\"c\\\\^\""},
+			{input: "abc\n", plain: "abc\n", meta: "abc^\n"},
+			{input: "a\r\nb", plain: "a\r\nb", meta: "a^\r^\nb"},
+			{input: "()!%^&|<> ,;\"^", plain: "\"()!%^&|<> ,;\\\"^\"", meta: "^\"^(^)^!^%^^^&^|^<^>^ ^,^;\\^\"^^^\""},
+			{input: "café", plain: "café", meta: "café"},
+			{input: "café bar", plain: "\"café bar\"", meta: "^\"café^ bar^\""}
+		];
+		for (entry in winCases) {
+			Assert.equals(entry.plain, SysTools.quoteWinArg(entry.input, false));
+			Assert.equals(entry.meta, SysTools.quoteWinArg(entry.input, true));
+		}
 	}
 }
 
