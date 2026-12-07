@@ -594,7 +594,7 @@ class ReceiverEffectLoweringTransforms {
 			case EIf(condition, thenBranch, elseBranch):
 				var conditionPlan = lowerExpression(condition, Value, bound);
 				var branchBound = boundAfter(bound, conditionPlan.prelude, conditionPlan.value);
-				var branchUse = branchBodyUse(use);
+				var branchUse = branchBodyUse(isFromReturnNode(node) ? Value : use);
 				{
 					prelude: conditionPlan.prelude,
 					value: makeASTWithMeta(EIf(conditionPlan.value, lowerStatementScope(thenBranch, branchUse, cloneBound(branchBound)),
@@ -604,7 +604,7 @@ class ReceiverEffectLoweringTransforms {
 			case EUnless(condition, body, elseBranch):
 				var conditionPlan = lowerExpression(condition, Value, bound);
 				var branchBound = boundAfter(bound, conditionPlan.prelude, conditionPlan.value);
-				var branchUse = branchBodyUse(use);
+				var branchUse = branchBodyUse(isFromReturnNode(node) ? Value : use);
 				{
 					prelude: conditionPlan.prelude,
 					value: makeASTWithMeta(EUnless(conditionPlan.value, lowerStatementScope(body, branchUse, cloneBound(branchBound)),
@@ -614,7 +614,7 @@ class ReceiverEffectLoweringTransforms {
 			case ECase(expr, clauses):
 				var exprPlan = lowerExpression(expr, Value, bound);
 				var afterExprBound = boundAfter(bound, exprPlan.prelude, exprPlan.value);
-				var branchUse = branchBodyUse(use);
+				var branchUse = branchBodyUse(isFromReturnNode(node) ? Value : use);
 				{
 					prelude: exprPlan.prelude,
 					value: makeASTWithMeta(ECase(exprPlan.value, clauses.map(function(clause) {
@@ -975,28 +975,13 @@ class ReceiverEffectLoweringTransforms {
 		};
 	}
 
-	static function withoutFromReturn(meta:Null<ElixirMetadata>):ElixirMetadata {
-		if (meta == null)
-			return {};
-		var copy = Reflect.copy(meta);
-		copy.fromReturn = null;
-		return copy;
-	}
-
-	static function preserveReturnMeta(node:ElixirAST, source:Null<ElixirAST>):ElixirAST {
-		if (node == null || source == null || source.metadata == null || source.metadata.fromReturn != true)
-			return node;
-		var meta = node.metadata != null ? Reflect.copy(node.metadata) : {};
-		meta.fromReturn = true;
-		return makeASTWithMeta(node.def, meta, source.pos);
-	}
-
 	static function isExportableLocalName(name:Null<String>):Bool {
 		return name != null
 			&& name.length > 0
 			&& name != "_"
 			&& !StringTools.startsWith(name, "reflaxe_")
-			&& !StringTools.startsWith(name, "_reflaxe_");
+			&& !StringTools.startsWith(name, "_reflaxe_")
+			&& !isCompilerArrayTemp(name);
 	}
 
 	/**
@@ -1303,7 +1288,12 @@ class ReceiverEffectLoweringTransforms {
 				case EVar(name) if (boundByPrelude.exists(name)):
 					overlaps = true;
 					return;
-				case ECall(_, _, _) | ERemoteCall(_, _, _) | EReceiverEffect(_):
+				case ECall(target, fnName, _)
+					if (target != null
+						|| (fnName != "length" && fnName != "elem" && fnName != "tuple_size" && fnName != "map_size" && fnName != "byte_size")):
+					overlaps = true;
+					return;
+				case ERemoteCall(_, _, _) | EReceiverEffect(_) | ERaw(_) | EThrow(_) | ERaise(_, _) | ESend(_, _):
 					overlaps = true;
 					return;
 				default:
@@ -1511,61 +1501,6 @@ class ReceiverEffectLoweringTransforms {
 		var name = 'reflaxe_call_value_${tempCounter++}';
 		prelude.push(makeASTWithMeta(EMatch(PVar(name), value), withoutFromReturn(value != null ? value.metadata : null), value != null ? value.pos : null));
 		return makeAST(EVar(name));
-	}
-
-	static function needsOrderedBindingForPrelude(value:ElixirAST, prelude:Array<ElixirAST>):Bool {
-		if (!needsOrderedBinding(value) || prelude == null || prelude.length == 0)
-			return false;
-
-		var boundNames:Map<String, Bool> = new Map();
-		function collectPatternNames(pattern:EPattern):Void {
-			if (pattern == null)
-				return;
-			reflaxe.elixir.ast.ElixirPatternChildren.walk(pattern, _ -> {}, function(pat) {
-				switch (pat) {
-					case PVar(name) if (name != null && name.length > 0 && name != "_"):
-						boundNames.set(name, true);
-					case PAlias(name, _) if (name != null && name.length > 0 && name != "_"):
-						boundNames.set(name, true);
-					default:
-				}
-			});
-		}
-		for (stmt in prelude) {
-			var unwrapped = unwrapParens(stmt);
-			if (unwrapped == null || unwrapped.def == null)
-				continue;
-			switch (unwrapped.def) {
-				case EMatch(pat, _):
-					collectPatternNames(pat);
-				case EBinary(Match, {def: EVar(name)}, _) if (name != null && name.length > 0 && name != "_"):
-					boundNames.set(name, true);
-				default:
-			}
-		}
-
-		var needsFreeze = false;
-		function scan(node:ElixirAST):Void {
-			if (needsFreeze || node == null || node.def == null)
-				return;
-			switch (node.def) {
-				case EVar(name) if (boundNames.exists(name)):
-					needsFreeze = true;
-					return;
-				case ECall(target, fnName, _)
-					if (target != null
-						|| (fnName != "length" && fnName != "elem" && fnName != "tuple_size" && fnName != "map_size" && fnName != "byte_size")):
-					needsFreeze = true;
-					return;
-				case ERemoteCall(_, _, _) | ERaw(_) | EThrow(_) | ERaise(_, _) | ESend(_, _):
-					needsFreeze = true;
-					return;
-				default:
-			}
-			reflaxe.elixir.ast.ElixirASTTransformer.iterateAST(node, scan);
-		}
-		scan(value);
-		return needsFreeze;
 	}
 
 	static function needsOrderedBinding(value:ElixirAST):Bool {
