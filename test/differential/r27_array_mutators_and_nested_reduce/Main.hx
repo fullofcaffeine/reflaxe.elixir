@@ -280,9 +280,15 @@ class Main {
 		if (true)
 			staticLog.push(30);
 		var len = staticLog.push(40);
+		var nestedLen = staticLog.push(staticLog.push(99));
+		staticLog.push({
+			staticLog.unshift(1);
+			50;
+		});
+		staticLog.unshift(staticLog.push(77));
 		var other = [99];
 		other.concat(staticLog);
-		return len + ":" + staticLog.join(",");
+		return len + ":" + nestedLen + ":" + staticLog.join(",");
 	}
 
 	static function discardedNonLocalMutators():String {

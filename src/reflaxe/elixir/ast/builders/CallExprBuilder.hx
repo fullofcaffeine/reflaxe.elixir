@@ -1063,6 +1063,27 @@ class CallExprBuilder {
 								return mutates;
 							}
 
+							function argMayMutateStatic(argAst:Null<ElixirAST>):Bool {
+								if (argAst == null || argAst.def == null)
+									return false;
+								var mutates = false;
+								function scan(node:ElixirAST):Void {
+									if (mutates || node == null || node.def == null)
+										return;
+									switch (node.def) {
+										case EFn(_) | EDef(_, _, _, _) | EDefp(_, _, _, _):
+											return;
+										case ECall(_, _, _) | ERemoteCall(_, _, _) | EReceiverEffect(_) | ERaw(_) | EThrow(_) | ERaise(_) | ESend(_, _):
+											mutates = true;
+											return;
+										default:
+									}
+									reflaxe.elixir.ast.ElixirASTTransformer.iterateAST(node, scan);
+								}
+								scan(argAst);
+								return mutates;
+							}
+
 							switch (methodName) {
 								case "copy":
 									return receiverAst.def;
@@ -1131,12 +1152,18 @@ class CallExprBuilder {
 										})).def;
 									}
 									if (AssignmentBuilder.isMutableStaticVarTarget(obj)) {
-										var staticPushSetter = AssignmentBuilder.buildStaticVarSetterCall(obj,
-											makeAST(EBinary(Concat, receiverAst, listOf(argASTs[0]))));
-										if (staticPushSetter != null) {
+										var staticPushOp = if (argMayMutateStatic(argASTs[0])) {
+											var pushItemName = 'array_push_item_${context != null ? context.generateNodeId() : "item"}';
+											var setterCall = AssignmentBuilder.buildStaticVarSetterCall(obj,
+												makeAST(EBinary(Concat, receiverAst, listOf(makeAST(EVar(pushItemName))))));
+											setterCall == null ? null : makeAST(EBlock([makeAST(EMatch(PVar(pushItemName), argASTs[0])), setterCall]));
+										} else {
+											AssignmentBuilder.buildStaticVarSetterCall(obj, makeAST(EBinary(Concat, receiverAst, listOf(argASTs[0]))));
+										};
+										if (staticPushOp != null) {
 											return makeAST(EReceiverEffect({
 												receiver: {varId: -1, name: ""},
-												operation: staticPushSetter,
+												operation: staticPushOp,
 												resultShape: UpdatedReceiver,
 												valueProjection: ReceiverLength,
 												writeback: Never
@@ -1292,12 +1319,18 @@ class CallExprBuilder {
 										})).def;
 									}
 									if (AssignmentBuilder.isMutableStaticVarTarget(obj)) {
-										var staticUnshiftSetter = AssignmentBuilder.buildStaticVarSetterCall(obj,
-											makeAST(EBinary(Concat, listOf(argASTs[0]), receiverAst)));
-										if (staticUnshiftSetter != null) {
+										var staticUnshiftOp = if (argMayMutateStatic(argASTs[0])) {
+											var unshiftItemName = 'array_unshift_item_${context != null ? context.generateNodeId() : "item"}';
+											var setterCall = AssignmentBuilder.buildStaticVarSetterCall(obj,
+												makeAST(EBinary(Concat, listOf(makeAST(EVar(unshiftItemName))), receiverAst)));
+											setterCall == null ? null : makeAST(EBlock([makeAST(EMatch(PVar(unshiftItemName), argASTs[0])), setterCall]));
+										} else {
+											AssignmentBuilder.buildStaticVarSetterCall(obj, makeAST(EBinary(Concat, listOf(argASTs[0]), receiverAst)));
+										};
+										if (staticUnshiftOp != null) {
 											return makeAST(EReceiverEffect({
 												receiver: {varId: -1, name: ""},
-												operation: staticUnshiftSetter,
+												operation: staticUnshiftOp,
 												resultShape: UpdatedReceiver,
 												valueProjection: NoValue,
 												writeback: Never
