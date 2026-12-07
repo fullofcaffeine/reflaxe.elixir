@@ -6952,26 +6952,33 @@ left_name == right_name and left_params == right_params';
 			case EDo(expressions):
 				reflaxe.elixir.ast.ElixirAST.makeAST(ElixirASTDef.EDo(replaceFinalInListWithTuple(expressions, receiverName)));
 			default:
-				reflaxe.elixir.ast.ElixirAST.makeAST(ElixirASTDef.ETuple([reflaxe.elixir.ast.ElixirAST.makeAST(ElixirASTDef.EVar(receiverName)), body]));
+				reflaxe.elixir.ast.ElixirAST.makeASTWithMeta(ElixirASTDef.ETuple([reflaxe.elixir.ast.ElixirAST.makeAST(ElixirASTDef.EVar(receiverName)), body]),
+					{
+					receiverReturnConvention: ReceiverReturnConventions.META_UPDATED_RECEIVER_AND_VALUE
+				}, body.pos);
 		}
 	}
 
 	static function replaceFinalInListWithTuple(expressions:Array<reflaxe.elixir.ast.ElixirAST>, receiverName:String):Array<reflaxe.elixir.ast.ElixirAST> {
 		var rewritten:Array<reflaxe.elixir.ast.ElixirAST> = [];
 		if (expressions == null || expressions.length == 0) {
-			rewritten.push(reflaxe.elixir.ast.ElixirAST.makeAST(ElixirASTDef.ETuple([
+			rewritten.push(reflaxe.elixir.ast.ElixirAST.makeASTWithMeta(ElixirASTDef.ETuple([
 				reflaxe.elixir.ast.ElixirAST.makeAST(ElixirASTDef.EVar(receiverName)),
 				reflaxe.elixir.ast.ElixirAST.makeAST(ElixirASTDef.ENil)
-			])));
+			]), {
+				receiverReturnConvention: ReceiverReturnConventions.META_UPDATED_RECEIVER_AND_VALUE
+			}, null));
 			return rewritten;
 		}
 		for (index in 0...expressions.length) {
 			var expression = expressions[index];
 			if (index == expressions.length - 1) {
-				rewritten.push(reflaxe.elixir.ast.ElixirAST.makeAST(ElixirASTDef.ETuple([
+				rewritten.push(reflaxe.elixir.ast.ElixirAST.makeASTWithMeta(ElixirASTDef.ETuple([
 					reflaxe.elixir.ast.ElixirAST.makeAST(ElixirASTDef.EVar(receiverName)),
 					expression
-				])));
+				]), {
+					receiverReturnConvention: ReceiverReturnConventions.META_UPDATED_RECEIVER_AND_VALUE
+				}, expression.pos));
 			} else {
 				rewritten.push(expression);
 			}

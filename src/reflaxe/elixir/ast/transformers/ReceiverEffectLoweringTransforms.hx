@@ -11,6 +11,7 @@ import reflaxe.elixir.ast.ElixirAST.ReceiverWriteback;
 import reflaxe.elixir.ast.ElixirAST.makeAST;
 import reflaxe.elixir.ast.ElixirAST.makeASTWithMeta;
 import reflaxe.elixir.ast.ElixirPatternChildren;
+import reflaxe.elixir.ast.ReceiverReturnConventions;
 
 private enum ExpressionUse {
 	Value;
@@ -393,6 +394,19 @@ class ReceiverEffectLoweringTransforms {
 				lowerElementList(elements, bound, function(values) return makeASTWithMeta(EList(values), node.metadata, node.pos));
 			case ECons(head, tail):
 				lowerElementList([head, tail], bound, function(values) return makeASTWithMeta(ECons(values[0], values[1]), node.metadata, node.pos));
+			case ETuple(elements)
+				if (elements.length == 2
+					&& node.metadata != null
+					&& node.metadata.receiverReturnConvention == ReceiverReturnConventions.META_UPDATED_RECEIVER_AND_VALUE):
+				// Persistent-receiver return tuple `{struct, body}` synthesized by
+				// `ElixirCompiler.applyReceiverReturnConvention`: evaluate `body`
+				// first so any receiver mutation in `body` updates `struct` before
+				// pairing the updated `struct` with the returned value.
+				var valuePlan = lowerExpression(elements[1], Value, bound);
+				{
+					prelude: valuePlan.prelude,
+					value: makeASTWithMeta(ETuple([elements[0], valuePlan.value]), node.metadata, node.pos)
+				};
 			case ETuple(elements):
 				lowerElementList(elements, bound, function(values) return makeASTWithMeta(ETuple(values), node.metadata, node.pos));
 			case EMap(pairs):
