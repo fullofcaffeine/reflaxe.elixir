@@ -360,10 +360,13 @@
     {
       "module": "haxe.Template",
       "upstreamSpec": "available",
-      "disposition": "pending-review",
-      "execution": "not-run",
+      "disposition": "applicable",
+      "execution": "runtime-suite",
+      "fixtureKind": "unchanged",
       "source": "haxe/Template.unit.hx",
-      "reason": "Upstream spec exists; local BEAM contract intentionally supports a portable subset first."
+      "fixture": "test/upstream_unitstd/upstream/haxe/Template.unit.hx",
+      "sourceSha256": "b2577d7fdd822c9c5908274a23286f67b7ac157623a3006b70e22656a7254e7e",
+      "fixtureSha256": "b2577d7fdd822c9c5908274a23286f67b7ac157623a3006b70e22656a7254e7e"
     },
     {
       "module": "haxe.Timer",
