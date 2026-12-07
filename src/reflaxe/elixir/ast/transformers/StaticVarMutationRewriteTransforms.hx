@@ -281,8 +281,8 @@ class StaticVarMutationRewriteTransforms {
 
 			// 4) Rewrite `tmp = tmp ++ rhs` (or standalone `tmp ++ rhs`) and persist via setter.
 			if (rewritten == null) {
-				var tmpConcat = extractTempConcatUpdate(stmt);
-				if (tmpConcat != null && tempToAccessor.exists(tmpConcat.tempName)) {
+				var tmpConcat = extractTempConcatUpdate(stmt, tempToAccessor);
+				if (tmpConcat != null) {
 					var accessorName = tempToAccessor.get(tmpConcat.tempName);
 					var tmpAssign = makeASTWithMeta(EMatch(PVar(tmpConcat.tempName), tmpConcat.concatExpr), stmt.metadata, stmt.pos);
 					var setterCall = makeASTWithMeta(ERemoteCall(moduleExpr, accessorName, [makeAST(EVar(tmpConcat.tempName))]), stmt.metadata, stmt.pos);
@@ -394,9 +394,19 @@ class StaticVarMutationRewriteTransforms {
 			accessors:StringMap<Bool>):Null<{moduleExpr:ElixirAST, accessor:String, concatExpr:ElixirAST}> {
 		if (stmt == null || stmt.def == null)
 			return null;
-		return switch (stmt.def) {
+		var unwrapped = switch (stmt.def) {
+			case EMatch(PWildcard, inner) | EBinary(Match, {def: EVar("_")}, inner):
+				inner;
+			default:
+				stmt;
+		};
+		if (unwrapped == null || unwrapped.def == null)
+			return null;
+		return switch (unwrapped.def) {
 			case EBinary(Concat, left, right):
 				var accessor = isStaticGetterCall(left, moduleExpr, accessors);
+				if (accessor == null)
+					accessor = isStaticGetterCall(right, moduleExpr, accessors);
 				if (accessor == null)
 					return null;
 				{moduleExpr: moduleExpr, accessor: accessor, concatExpr: makeAST(EBinary(Concat, left, right))};
@@ -489,23 +499,43 @@ class StaticVarMutationRewriteTransforms {
 		};
 	}
 
-	private static function extractTempConcatUpdate(stmt:ElixirAST):Null<{tempName:String, concatExpr:ElixirAST}> {
-		if (stmt == null || stmt.def == null)
+	private static function extractTempConcatUpdate(stmt:ElixirAST, tempToAccessor:StringMap<String>):Null<{tempName:String, concatExpr:ElixirAST}> {
+		if (stmt == null || stmt.def == null || tempToAccessor == null)
 			return null;
 
-		// Support `tmp = tmp ++ rhs` and standalone `tmp ++ rhs` (the latter becomes an assignment).
-		switch (stmt.def) {
+		// Support `tmp = tmp ++ rhs`, `tmp = lhs ++ tmp`, `_ = tmp ++ rhs`, `_ = lhs ++ tmp`,
+		// and standalone `tmp ++ rhs` / `lhs ++ tmp` (the latter becomes an assignment).
+		var unwrapped = switch (stmt.def) {
+			case EMatch(PWildcard, inner) | EBinary(Match, {def: EVar("_")}, inner):
+				inner;
+			default:
+				stmt;
+		};
+		if (unwrapped == null || unwrapped.def == null)
+			return null;
+
+		switch (unwrapped.def) {
 			case EBinary(Concat, left, right):
 				switch (left.def) {
-					case EVar(tmp):
+					case EVar(tmp) if (tempToAccessor.exists(tmp)):
+						return {tempName: tmp, concatExpr: makeAST(EBinary(Concat, left, right))};
+					default:
+				}
+				switch (right.def) {
+					case EVar(tmp) if (tempToAccessor.exists(tmp)):
 						return {tempName: tmp, concatExpr: makeAST(EBinary(Concat, left, right))};
 					default:
 						return null;
 				}
-			case EMatch(PVar(tempName), rhs):
+			case EMatch(PVar(tempName), rhs) if (tempToAccessor.exists(tempName)):
 				switch (rhs.def) {
 					case EBinary(Concat, concatLeft, concatRight):
 						switch (concatLeft.def) {
+							case EVar(varName) if (varName == tempName):
+								return {tempName: tempName, concatExpr: rhs};
+							default:
+						}
+						switch (concatRight.def) {
 							case EVar(varName) if (varName == tempName):
 								return {tempName: tempName, concatExpr: rhs};
 							default:
@@ -514,10 +544,15 @@ class StaticVarMutationRewriteTransforms {
 				}
 			case EBinary(Match, left, rhs):
 				switch (left.def) {
-					case EVar(tempName):
+					case EVar(tempName) if (tempToAccessor.exists(tempName)):
 						switch (rhs.def) {
-							case EBinary(Concat, concatLeft, _concatRight):
+							case EBinary(Concat, concatLeft, concatRight):
 								switch (concatLeft.def) {
+									case EVar(varName) if (varName == tempName):
+										return {tempName: tempName, concatExpr: rhs};
+									default:
+								}
+								switch (concatRight.def) {
 									case EVar(varName) if (varName == tempName):
 										return {tempName: tempName, concatExpr: rhs};
 									default:

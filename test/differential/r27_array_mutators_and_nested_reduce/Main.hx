@@ -271,6 +271,15 @@ class Main {
 		return [1, 2];
 	}
 
+	static var staticLog:Array<Int> = [];
+
+	static function staticArrayMutators():String {
+		staticLog.push(10);
+		staticLog.push(20);
+		staticLog.unshift(5);
+		return staticLog.join(",");
+	}
+
 	static function discardedNonLocalMutators():String {
 		makeArr().push(9);
 		makeArr().unshift(0);
@@ -297,6 +306,7 @@ class Main {
 		Sys.println("nestedBlock:" + nestedLocalAndCallerBlock());
 		Sys.println("arrayBuf:" + arrayPrefixOuterBlock());
 		Sys.println("nonLocal:" + discardedNonLocalMutators());
+		Sys.println("staticArr:" + staticArrayMutators());
 		var box = new FieldBox([10, 20]);
 		Sys.println("boxLen:" + box.pushAndReturnLen(25));
 		var box2 = new FieldBox([10, 20]);
