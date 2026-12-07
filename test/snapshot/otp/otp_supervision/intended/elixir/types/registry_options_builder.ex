@@ -19,7 +19,7 @@ defmodule RegistryOptionsBuilder do
     else
       options
     end
-    Map.get(options, :meta) ++ [%{key: key, value: value}]
+    _ = Map.get(options, :meta) ++ [%{key: key, value: value}]
     options
   end
 end
