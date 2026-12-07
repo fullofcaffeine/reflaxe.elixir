@@ -5,7 +5,8 @@ defmodule Container do
     struct
   end
   def add(struct, item) do
-    struct.items ++ [item]
+    struct = %{struct | items: struct.items ++ [item]}
+    length(struct.items)
   end
   def get(struct, index) do
     Enum.at(struct.items, index)

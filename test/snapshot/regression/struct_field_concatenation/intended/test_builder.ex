@@ -9,8 +9,7 @@ defmodule TestBuilder do
     %{struct | items: struct.items ++ [{:add_item, name_param, value}]}
   end
   def remove_item(struct, name_param) do
-    struct = %{struct | items: struct.items ++ [{:remove_item, name_param}]}
-    struct
+    %{struct | items: struct.items ++ [{:remove_item, name_param}]}
   end
   def get_item_count(struct) do
     length(struct.items)

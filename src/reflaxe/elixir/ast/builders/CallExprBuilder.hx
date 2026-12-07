@@ -1013,43 +1013,75 @@ class CallExprBuilder {
 								default: null;
 							};
 							var receiverVarName:Null<String> = receiverLocal != null ? VariableBuilder.resolveVariableName(receiverLocal, context) : null;
-
-							function isFunctionParam(local:Null<TVar>):Bool {
-								if (local == null)
-									return false;
-								return context.functionParameterIds.exists(Std.string(local.id));
-							}
-
-							function isCurrentClassInstanceField(varName:String):Bool {
-								if (varName == null || varName == "")
-									return false;
-								var currentClass = context.getCurrentClass();
-								if (currentClass == null)
-									return false;
-
-								// Only consider actual instance vars (FVar) and compare using Elixir snake_case.
-								for (field in currentClass.fields.get()) {
-									switch (field.kind) {
-										case FVar(_, _):
-											var snakeFieldName = reflaxe.elixir.ast.NameUtils.toSnakeCase(field.name);
-											if (snakeFieldName == varName) {
-												return true;
-											}
-										default:
-									}
+							var receiverThisFieldName:Null<String> = if (context.isInClassMethodContext && receiverLocal == null) {
+								switch (obj.expr) {
+									case TField({expr: TConst(TThis)}, FInstance(_, _, cf)):
+										var candidate = reflaxe.elixir.ast.NameUtils.toSnakeCase(cf.get().name);
+										switch (receiverAst != null ? receiverAst.def : null) {
+											case EField({def: EVar("struct")}, fieldName): fieldName;
+											default: candidate;
+										};
+									default:
+										null;
 								}
-								return false;
-							}
-
-							function structUpdateFieldAppend(fieldName:String, item:ElixirAST):ElixirASTDef {
-								var structVar = makeAST(EVar("struct"));
-								var newValue = makeAST(EBinary(Concat, makeAST(EField(structVar, fieldName)), makeAST(EList([item]))));
-								var updatedStruct = makeAST(EStructUpdate(structVar, [{key: fieldName, value: newValue}]));
-								return EMatch(PVar("struct"), updatedStruct);
-							}
+							} else {
+								null;
+							};
 
 							inline function listOf(single:ElixirAST):ElixirAST {
 								return makeAST(EList([single]));
+							}
+
+							function argMayMutateLocalReceiver(local:Null<TVar>, argTypedExpr:Null<TypedExpr>):Bool {
+								if (local == null || argTypedExpr == null)
+									return false;
+								return reflaxe.elixir.helpers.MutabilityDetector.isVariableMutated(local.id, argTypedExpr);
+							}
+
+							function argMayMutateStruct(argAst:Null<ElixirAST>):Bool {
+								if (argAst == null || argAst.def == null)
+									return false;
+								var mutates = false;
+								function scan(node:ElixirAST):Void {
+									if (mutates || node == null || node.def == null)
+										return;
+									switch (node.def) {
+										case EFn(_) | EDef(_, _, _, _) | EDefp(_, _, _, _):
+											return;
+										case EReceiverEffect(effect)
+											if (effect.writeback != Never && effect.receiver != null && effect.receiver.name == "struct"):
+											mutates = true;
+											return;
+										case EMatch(PVar("struct"), _) | EBinary(Match, {def: EVar("struct")}, _) | EStructUpdate({def: EVar("struct")}, _):
+											mutates = true;
+											return;
+										default:
+									}
+									reflaxe.elixir.ast.ElixirASTTransformer.iterateAST(node, scan);
+								}
+								scan(argAst);
+								return mutates;
+							}
+
+							function argMayMutateStatic(argAst:Null<ElixirAST>):Bool {
+								if (argAst == null || argAst.def == null)
+									return false;
+								var mutates = false;
+								function scan(node:ElixirAST):Void {
+									if (mutates || node == null || node.def == null)
+										return;
+									switch (node.def) {
+										case EFn(_) | EDef(_, _, _, _) | EDefp(_, _, _, _):
+											return;
+										case ECall(_, _, _) | ERemoteCall(_, _, _) | EReceiverEffect(_) | ERaw(_) | EThrow(_) | ERaise(_) | ESend(_, _):
+											mutates = true;
+											return;
+										default:
+									}
+									reflaxe.elixir.ast.ElixirASTTransformer.iterateAST(node, scan);
+								}
+								scan(argAst);
+								return mutates;
 							}
 
 							switch (methodName) {
@@ -1072,19 +1104,246 @@ class CallExprBuilder {
 									return buildArrayIndexOf(receiverAst, argASTs[0], argASTs[1], args != null && args.length > 1, context);
 
 								case "push" if (argASTs != null && argASTs.length == 1):
-									// Haxe: mutates array in-place; Elixir: rebind to appended list.
-									// Special-case: instance-field arrays in class method context should update the struct field.
-									if (context.isInClassMethodContext
-										&& receiverVarName != null
-										&& !isFunctionParam(receiverLocal)
-										&& isCurrentClassInstanceField(receiverVarName)) {
-										return structUpdateFieldAppend(receiverVarName, argASTs[0]);
+									// Haxe Array.push mutates the array in-place and returns the new length.
+									// Emit an EReceiverEffect so statement position lowers cleanly to plain
+									// list rebinding while value position evaluates to `length(updated)`.
+									if (receiverThisFieldName != null) {
+										var structVar = makeAST(EVar("struct"));
+										var structPushOp = if (argMayMutateStruct(argASTs[0])) {
+											var pushItemName = 'array_push_item_${context != null ? context.generateNodeId() : "item"}';
+											var newValue = makeAST(EBinary(Concat, makeAST(EField(structVar, receiverThisFieldName)),
+												listOf(makeAST(EVar(pushItemName)))));
+											makeAST(EBlock([
+												makeAST(EMatch(PVar(pushItemName), argASTs[0])),
+												makeAST(EStructUpdate(structVar, [{key: receiverThisFieldName, value: newValue}]))
+											]));
+										} else {
+											var newValue = makeAST(EBinary(Concat, makeAST(EField(structVar, receiverThisFieldName)), listOf(argASTs[0])));
+											makeAST(EStructUpdate(structVar, [{key: receiverThisFieldName, value: newValue}]));
+										};
+										return makeAST(EReceiverEffect({
+											receiver: {varId: -1, name: "struct"},
+											operation: structPushOp,
+											resultShape: UpdatedReceiver,
+											valueProjection: ReceiverFieldLength(receiverThisFieldName),
+											writeback: Always
+										})).def;
 									}
 
-									var appended = makeAST(EBinary(Concat, receiverAst, listOf(argASTs[0])));
-									if (receiverVarName != null)
-										return EMatch(PVar(receiverVarName), appended);
-									return appended.def;
+									if (receiverVarName != null) {
+										var pushOperation = if (argMayMutateLocalReceiver(receiverLocal, args != null && args.length > 0 ? args[0] : null)) {
+											// Evaluate effectful arguments before reading the receiver so
+											// nested mutations such as `arr.push(arr.push(3))` append to
+											// the post-argument list rather than a frozen pre-argument copy.
+											var pushItemName = 'array_push_item_${context != null ? context.generateNodeId() : "item"}';
+											makeAST(EBlock([
+												makeAST(EMatch(PVar(pushItemName), argASTs[0])),
+												makeAST(EBinary(Concat, receiverAst, listOf(makeAST(EVar(pushItemName)))))
+											]));
+										} else {
+											makeAST(EBinary(Concat, receiverAst, listOf(argASTs[0])));
+										};
+										return makeAST(EReceiverEffect({
+											receiver: {varId: receiverLocal != null ? receiverLocal.id : -1, name: receiverVarName},
+											operation: pushOperation,
+											resultShape: UpdatedReceiver,
+											valueProjection: ReceiverLength,
+											writeback: Always
+										})).def;
+									}
+									if (AssignmentBuilder.isMutableStaticVarTarget(obj)) {
+										var staticPushOp = if (argMayMutateStatic(argASTs[0])) {
+											var pushItemName = 'array_push_item_${context != null ? context.generateNodeId() : "item"}';
+											var setterCall = AssignmentBuilder.buildStaticVarSetterCall(obj,
+												makeAST(EBinary(Concat, receiverAst, listOf(makeAST(EVar(pushItemName))))));
+											setterCall == null ? null : makeAST(EBlock([makeAST(EMatch(PVar(pushItemName), argASTs[0])), setterCall]));
+										} else {
+											AssignmentBuilder.buildStaticVarSetterCall(obj, makeAST(EBinary(Concat, receiverAst, listOf(argASTs[0]))));
+										};
+										if (staticPushOp != null) {
+											return makeAST(EReceiverEffect({
+												receiver: {varId: -1, name: ""},
+												operation: staticPushOp,
+												resultShape: UpdatedReceiver,
+												valueProjection: ReceiverLength,
+												writeback: Never
+											})).def;
+										}
+									}
+									var nonLocalAppended = makeAST(EBinary(Concat, receiverAst, listOf(argASTs[0])));
+									return makeAST(EReceiverEffect({
+										receiver: {varId: -1, name: ""},
+										operation: nonLocalAppended,
+										resultShape: UpdatedReceiver,
+										valueProjection: ReceiverLength,
+										writeback: Never
+									})).def;
+
+								case "pop" if (argASTs == null || argASTs.length == 0):
+									// Haxe Array.pop removes and returns the last element (or null when empty).
+									if (receiverThisFieldName != null) {
+										var structVar = makeAST(EVar("struct"));
+										var popId = context != null ? context.generateNodeId() : "pop";
+										var poppedName = 'array_pop_value_${popId}';
+										var restName = 'array_pop_rest_${popId}';
+										var popCall = makeAST(ERemoteCall(makeAST(EVar("List")), "pop_at",
+											[makeAST(EField(structVar, receiverThisFieldName)), makeAST(EInteger(-1))]));
+										return makeAST(EReceiverEffect({
+											receiver: {varId: -1, name: "struct"},
+											operation: makeAST(EBlock([
+												makeAST(EMatch(PTuple([PVar(poppedName), PVar(restName)]), popCall)),
+												makeAST(ETuple([
+													makeAST(EStructUpdate(structVar, [
+														{
+															key: receiverThisFieldName,
+															value: makeAST(EVar(restName))
+														}
+													])),
+													makeAST(EVar(poppedName))
+												]))
+											])),
+											resultShape: UpdatedReceiverAndValue,
+											valueProjection: CompanionValue,
+											writeback: Always
+										})).def;
+									}
+									if (receiverVarName != null) {
+										var popId = context != null ? context.generateNodeId() : "pop";
+										var poppedName = 'array_pop_value_${popId}';
+										var restName = 'array_pop_rest_${popId}';
+										var popCall = makeAST(ERemoteCall(makeAST(EVar("List")), "pop_at", [receiverAst, makeAST(EInteger(-1))]));
+										return makeAST(EReceiverEffect({
+											receiver: {varId: receiverLocal != null ? receiverLocal.id : -1, name: receiverVarName},
+											operation: makeAST(EBlock([
+												makeAST(EMatch(PTuple([PVar(poppedName), PVar(restName)]), popCall)),
+												makeAST(ETuple([makeAST(EVar(restName)), makeAST(EVar(poppedName))]))
+											])),
+											resultShape: UpdatedReceiverAndValue,
+											valueProjection: CompanionValue,
+											writeback: Always
+										})).def;
+									}
+									return ERemoteCall(makeAST(EVar("List")), "last", [receiverAst]);
+
+								case "shift" if (argASTs == null || argASTs.length == 0):
+									// Haxe Array.shift removes and returns the first element (or null when empty).
+									// Use `List.pop_at(list, 0)` instead of `case [h | t] / []` so Elixir's
+									// static type checker never warns on statically known non-empty/empty lists.
+									if (receiverThisFieldName != null) {
+										var structVar = makeAST(EVar("struct"));
+										var shiftId = context != null ? context.generateNodeId() : "shift";
+										var headName = 'array_shift_head_${shiftId}';
+										var tailName = 'array_shift_tail_${shiftId}';
+										var shiftCall = makeAST(ERemoteCall(makeAST(EVar("List")), "pop_at",
+											[makeAST(EField(structVar, receiverThisFieldName)), makeAST(EInteger(0))]));
+										return makeAST(EReceiverEffect({
+											receiver: {varId: -1, name: "struct"},
+											operation: makeAST(EBlock([
+												makeAST(EMatch(PTuple([PVar(headName), PVar(tailName)]), shiftCall)),
+												makeAST(ETuple([
+													makeAST(EStructUpdate(structVar, [
+														{
+															key: receiverThisFieldName,
+															value: makeAST(EVar(tailName))
+														}
+													])),
+													makeAST(EVar(headName))
+												]))
+											])),
+											resultShape: UpdatedReceiverAndValue,
+											valueProjection: CompanionValue,
+											writeback: Always
+										})).def;
+									}
+									if (receiverVarName != null) {
+										var shiftId = context != null ? context.generateNodeId() : "shift";
+										var headName = 'array_shift_head_${shiftId}';
+										var tailName = 'array_shift_tail_${shiftId}';
+										var shiftCall = makeAST(ERemoteCall(makeAST(EVar("List")), "pop_at", [receiverAst, makeAST(EInteger(0))]));
+										return makeAST(EReceiverEffect({
+											receiver: {varId: receiverLocal != null ? receiverLocal.id : -1, name: receiverVarName},
+											operation: makeAST(EBlock([
+												makeAST(EMatch(PTuple([PVar(headName), PVar(tailName)]), shiftCall)),
+												makeAST(ETuple([makeAST(EVar(tailName)), makeAST(EVar(headName))]))
+											])),
+											resultShape: UpdatedReceiverAndValue,
+											valueProjection: CompanionValue,
+											writeback: Always
+										})).def;
+									}
+									return ERemoteCall(makeAST(EVar("List")), "first", [receiverAst]);
+
+								case "unshift" if (argASTs != null && argASTs.length == 1):
+									// Haxe Array.unshift prepends one element and returns Void.
+									// Emit `[item] ++ list` (not early ECons) so all variable usage,
+									// pruning, and hoisting passes see both operands; BEAM compiles
+									// single-element `++` identically to cons.
+									if (receiverThisFieldName != null) {
+										var structVar = makeAST(EVar("struct"));
+										var structUnshiftOp = if (argMayMutateStruct(argASTs[0])) {
+											var unshiftItemName = 'array_unshift_item_${context != null ? context.generateNodeId() : "item"}';
+											var newValue = makeAST(EBinary(Concat, listOf(makeAST(EVar(unshiftItemName))),
+												makeAST(EField(structVar, receiverThisFieldName))));
+											makeAST(EBlock([
+												makeAST(EMatch(PVar(unshiftItemName), argASTs[0])),
+												makeAST(EStructUpdate(structVar, [{key: receiverThisFieldName, value: newValue}]))
+											]));
+										} else {
+											var newValue = makeAST(EBinary(Concat, listOf(argASTs[0]), makeAST(EField(structVar, receiverThisFieldName))));
+											makeAST(EStructUpdate(structVar, [{key: receiverThisFieldName, value: newValue}]));
+										};
+										return makeAST(EReceiverEffect({
+											receiver: {varId: -1, name: "struct"},
+											operation: structUnshiftOp,
+											resultShape: UpdatedReceiver,
+											valueProjection: NoValue,
+											writeback: Always
+										})).def;
+									}
+									if (receiverVarName != null) {
+										var unshiftOperation = if (argMayMutateLocalReceiver(receiverLocal, args != null && args.length > 0 ? args[0] : null)) {
+											var unshiftItemName = 'array_unshift_item_${context != null ? context.generateNodeId() : "item"}';
+											makeAST(EBlock([
+												makeAST(EMatch(PVar(unshiftItemName), argASTs[0])),
+												makeAST(EBinary(Concat, listOf(makeAST(EVar(unshiftItemName))), receiverAst))
+											]));
+										} else {
+											makeAST(EBinary(Concat, listOf(argASTs[0]), receiverAst));
+										};
+										return makeAST(EReceiverEffect({
+											receiver: {varId: receiverLocal != null ? receiverLocal.id : -1, name: receiverVarName},
+											operation: unshiftOperation,
+											resultShape: UpdatedReceiver,
+											valueProjection: NoValue,
+											writeback: Always
+										})).def;
+									}
+									if (AssignmentBuilder.isMutableStaticVarTarget(obj)) {
+										var staticUnshiftOp = if (argMayMutateStatic(argASTs[0])) {
+											var unshiftItemName = 'array_unshift_item_${context != null ? context.generateNodeId() : "item"}';
+											var setterCall = AssignmentBuilder.buildStaticVarSetterCall(obj,
+												makeAST(EBinary(Concat, listOf(makeAST(EVar(unshiftItemName))), receiverAst)));
+											setterCall == null ? null : makeAST(EBlock([makeAST(EMatch(PVar(unshiftItemName), argASTs[0])), setterCall]));
+										} else {
+											AssignmentBuilder.buildStaticVarSetterCall(obj, makeAST(EBinary(Concat, listOf(argASTs[0]), receiverAst)));
+										};
+										if (staticUnshiftOp != null) {
+											return makeAST(EReceiverEffect({
+												receiver: {varId: -1, name: ""},
+												operation: staticUnshiftOp,
+												resultShape: UpdatedReceiver,
+												valueProjection: NoValue,
+												writeback: Never
+											})).def;
+										}
+									}
+									return makeAST(EReceiverEffect({
+										receiver: {varId: -1, name: ""},
+										operation: makeAST(EBinary(Concat, listOf(argASTs[0]), receiverAst)),
+										resultShape: UpdatedReceiver,
+										valueProjection: NoValue,
+										writeback: Never
+									})).def;
 
 								case "remove" if (argASTs != null && argASTs.length == 1 && receiverVarName != null):
 									// Haxe Array.remove mutates the receiver and returns whether an item was removed.
@@ -1121,14 +1380,11 @@ class CallExprBuilder {
 									]));
 									var sortedCall = makeAST(ERemoteCall(makeAST(EVar("Enum")), "sort", [receiverAst, wrapper]));
 									// Special-case: instance-field arrays in class method context should update the struct field.
-									if (context.isInClassMethodContext
-										&& receiverVarName != null
-										&& !isFunctionParam(receiverLocal)
-										&& isCurrentClassInstanceField(receiverVarName)) {
+									if (receiverThisFieldName != null) {
 										var structVar = makeAST(EVar("struct"));
-										var fieldAst = makeAST(EField(structVar, receiverVarName));
+										var fieldAst = makeAST(EField(structVar, receiverThisFieldName));
 										var sortedFieldCall = makeAST(ERemoteCall(makeAST(EVar("Enum")), "sort", [fieldAst, wrapper]));
-										var updatedStruct = makeAST(EStructUpdate(structVar, [{key: receiverVarName, value: sortedFieldCall}]));
+										var updatedStruct = makeAST(EStructUpdate(structVar, [{key: receiverThisFieldName, value: sortedFieldCall}]));
 										return EMatch(PVar("struct"), updatedStruct);
 									}
 

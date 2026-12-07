@@ -2,9 +2,13 @@ defmodule Main do
   def basic_array_ops() do
     numbers = [1, 2, 3, 4, 5]
     numbers = numbers ++ [6]
-    apply(Map.get(numbers, :__reflaxe_class__) || Map.get(numbers, :__struct__), :unshift, [numbers, 0])
-    _popped = apply(Map.get(numbers, :__reflaxe_class__) || Map.get(numbers, :__struct__), :pop, [numbers])
-    _shifted = apply(Map.get(numbers, :__reflaxe_class__) || Map.get(numbers, :__struct__), :shift, [numbers])
+    numbers = [0] ++ numbers
+    {array_pop_value_node_0, array_pop_rest_node_0} = List.pop_at(numbers, -1)
+    {numbers, reflaxe_receiver_value_0} = {array_pop_rest_node_0, array_pop_value_node_0}
+    _popped = reflaxe_receiver_value_0
+    {array_shift_head_node_1, array_shift_tail_node_1} = List.pop_at(numbers, 0)
+    {_numbers, reflaxe_receiver_value_1} = {array_shift_tail_node_1, array_shift_head_node_1}
+    _shifted = reflaxe_receiver_value_1
     nil
   end
   def array_iteration() do
