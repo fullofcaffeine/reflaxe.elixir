@@ -235,7 +235,7 @@ case token do
             end
 
           :none ->
-            if Regex.match?(expr_splitter_regex(), body) or Regex.match?(~r/^[0-9]+$/, body) do
+            if Regex.match?(expr_splitter_regex(), body) do
               {{:op_expr, parse_expr(body)}, rest}
             else
               {{:op_var, body}, rest}
@@ -249,14 +249,14 @@ end
 	@:keep
 	static function exprSplitterRegex():Dynamic {
 		return untyped __elixir__('
-~r/(\\(|\\)|[ \\r\\n\\t]*\\x22[^\\x22]*\\x22[ \\r\\n\\t]*|(?:(?<![A-Za-z0-9_)])(?:\\d+\\.\\d*|\\.\\d+)(?:[eE][+-]?\\d+)?|\\d+[eE][+-]?\\d+)|[!+=\\/><*.&|-]+)/
+~r/(\\(|\\)|[ \\r\\n\\t]*\\x22[^\\x22]*\\x22[ \\r\\n\\t]*|(?<![A-Za-z0-9_).])(?:(?:\\d+\\.\\d+|\\.\\d+)(?:[eE][+-]?\\d+)?|\\d+\\.(?![A-Za-z0-9_])|\\d+[eE][+-]?\\d+)(?![A-Za-z0-9_])|[!+=\\/><*.&|-]+)/
 ');
 	}
 
 	@:keep
 	static function parseExpr(rawExpr:String):Dynamic {
 		return untyped __elixir__('
-tokens = lex_expr(expr_splitter_regex(), {0}, [])
+tokens = lex_expr(expr_splitter_regex(), {0}, 0, [])
 
 try do
   {ast, rest} = make_expr(tokens)
@@ -277,30 +277,29 @@ end
 	}
 
 	@:keep
-	static function lexExpr(splitter:Dynamic, data:String, acc:Dynamic):Dynamic {
+	static function lexExpr(splitter:Dynamic, data:String, pos:Int, acc:Dynamic):Dynamic {
 		return untyped __elixir__('
-case Regex.run({0}, {1}, return: :index) do
+case Regex.run({0}, {1}, offset: {2}, return: :index) do
   nil ->
-    trimmed = strip_leading_spaces({1})
-    tokens = if byte_size(trimmed) > 0, do: [{:val, trimmed} | {2}], else: {2}
+    tail = binary_part({1}, {2}, byte_size({1}) - {2})
+    trimmed = strip_leading_spaces(tail)
+    tokens = if byte_size(trimmed) > 0, do: [{:val, trimmed} | {3}], else: {3}
     Enum.reverse(tokens)
 
   [{match_pos, match_len} | _] ->
     acc_with_prefix =
-      if match_pos > 0 do
-        [{:val, binary_part({1}, 0, match_pos)} | {2}]
+      if match_pos > {2} do
+        [{:val, binary_part({1}, {2}, match_pos - {2})} | {3}]
       else
-        {2}
+        {3}
       end
 
     matched = binary_part({1}, match_pos, match_len)
-    is_value = String.contains?(matched, <<34>>) or Regex.match?(~r/^(?:(?:\\d+\\.\\d*|\\.\\d+)(?:[eE][+-]?\\d+)?|\\d+[eE][+-]?\\d+)$/, matched)
+    is_value = String.contains?(matched, <<34>>) or Regex.match?(~r/^(?:(?:\\d+\\.\\d+|\\.\\d+)(?:[eE][+-]?\\d+)?|\\d+\\.|\\d+[eE][+-]?\\d+)$/, matched)
     token = if is_value, do: {:val, matched}, else: {:op, matched}
-    next_pos = match_pos + match_len
-    tail = binary_part({1}, next_pos, byte_size({1}) - next_pos)
-    lex_expr({0}, tail, [token | acc_with_prefix])
+    lex_expr({0}, {1}, match_pos + match_len, [token | acc_with_prefix])
 end
-', splitter, data, acc);
+', splitter, data, pos, acc);
 	}
 
 	@:keep
@@ -431,7 +430,7 @@ else
     Regex.match?(~r/^[0-9]+$/, value) ->
       {:lit, String.to_integer(value)}
 
-    Regex.match?(~r/^(?:(?:\\d+\\.\\d*|\\.\\d+)(?:[eE][+-]?\\d+)?|\\d+[eE][+-]?\\d+)$/, value) ->
+    Regex.match?(~r/^(?:(?:\\d+\\.\\d+|\\.\\d+)(?:[eE][+-]?\\d+)?|\\d+\\.|\\d+[eE][+-]?\\d+)$/, value) ->
       {:lit, Reflaxe.Elixir.HaxeFloat.parse(value)}
 
     Regex.match?(~r/^([+-]?)(?=\\d|,\\d)\\d*(,\\d*)?([Ee]([+-]?\\d+))?$/, value) ->
@@ -839,6 +838,13 @@ end
 		return untyped __elixir__('
 resolver = fn key -> resolve_value(key, {2}, {3}, {5}) end
 
+empty_call =
+  case {1} do
+    [{:op_block, []}] -> true
+    [{:op_str, text}] when is_binary(text) -> String.trim(text) == ""
+    _ -> false
+  end
+
 evaluated_params =
   Enum.map({1}, fn param_node ->
     case param_node do
@@ -856,7 +862,11 @@ try do
   result =
     case fetch_field({4}, {0}) do
       {:found, macro_fn} when is_function(macro_fn) ->
-        apply(macro_fn, args)
+        if empty_call and :erlang.fun_info(macro_fn, :arity) == {:arity, 1} do
+          apply(macro_fn, [resolver])
+        else
+          apply(macro_fn, args)
+        end
 
       {:found, nil} ->
         raise Reflaxe.Elixir.HaxeThrow, value: "Cannot call null"
@@ -865,7 +875,7 @@ try do
         raise Reflaxe.Elixir.HaxeThrow, value: "Cannot call " <> stringify_value(other)
 
       :missing ->
-        call_macro_method({4}, {0}, args)
+        call_macro_method({4}, {0}, args, empty_call)
     end
 
   stringify_value(result)
@@ -880,7 +890,7 @@ end
 	}
 
 	@:keep
-	static function callMacroMethod(macros:Dynamic, name:String, args:Dynamic):Dynamic {
+	static function callMacroMethod(macros:Dynamic, name:String, args:Dynamic, emptyCall:Bool):Dynamic {
 		return untyped __elixir__('
 mod = if is_map({0}), do: Map.get({0}, :__reflaxe_class__), else: nil
 arity = length({2}) + 1
@@ -888,24 +898,39 @@ arity = length({2}) + 1
 if is_atom(mod) and not Kernel.is_nil(mod) and Code.ensure_loaded?(mod) do
   candidates = Enum.uniq([camel_to_snake({1}), {1}])
 
-  case Enum.find_value(candidates, :missing, fn fn_name ->
-         try do
-           atom_fn = String.to_existing_atom(fn_name)
-           if function_exported?(mod, atom_fn, arity), do: {:found, atom_fn}, else: nil
-         rescue
-           ArgumentError -> nil
-         end
-       end) do
+  find_exported = fn target_arity ->
+    Enum.find_value(candidates, :missing, fn fn_name ->
+      try do
+        atom_fn = String.to_existing_atom(fn_name)
+        if function_exported?(mod, atom_fn, target_arity), do: {:found, atom_fn}, else: nil
+      rescue
+        ArgumentError -> nil
+      end
+    end)
+  end
+
+  case find_exported.(arity) do
     {:found, atom_fn} ->
       apply(mod, atom_fn, [{0} | {2}])
 
     :missing ->
-      raise Reflaxe.Elixir.HaxeThrow, value: "Cannot call null"
+      if {3} do
+        case find_exported.(2) do
+          {:found, atom_fn} ->
+            [resolver | _] = {2}
+            apply(mod, atom_fn, [{0}, resolver])
+
+          :missing ->
+            raise Reflaxe.Elixir.HaxeThrow, value: "Cannot call null"
+        end
+      else
+        raise Reflaxe.Elixir.HaxeThrow, value: "Cannot call null"
+      end
   end
 else
   raise Reflaxe.Elixir.HaxeThrow, value: "Cannot call null"
 end
-', macros, name, args);
+', macros, name, args, emptyCall);
 	}
 
 	@:keep

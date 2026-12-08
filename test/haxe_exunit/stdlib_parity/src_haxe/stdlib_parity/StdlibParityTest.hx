@@ -637,7 +637,7 @@ class StdlibParityTest extends TestCase {
 			ninf: Math.NEGATIVE_INFINITY
 		}));
 
-		var fromExpression = new Template("small=::.5:: big=::1e999:: int=::7:: missing=::missing::");
+		var fromExpression = new Template("small=::.5:: big=::1e999:: int=::(7):: missing=::missing::");
 		Assert.equals("small=0.5 big=Infinity int=7 missing=null", fromExpression.execute({}));
 	}
 
@@ -1195,21 +1195,24 @@ class StdlibParityTest extends TestCase {
 			}
 		}));
 
-		var exprTemplate = new Template("$$tag(sum,::(a + b)::) $$empty() $$wrap(café,::icon::)");
-		Assert.equals("[sum=5] () café:🚀", exprTemplate.execute({a: 2, b: 3, icon: "🚀"}, {
+		var exprTemplate = new Template("$$tag(sum,::(a + b)::) $$empty() $$resolverOnly() $$wrap(café,::icon::)");
+		Assert.equals("[sum=5] () resolved=2 café:🚀", exprTemplate.execute({a: 2, b: 3, icon: "🚀"}, {
 			tag: function(resolve:String->Dynamic, label:String, value:String):String {
 				return "[" + label + "=" + value + "]";
 			},
 			empty: function(resolve:String->Dynamic, value:String):String {
 				return "(" + value + ")";
 			},
+			resolverOnly: function(resolve:String->Dynamic):String {
+				return "resolved=" + Std.string(resolve("a"));
+			},
 			wrap: function(resolve:String->Dynamic, prefix:String, value:String):String {
 				return prefix + ":" + value;
 			}
 		}));
 
-		var classMacroTemplate = new Template("$$format(::label::,::count::)");
-		Assert.equals("items:3", classMacroTemplate.execute({label: "items", count: 3}, new TemplateMacroHelper()));
+		var classMacroTemplate = new Template("$$format(::label::,::count::) $$summary()");
+		Assert.equals("items:3 [items]", classMacroTemplate.execute({label: "items", count: 3}, new TemplateMacroHelper()));
 	}
 
 	@:describe("haxe.Template")
@@ -1262,6 +1265,23 @@ class StdlibParityTest extends TestCase {
 			a: {b: {c: 42}},
 			nullObj: null,
 			person: new TemplatePerson("Ada")
+		}));
+
+		var identAndNumericPaths = new Template("::v1e2:: ::if sha1e0::yes::end:: ::user.v1e2:: ::(a1e-2):: ::(a).5:: ::a.1.5:: ::123::");
+		var numCtx:Dynamic = {
+			v1e2: "ok",
+			sha1e0: true,
+			user: {v1e2: "nested"},
+			a1e: 10,
+			a: {"5": "five", "1": {"5": "one-five"}}
+		};
+		Assert.equals("ok yes nested 8 five one-five null", identAndNumericPaths.execute(numCtx));
+		var numCtxWithKey:Dynamic = Reflect.setField({}, "123", "val123");
+		Assert.equals("val123", new Template("::123::").execute(numCtxWithKey));
+		Assert.equals("got=null", new Template("$$check(::123::)").execute({}, {
+			check: function(resolve:String->Dynamic, value:Dynamic):String {
+				return "got=" + Std.string(value);
+			}
 		}));
 	}
 
@@ -1342,6 +1362,9 @@ class StdlibParityTest extends TestCase {
 
 		var badSub = new Template("::(a - 1)::");
 		expectError("runtime invalid op", function() return badSub.execute({a: "x"}), "Error : Invalid operation: x - 1 in (a - 1)");
+
+		var badFloatField = new Template("::(1.e2 + 1)::");
+		expectError("1.e2 field lookup on int", function() return badFloatField.execute({}), "Error : Invalid operation: null + 1 in (1.e2 + 1)");
 
 		var badIter = new Template("::foreach x::a::end::");
 		expectError("non-iterable int", function() return badIter.execute({x: 123}), "Cannot iter on 123");
@@ -3793,5 +3816,10 @@ private class TemplateMacroHelper {
 	@:keep
 	public function format(resolve:String->Dynamic, label:String, count:Int):String {
 		return label + ":" + Std.string(count);
+	}
+
+	@:keep
+	public function summary(resolve:String->Dynamic):String {
+		return "[" + Std.string(resolve("label")) + "]";
 	}
 }

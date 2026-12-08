@@ -31,7 +31,7 @@
 		},
 		{
 			"path": "haxe/template.ex",
-			"sha256": "274ffffe64000e74437f153dae8890bfbdb716191b7c605e611cde46df9f9945"
+			"sha256": "e8b33f309ea2986ecbbc456fae13902afee85f35f892adb815d977af71332863"
 		},
 		{
 			"path": "main.ex",
@@ -62,5 +62,5 @@
 			"sha256": "7050c5def57907bbb793022fe8e1bf8d07865bcab165fff31af4e14b05bbab2b"
 		}
 	],
-	"generation": "2b06277fa6bce0a92a4bd900882e24c76895b4d5b4c7fd685469327fca9aafd3"
+	"generation": "c3ce13221e1ca2317bae226768004eaf9d3ad4262b96d773eb254153c172853b"
 }

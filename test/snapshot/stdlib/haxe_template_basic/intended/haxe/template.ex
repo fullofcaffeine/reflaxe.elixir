@@ -216,7 +216,7 @@ defmodule Template do
                 end
 
               :none ->
-                if Regex.match?(expr_splitter_regex(), body) or Regex.match?(~r/^[0-9]+$/, body) do
+                if Regex.match?(expr_splitter_regex(), body) do
                   {{:op_expr, parse_expr(body)}, rest}
                 else
                   {{:op_var, body}, rest}
@@ -228,12 +228,12 @@ defmodule Template do
   end
   defp expr_splitter_regex() do
 
-    ~r/(\(|\)|[ \r\n\t]*\x22[^\x22]*\x22[ \r\n\t]*|(?:(?<![A-Za-z0-9_)])(?:\d+\.\d*|\.\d+)(?:[eE][+-]?\d+)?|\d+[eE][+-]?\d+)|[!+=\/><*.&|-]+)/
+    ~r/(\(|\)|[ \r\n\t]*\x22[^\x22]*\x22[ \r\n\t]*|(?<![A-Za-z0-9_).])(?:(?:\d+\.\d+|\.\d+)(?:[eE][+-]?\d+)?|\d+\.(?![A-Za-z0-9_])|\d+[eE][+-]?\d+)(?![A-Za-z0-9_])|[!+=\/><*.&|-]+)/
 
   end
   defp parse_expr(raw_expr) do
 
-    tokens = lex_expr(expr_splitter_regex(), raw_expr, [])
+    tokens = lex_expr(expr_splitter_regex(), raw_expr, 0, [])
 
     try do
       {ast, rest} = make_expr(tokens)
@@ -252,28 +252,27 @@ defmodule Template do
     end
 
   end
-  defp lex_expr(splitter, data, acc) do
+  defp lex_expr(splitter, data, pos, acc) do
 
-    case Regex.run(splitter, data, return: :index) do
+    case Regex.run(splitter, data, offset: pos, return: :index) do
       nil ->
-        trimmed = strip_leading_spaces(data)
+        tail = binary_part(data, pos, byte_size(data) - pos)
+        trimmed = strip_leading_spaces(tail)
         tokens = if byte_size(trimmed) > 0, do: [{:val, trimmed} | acc], else: acc
         Enum.reverse(tokens)
 
       [{match_pos, match_len} | _] ->
         acc_with_prefix =
-          if match_pos > 0 do
-            [{:val, binary_part(data, 0, match_pos)} | acc]
+          if match_pos > pos do
+            [{:val, binary_part(data, pos, match_pos - pos)} | acc]
           else
             acc
           end
 
         matched = binary_part(data, match_pos, match_len)
-        is_value = String.contains?(matched, <<34>>) or Regex.match?(~r/^(?:(?:\d+\.\d*|\.\d+)(?:[eE][+-]?\d+)?|\d+[eE][+-]?\d+)$/, matched)
+        is_value = String.contains?(matched, <<34>>) or Regex.match?(~r/^(?:(?:\d+\.\d+|\.\d+)(?:[eE][+-]?\d+)?|\d+\.|\d+[eE][+-]?\d+)$/, matched)
         token = if is_value, do: {:val, matched}, else: {:op, matched}
-        next_pos = match_pos + match_len
-        tail = binary_part(data, next_pos, byte_size(data) - next_pos)
-        lex_expr(splitter, tail, [token | acc_with_prefix])
+        lex_expr(splitter, data, match_pos + match_len, [token | acc_with_prefix])
     end
 
   end
@@ -394,7 +393,7 @@ defmodule Template do
         Regex.match?(~r/^[0-9]+$/, value) ->
           {:lit, String.to_integer(value)}
 
-        Regex.match?(~r/^(?:(?:\d+\.\d*|\.\d+)(?:[eE][+-]?\d+)?|\d+[eE][+-]?\d+)$/, value) ->
+        Regex.match?(~r/^(?:(?:\d+\.\d+|\.\d+)(?:[eE][+-]?\d+)?|\d+\.|\d+[eE][+-]?\d+)$/, value) ->
           {:lit, Reflaxe.Elixir.HaxeFloat.parse(value)}
 
         Regex.match?(~r/^([+-]?)(?=\d|,\d)\d*(,\d*)?([Ee]([+-]?\d+))?$/, value) ->
@@ -773,6 +772,13 @@ defmodule Template do
 
     resolver = fn key -> resolve_value(key, context, stack, globals) end
 
+    empty_call =
+      case param_nodes do
+        [{:op_block, []}] -> true
+        [{:op_str, text}] when is_binary(text) -> String.trim(text) == ""
+        _ -> false
+      end
+
     evaluated_params =
       Enum.map(param_nodes, fn param_node ->
         case param_node do
@@ -790,7 +796,11 @@ defmodule Template do
       result =
         case fetch_field(macros, name) do
           {:found, macro_fn} when is_function(macro_fn) ->
-            apply(macro_fn, args)
+            if empty_call and :erlang.fun_info(macro_fn, :arity) == {:arity, 1} do
+              apply(macro_fn, [resolver])
+            else
+              apply(macro_fn, args)
+            end
 
           {:found, nil} ->
             raise Reflaxe.Elixir.HaxeThrow, value: "Cannot call null"
@@ -799,7 +809,7 @@ defmodule Template do
             raise Reflaxe.Elixir.HaxeThrow, value: "Cannot call " <> stringify_value(other)
 
           :missing ->
-            call_macro_method(macros, name, args)
+            call_macro_method(macros, name, args, empty_call)
         end
 
       stringify_value(result)
@@ -812,7 +822,7 @@ defmodule Template do
     end
 
   end
-  defp call_macro_method(macros, name, args) do
+  defp call_macro_method(macros, name, args, empty_call) do
 
     mod = if is_map(macros), do: Map.get(macros, :__reflaxe_class__), else: nil
     arity = length(args) + 1
@@ -820,19 +830,34 @@ defmodule Template do
     if is_atom(mod) and not Kernel.is_nil(mod) and Code.ensure_loaded?(mod) do
       candidates = Enum.uniq([camel_to_snake(name), name])
 
-      case Enum.find_value(candidates, :missing, fn fn_name ->
-             try do
-               atom_fn = String.to_existing_atom(fn_name)
-               if function_exported?(mod, atom_fn, arity), do: {:found, atom_fn}, else: nil
-             rescue
-               ArgumentError -> nil
-             end
-           end) do
+      find_exported = fn target_arity ->
+        Enum.find_value(candidates, :missing, fn fn_name ->
+          try do
+            atom_fn = String.to_existing_atom(fn_name)
+            if function_exported?(mod, atom_fn, target_arity), do: {:found, atom_fn}, else: nil
+          rescue
+            ArgumentError -> nil
+          end
+        end)
+      end
+
+      case find_exported.(arity) do
         {:found, atom_fn} ->
           apply(mod, atom_fn, [macros | args])
 
         :missing ->
-          raise Reflaxe.Elixir.HaxeThrow, value: "Cannot call null"
+          if empty_call do
+            case find_exported.(2) do
+              {:found, atom_fn} ->
+                [resolver | _] = args
+                apply(mod, atom_fn, [macros, resolver])
+
+              :missing ->
+                raise Reflaxe.Elixir.HaxeThrow, value: "Cannot call null"
+            end
+          else
+            raise Reflaxe.Elixir.HaxeThrow, value: "Cannot call null"
+          end
       end
     else
       raise Reflaxe.Elixir.HaxeThrow, value: "Cannot call null"
