@@ -2,6 +2,8 @@ package reflaxe.elixir.ast.transformers.registry;
 
 #if (macro || reflaxe_runtime)
 import reflaxe.elixir.ast.ElixirASTTransformer;
+import reflaxe.elixir.ast.SemanticLegality;
+import reflaxe.elixir.ast.SemanticLegality.SemanticFamilyContract;
 import reflaxe.elixir.ast.transformers.registry.PassPipeline.PassPipelineGroup;
 import reflaxe.elixir.ast.transformers.registry.RegistryCore.RegistryDiagnostics;
 
@@ -99,6 +101,11 @@ class PassIntrospection {
 
 	public static function diagnostics():RegistryDiagnostics {
 		return RegistryCore.diagnostics();
+	}
+
+	/** Expose declared semantic-family phase legality contracts to tooling. */
+	public static function legalityContracts():Array<SemanticFamilyContract> {
+		return SemanticLegality.defaultContracts();
 	}
 }
 #end

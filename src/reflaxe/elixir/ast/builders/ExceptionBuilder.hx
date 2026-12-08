@@ -8,7 +8,9 @@ import haxe.macro.TypedExprTools;
 import reflaxe.elixir.ast.PassContext.PassTempAllocator;
 import reflaxe.elixir.ast.ElixirAST;
 import reflaxe.elixir.ast.ElixirAST.ElixirASTDef;
+import reflaxe.elixir.ast.ElixirAST.RawAuthority;
 import reflaxe.elixir.ast.ElixirAST.makeAST;
+import reflaxe.elixir.ast.ElixirAST.makeRawAST;
 import reflaxe.elixir.ast.ElixirAST.ERescueClause;
 import reflaxe.elixir.ast.ElixirAST.ECaseClause;
 import reflaxe.elixir.ast.ElixirAST.EPattern;
@@ -211,7 +213,8 @@ class ExceptionBuilder {
 		}
 
 		var rescueBody = makeAST(EBlock([
-			makeAST(ERaw("Process.put(:__reflaxe_last_stacktrace__, __STACKTRACE__)")),
+			makeRawAST("Process.put(:__reflaxe_last_stacktrace__, __STACKTRACE__)",
+				MigrationDebt("ExceptionBuilder.stacktraceCapture", "haxe.elixir.codex-75i.4")),
 			makeAST(ECase(dispatchScrutinee, caseClauses))
 		]));
 

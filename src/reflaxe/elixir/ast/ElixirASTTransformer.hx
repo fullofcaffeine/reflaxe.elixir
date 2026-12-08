@@ -7,14 +7,19 @@ import haxe.macro.Context;
 import haxe.macro.Type;
 import haxe.macro.Expr.Position;
 import reflaxe.elixir.ast.ASTUtils;
+import reflaxe.elixir.ast.ElixirAST.RawAuthority;
 import reflaxe.elixir.ast.ElixirAST.VarOrigin;
 import reflaxe.elixir.ast.ElixirAST.makeAST;
+import reflaxe.elixir.ast.ElixirAST.makeRawAST;
 import reflaxe.elixir.ast.ElixirAST;
 import reflaxe.elixir.ast.ElixirASTBuilder;
 import reflaxe.elixir.ast.ElixirPatternChildren;
 import reflaxe.elixir.ast.PassApplicability;
 import reflaxe.elixir.ast.PassApplicability.PassScope;
 import reflaxe.elixir.ast.PassContext.PassOutcome;
+import reflaxe.elixir.ast.SemanticLegality;
+import reflaxe.elixir.ast.validation.PhaseLegalityValidator;
+import reflaxe.elixir.ast.validation.PhaseLegalityValidator.LegalityCheckpoint;
 import reflaxe.elixir.ast.naming.ElixirAtom;
 import reflaxe.elixir.ast.transformers.GuardConditionFlattener;
 import reflaxe.elixir.ast.transformers.LoopVariableRestorer;
@@ -263,13 +268,29 @@ class ElixirASTTransformer {
 		validateAnalysisCache = true;
 		#end
 		var passContext = new PassContext(rootName, ast, validateAnalysisCache);
+		#if (reflaxe_elixir_validate_legality || reflaxe_elixir_raw_authority_report)
+		var legalityReportPath = getDefineString("reflaxe_elixir_raw_authority_report");
+		var builderLegalityReport = PhaseLegalityValidator.validateBoundary(passContext, BuilderOutput, {reportViaCompilerError: true});
+		if (legalityReportPath != null && legalityReportPath.length > 0)
+			PhaseLegalityValidator.appendInventoryReport(legalityReportPath, rootName, builderLegalityReport);
+		#end
 		#if reflaxe_elixir_validate_results
 		var functionResultStates = reflaxe.elixir.ast.validation.FunctionResultInvariant.capture(ast, rootName);
 		#end
-		passContext.beginPass("ReceiverEffectLowering_Initial", null, PassScope.Core);
-		var result = context != null ? reflaxe.elixir.ast.transformers.ReceiverEffectLoweringTransforms.contextualPass(ast,
-			context) : reflaxe.elixir.ast.transformers.ReceiverEffectLoweringTransforms.pass(ast);
+		passContext.beginPass("ReceiverEffectLowering_Initial", "bootstrap", PassScope.Core);
+		#if (reflaxe_elixir_validate_legality || reflaxe_elixir_raw_authority_report)
+		PhaseLegalityValidator.validateBoundary(passContext, BeforeOwner(SemanticLegality.OWNER_RECEIVER_EFFECT_INITIAL, "bootstrap"),
+			{reportViaCompilerError: true});
+		#end
+		var result = context != null ? reflaxe.elixir.ast.transformers.ReceiverEffectLoweringTransforms.contextualPass(ast, context, true,
+			SemanticLegality.OWNER_RECEIVER_EFFECT_INITIAL,
+			"bootstrap") : reflaxe.elixir.ast.transformers.ReceiverEffectLoweringTransforms.pass(ast, true, SemanticLegality.OWNER_RECEIVER_EFFECT_INITIAL,
+				"bootstrap");
 		passContext.finish(PassContext.legacyOutcome(result));
+		#if (reflaxe_elixir_validate_legality || reflaxe_elixir_raw_authority_report)
+		PhaseLegalityValidator.validateBoundary(passContext, AfterOwner(SemanticLegality.OWNER_RECEIVER_EFFECT_INITIAL, "bootstrap"),
+			{reportViaCompilerError: true});
+		#end
 		var passCapabilities = PassApplicability.analyze(result, context);
 		#if reflaxe_elixir_validate_results
 		functionResultStates = reflaxe.elixir.ast.validation.FunctionResultInvariant.validateTransition(result, rootName, "ReceiverEffectLowering_Initial",
@@ -316,6 +337,13 @@ class ElixirASTTransformer {
 				continue;
 			}
 			if (passConfig.phase != null && passConfig.phase != currentPassPhase) {
+				#if (reflaxe_elixir_validate_legality || reflaxe_elixir_raw_authority_report)
+				if (currentPassPhase != null) {
+					var phaseReport = PhaseLegalityValidator.validateBoundary(passContext, PhaseBoundary(currentPassPhase), {reportViaCompilerError: true});
+					if (legalityReportPath != null && legalityReportPath.length > 0)
+						PhaseLegalityValidator.appendInventoryReport(legalityReportPath, rootName, phaseReport);
+				}
+				#end
 				passCapabilities = PassApplicability.analyze(result, context);
 				currentPassPhase = passConfig.phase;
 			}
@@ -461,7 +489,41 @@ class ElixirASTTransformer {
 				};
 			}
 			#end
+			#if reflaxe_elixir_test_legality_mutation
+			if (passConfig.name == "LocalAssignUnusedUnderscore_Scoped_Final") {
+				result = transformNode(result, function(node:ElixirAST):ElixirAST {
+					return switch (node.def) {
+						case EDef("legality_target", args, guards, body):
+							makeASTWithMeta(EDef("legality_target", args, guards,
+								makeRawAST("0",
+									InvalidOrdinaryLowering("LocalAssignUnusedUnderscore_Scoped_Final", "simulated unauthorized ordinary raw lowering"),
+									body.pos != null ? body.pos : node.pos)),
+								node.metadata, node.pos);
+						case EDefp("legality_target", args, guards, body):
+							makeASTWithMeta(EDefp("legality_target", args, guards,
+								makeRawAST("0",
+									InvalidOrdinaryLowering("LocalAssignUnusedUnderscore_Scoped_Final", "simulated unauthorized ordinary raw lowering"),
+									body.pos != null ? body.pos : node.pos)),
+								node.metadata, node.pos);
+						default:
+							node;
+					};
+				});
+				outcome = {
+					ast: result,
+					change: Changed,
+					preservedAnalyses: []
+				};
+			}
+			#end
 			passContext.finish(outcome);
+
+			#if reflaxe_elixir_test_legality_mutation
+			if (passConfig.name == "LocalAssignUnusedUnderscore_Scoped_Final") {
+				PhaseLegalityValidator.validateBoundary(passContext, PhaseBoundary(passConfig.phase != null ? passConfig.phase : "final-hygiene"),
+					{reportViaCompilerError: true});
+			}
+			#end
 
 			#if reflaxe_elixir_validate_results
 			functionResultStates = reflaxe.elixir.ast.validation.FunctionResultInvariant.validateTransition(result, rootName, passConfig.name,
@@ -545,10 +607,28 @@ class ElixirASTTransformer {
 		#if debug_ast_transformer
 		#end
 
-		passContext.beginPass("ReceiverEffectLowering_Final", null, PassScope.Core);
-		result = context != null ? reflaxe.elixir.ast.transformers.ReceiverEffectLoweringTransforms.contextualPass(result,
-			context) : reflaxe.elixir.ast.transformers.ReceiverEffectLoweringTransforms.pass(result);
+		#if (reflaxe_elixir_validate_legality || reflaxe_elixir_raw_authority_report)
+		if (currentPassPhase != null) {
+			var finalPhaseReport = PhaseLegalityValidator.validateBoundary(passContext, PhaseBoundary(currentPassPhase), {reportViaCompilerError: true});
+			if (legalityReportPath != null && legalityReportPath.length > 0)
+				PhaseLegalityValidator.appendInventoryReport(legalityReportPath, rootName, finalPhaseReport);
+		}
+		#end
+
+		passContext.beginPass("ReceiverEffectLowering_Final", "absolute-final", PassScope.Core);
+		#if (reflaxe_elixir_validate_legality || reflaxe_elixir_raw_authority_report)
+		PhaseLegalityValidator.validateBoundary(passContext, BeforeOwner(SemanticLegality.OWNER_RECEIVER_EFFECT_FINAL, "absolute-final"),
+			{reportViaCompilerError: true});
+		#end
+		result = context != null ? reflaxe.elixir.ast.transformers.ReceiverEffectLoweringTransforms.contextualPass(result, context, true,
+			SemanticLegality.OWNER_RECEIVER_EFFECT_FINAL,
+			"absolute-final") : reflaxe.elixir.ast.transformers.ReceiverEffectLoweringTransforms.pass(result, true,
+				SemanticLegality.OWNER_RECEIVER_EFFECT_FINAL, "absolute-final");
 		passContext.finish(PassContext.legacyOutcome(result));
+		#if (reflaxe_elixir_validate_legality || reflaxe_elixir_raw_authority_report)
+		PhaseLegalityValidator.validateBoundary(passContext, AfterOwner(SemanticLegality.OWNER_RECEIVER_EFFECT_FINAL, "absolute-final"),
+			{reportViaCompilerError: true});
+		#end
 		#if reflaxe_elixir_validate_results
 		functionResultStates = reflaxe.elixir.ast.validation.FunctionResultInvariant.validateTransition(result, rootName, "ReceiverEffectLowering_Final",
 			functionResultStates);
@@ -558,7 +638,7 @@ class ElixirASTTransformer {
 		// bodies after the normal pass registry has already run. Run the accumulator
 		// pass once more so those late matches update `acc_i` in the reducer scope
 		// instead of rebinding the outer `i` and getting lost on the next iteration.
-		passContext.beginPass("ReduceWhileAccumulator_Final", null, PassScope.Core);
+		passContext.beginPass("ReduceWhileAccumulator_Final", "absolute-final", PassScope.Core);
 		result = reflaxe.elixir.ast.transformers.ReduceWhileAccumulatorTransform.reduceWhileAccumulatorPass(result);
 		passContext.finish(PassContext.legacyOutcome(result));
 		#if reflaxe_elixir_validate_results
@@ -568,13 +648,31 @@ class ElixirASTTransformer {
 
 		// Runs last because it needs the final reducer shape of every loop: it turns
 		// `acc = acc ++ [x]` on a fresh array into `[x | acc]` plus one reversal.
-		passContext.beginPass("LinearListAppend_Final", null, PassScope.Core);
+		passContext.beginPass("LinearListAppend_Final", "absolute-final", PassScope.Core);
 		result = reflaxe.elixir.ast.transformers.LinearListAppendTransforms.pass(result);
 		passContext.finish(PassContext.legacyOutcome(result));
 		#if reflaxe_elixir_validate_results
 		functionResultStates = reflaxe.elixir.ast.validation.FunctionResultInvariant.validateTransition(result, rootName, "LinearListAppend_Final",
 			functionResultStates);
+		#if (reflaxe_elixir_validate_legality || reflaxe_elixir_raw_authority_report)
+		var prePrinterReport = PhaseLegalityValidator.validateBoundary(passContext, PrePrinter, {
+			reportViaCompilerError: true,
+			functionResultStates: functionResultStates
+		});
+		if (legalityReportPath != null && legalityReportPath.length > 0)
+			PhaseLegalityValidator.appendInventoryReport(legalityReportPath, rootName, prePrinterReport);
+		#else
+		PhaseLegalityValidator.assertPrePrinterLegal(passContext, true);
+		#end
 		reflaxe.elixir.ast.validation.FunctionResultInvariant.assertNoDegradedResults(functionResultStates);
+		#else
+		#if (reflaxe_elixir_validate_legality || reflaxe_elixir_raw_authority_report)
+		var prePrinterReport = PhaseLegalityValidator.validateBoundary(passContext, PrePrinter, {reportViaCompilerError: true});
+		if (legalityReportPath != null && legalityReportPath.length > 0)
+			PhaseLegalityValidator.appendInventoryReport(legalityReportPath, rootName, prePrinterReport);
+		#else
+		PhaseLegalityValidator.assertPrePrinterLegal(passContext, true);
+		#end
 		#end
 
 		// ------------------------------------------------------------------
@@ -3489,8 +3587,9 @@ class ElixirASTTransformer {
 						#if debug_string_interpolation
 						#end
 
-						// Return raw interpolated string
-						return makeASTWithMeta(ERaw(result), node.metadata, node.pos);
+						// Return raw interpolated string with explicit migration-debt authority.
+						return makeRawAST(result, MigrationDebt(SemanticLegality.PRODUCER_STRING_INTERPOLATION, "haxe.elixir.codex-75i.2"), node.pos,
+							node.metadata);
 					}
 
 				default:
@@ -5539,14 +5638,19 @@ class ElixirASTTransformer {
 					isBoundary); newTarget != target || newMessage != message ? makeASTWithMeta(ESend(newTarget, newMessage), ast.metadata, ast.pos) : ast;
 
 			case EReceiverEffect(effect):
-				var operation = transformChild(effect.operation, transformer, isBoundary);
-				operation != effect.operation ? makeASTWithMeta(EReceiverEffect({
-					receiver: effect.receiver,
-					operation: operation,
-					resultShape: effect.resultShape,
-					valueProjection: effect.valueProjection,
-					writeback: effect.writeback
-				}), ast.metadata, ast.pos) : ast;
+				if (effect == null) {
+					ast;
+				} else {
+					var operation = transformChild(effect.operation, transformer, isBoundary);
+					operation != effect.operation ? makeASTWithMeta(EReceiverEffect({
+						receiver: effect.receiver,
+						operation: operation,
+						resultShape: effect.resultShape,
+						valueProjection: effect.valueProjection,
+						writeback: effect.writeback,
+						representation: effect.representation
+					}), ast.metadata, ast.pos) : ast;
+				}
 
 			case EFragment(tag, attributes, children): var changed = false; var newAttributes = attributes; if (attributes != null) {
 					for (i in 0...attributes.length) {

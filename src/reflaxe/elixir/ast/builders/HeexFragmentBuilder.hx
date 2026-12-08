@@ -2,7 +2,9 @@ package reflaxe.elixir.ast.builders;
 
 #if (macro || reflaxe_runtime)
 import reflaxe.elixir.ast.ElixirAST;
+import reflaxe.elixir.ast.ElixirAST.RawAuthority;
 import reflaxe.elixir.ast.ElixirAST.makeAST;
+import reflaxe.elixir.ast.ElixirAST.makeRawAST;
 import reflaxe.elixir.ast.ElixirAST.emptyMetadata;
 import reflaxe.elixir.ast.naming.ElixirAtom;
 
@@ -181,7 +183,7 @@ private class Parser {
 
 		var code = prefix + s.substr(i, close - i);
 		i = close + 2; // consume '%>'
-		return makeAST(ERaw(code));
+		return makeRawAST(code, ValidatedExternalSource("HeexFragmentBuilder.eexTag", "heex-eex-expression"));
 	}
 
 	function parseTagNameInfo():Null<{name:String, start:Int, end:Int}> {
@@ -395,7 +397,7 @@ private class ExprParser {
 		skipWs();
 		// A recognized prefix does not establish the kind of the whole expression.
 		// Preserve unsupported suffixes rather than silently dropping their effects.
-		return eof() ? expression : makeAST(ERaw(s));
+		return eof() ? expression : makeRawAST(s, ValidatedExternalSource("HeexFragmentBuilder.exprParser", "heex-attribute-expression"));
 	}
 
 	function parseInlineIf():ElixirAST {
@@ -406,13 +408,13 @@ private class ExprParser {
 		var condStart = i;
 		var commaDo = indexOfTopLevel(", do:", i);
 		if (commaDo == -1)
-			return makeAST(ERaw(s));
+			return makeRawAST(s, ValidatedExternalSource("HeexFragmentBuilder.exprParser", "heex-inline-if-fallback"));
 		var condStr = StringTools.trim(s.substr(condStart, commaDo - condStart));
 		i = commaDo + 5;
 		skipWs();
 		var thenStr = parseQuoted();
 		if (thenStr == null)
-			return makeAST(ERaw(s));
+			return makeRawAST(s, ValidatedExternalSource("HeexFragmentBuilder.exprParser", "heex-inline-if-fallback"));
 		skipWs();
 		var elseExpr:Null<ElixirAST> = null;
 		var commaElse = indexOfTopLevel(", else:", i);
@@ -471,7 +473,7 @@ private class ExprParser {
 			if (map != null)
 				return map;
 			i = start;
-			return makeAST(ERaw(remaining()));
+			return makeRawAST(remaining(), ValidatedExternalSource("HeexFragmentBuilder.exprParser", "heex-map-fallback"));
 		}
 		if (ch == '"' || ch == '\'') {
 			var q = parseQuoted();
@@ -509,7 +511,7 @@ private class ExprParser {
 			return parsePostfix(base);
 		}
 		// fallback raw
-		return makeAST(ERaw(remaining()));
+		return makeRawAST(remaining(), ValidatedExternalSource("HeexFragmentBuilder.exprParser", "heex-primary-fallback"));
 	}
 
 	/** Parse keyword-key maps from lowered object literals; leave other map syntax opaque. */
@@ -569,7 +571,7 @@ private class ExprParser {
 					var start = i;
 					while (!eof() && peek() != ']')
 						advance(1);
-					idxAst = makeAST(ERaw(s.substr(start, i - start)));
+					idxAst = makeRawAST(s.substr(start, i - start), ValidatedExternalSource("HeexFragmentBuilder.exprParser", "heex-index-fallback"));
 				}
 				if (peek() == ']')
 					advance(1);

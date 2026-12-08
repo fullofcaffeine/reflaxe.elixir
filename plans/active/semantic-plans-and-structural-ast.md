@@ -1,6 +1,6 @@
 # Structural Elixir AST and focused semantic plans
 
-Status: active implementation contract; regression, traversal, strict pass-order, and transparent-group foundations complete
+Status: active implementation contract; regression, traversal, strict pass-order, transparent-group, request-local context, and phase-legality foundations complete
 
 External source: [GitHub issue #38](https://github.com/fullofcaffeine/reflaxe.elixir/issues/38)
 
@@ -35,7 +35,7 @@ infrastructure without re-planning that work.
 | `haxe.elixir.codex-75i.1` | Freeze architecture-refactor regression baselines | P1, complete |
 | `haxe.elixir.codex-75i.2` | Keep Elixir string interpolation structural through printing | P2, open |
 | `haxe.elixir.codex-75i.3` | Complete the persistent receiver-effect semantic plan | P1, open |
-| `haxe.elixir.codex-75i.4` | Establish phase legality and raw/runtime-intent contracts | P1, open |
+| `haxe.elixir.codex-75i.4` | Establish phase legality and raw/runtime-intent contracts | P1, complete |
 | `haxe.elixir.codex-75i.5` | Extract proven semantic owners from the mega-transformer | P2, open |
 | `haxe.elixir.codex-75i.6` | Centralize exhaustive ElixirAST child and pattern traversal | P1, complete |
 | `haxe.elixir.codex-75i.7` | Freeze effective pass order and fail closed on registry errors | P1, complete |
@@ -132,10 +132,12 @@ only when its full dependency chain is proven preserved. `PassApplicability` kee
 phase-boundary cadence until a separate cached-versus-fresh and performance migration proves a
 change safe.
 
-Legality remains a separate follow-on concern: introduce a small
-legal/illegal/conditionally-legal matrix only for admitted semantic and raw-authority families, not a
-broad inventory database. Report current debt first and harden each family immediately after its one
-owner can prove the postcondition.
+Phase legality (`SemanticLegality` and `PhaseLegalityValidator`) now covers the five admitted
+correctness-bearing families (`persistent-receiver-effect`, `managed-operation`, `raw-authority`,
+`structural-interpolation`, and `authored-result-contract`) on top of `PassInventory.phaseOrder()`,
+`PassContext.analyses`, and `FunctionResultInvariant`. Established rules fail closed at pre-printer
+and owner boundaries, raw authority is declared strictly at producers (`makeRawAST`), and current
+migration debt stays attributed and report-only until its owning structural slice lands.
 
 ## Slice 5: persistent receiver-effect plan
 

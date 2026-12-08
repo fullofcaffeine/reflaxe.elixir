@@ -76,6 +76,44 @@ enum ReceiverWriteback {
 }
 
 /**
+ * Storage representation of a receiver updated by a semantic marker.
+ *
+ * Persistent value receivers (maps, arrays, structs) are lowered by caller-scope
+ * rebinding. Managed reference carriers belong to the separate managed-reference
+ * pipeline and must never enter persistent receiver-rebind lowering.
+ */
+enum abstract ReceiverRepresentation(String) from String to String {
+	var Persistent = "persistent";
+	var Managed = "managed";
+}
+
+/**
+ * Explicit producer authority for an opaque `ERaw` node.
+ *
+ * Authority is declared only by the producer that constructs the node. Validators
+ * never infer authority by scanning raw target text, module names, or file paths.
+ */
+enum RawAuthority {
+	/** Explicit user escape hatch such as `__elixir__(...)`. */
+	ExplicitUserInjection(producer:String);
+
+	/** Framework/template/DSL boundary returning target text under a checked contract. */
+	ValidatedExternalSource(producer:String, contract:String);
+
+	/** Compiler-owned raw lowering tracked as report-only migration debt until replaced. */
+	MigrationDebt(producer:String, trackingId:String);
+
+	/** Unauthorized compiler-owned raw construction; fails closed at legality checks. */
+	InvalidOrdinaryLowering(producer:String, reason:String);
+}
+
+/** Typed metadata record linking an `ERaw` node to its declared producer authority. */
+typedef RawAuthorityInfo = {
+	final authority:RawAuthority;
+	@:optional final sourceSite:String;
+}
+
+/**
  * Source-level return contract retained on authored function definitions.
  *
  * The contract is compiler metadata only; it is never emitted to Elixir. It
@@ -98,6 +136,7 @@ typedef ReceiverEffectData = {
 	var resultShape:ReceiverResultShape;
 	var valueProjection:ReceiverValueProjection;
 	var writeback:ReceiverWriteback;
+	@:optional var representation:ReceiverRepresentation;
 }
 
 // ============================================================================
@@ -829,6 +868,8 @@ typedef ElixirMetadata = {
 	?functionResultMayBeNil:Bool, // Whether the source return type permits nil
 	?functionResultContractId:String, // Stable authored-function identity for invariant diagnostics
 	?functionArgDefaults:Array<{index:Int, value:ElixirAST}>, // Explicit Haxe defaults rendered in Elixir function heads
+	?rawAuthority:RawAuthorityInfo, // Explicit producer authority for ERaw nodes (never text-inferred)
+	?managedOperationKind:String, // Optional managed-operation marker hook owned by the managed-reference pipeline
 
 	// Transformation Hints
 	?requiresReturn:Bool, // Needs explicit return value
@@ -1127,6 +1168,35 @@ inline function makeASTWithMeta(def:ElixirASTDef, meta:ElixirMetadata, ?pos:Posi
 		metadata: meta,
 		pos: pos
 	};
+}
+
+/**
+ * Create an `ERaw` AST node carrying explicit typed producer authority.
+ *
+ * Copies `baseMeta` when provided so callers do not mutate shared metadata records.
+ */
+function makeRawAST(code:String, authority:RawAuthority, ?pos:Position, ?baseMeta:ElixirMetadata, ?sourceSite:String):ElixirAST {
+	var meta:ElixirMetadata = baseMeta != null ? Reflect.copy(baseMeta) : emptyMetadata();
+	meta.rawAuthority = sourceSite != null ? {authority: authority, sourceSite: sourceSite} : {authority: authority};
+	return makeASTWithMeta(ERaw(code), meta, pos);
+}
+
+/**
+ * Unwrap an inner `ElixirAST` down to its `ElixirASTDef` while copying explicit
+ * raw-authority and managed-operation metadata onto `targetMeta`.
+ *
+ * Builders that unwrap a single child node (such as `ReturnBuilder`, `BlockBuilder`,
+ * `AssignmentBuilder`, `ConstructorBuilder`, and `CallExprBuilder`) call this helper
+ * so producer authority never disappears when `.def` is extracted.
+ */
+function unwrapASTDef(node:ElixirAST, targetMeta:Null<ElixirMetadata>):ElixirASTDef {
+	if (node != null && node.metadata != null && targetMeta != null) {
+		if (node.metadata.rawAuthority != null && targetMeta.rawAuthority == null)
+			targetMeta.rawAuthority = node.metadata.rawAuthority;
+		if (node.metadata.managedOperationKind != null && targetMeta.managedOperationKind == null)
+			targetMeta.managedOperationKind = node.metadata.managedOperationKind;
+	}
+	return node.def;
 }
 
 /**

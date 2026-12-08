@@ -8,6 +8,8 @@ import haxe.macro.Type.TypedExpr;
 import reflaxe.elixir.ast.ElixirAST;
 import reflaxe.elixir.ast.ElixirAST.EPattern;
 import reflaxe.elixir.ast.ElixirAST.ElixirASTDef;
+import reflaxe.elixir.ast.ElixirAST.ElixirMetadata;
+import reflaxe.elixir.ast.ElixirAST.RawAuthority;
 import reflaxe.elixir.ast.ReceiverReturnConventions;
 import reflaxe.elixir.ast.ReceiverReturnConventions.ReceiverReturnConvention;
 import reflaxe.elixir.CompilationContext;
@@ -333,6 +335,17 @@ class CallExprBuilder {
 	}
 
 	/**
+	 * Unwrap an inner `ElixirAST` down to its `ElixirASTDef` while preserving
+	 * explicit raw-authority and managed-operation metadata on `targetMeta`.
+	 *
+	 * Prevents non-injection call wrappers (such as `.copy()` or `.toString()`)
+	 * from dropping producer metadata or misattributing inner `ERaw` nodes.
+	 */
+	public static function unwrapDef(node:ElixirAST, targetMeta:Null<ElixirMetadata>):ElixirASTDef {
+		return reflaxe.elixir.ast.ElixirAST.unwrapASTDef(node, targetMeta);
+	}
+
+	/**
 	 * Build a call expression
 	 * 
 	 * WHY: TCall represents all function/method calls in Haxe
@@ -344,7 +357,7 @@ class CallExprBuilder {
 	 * @param context Build context with compilation state
 	 * @return ElixirASTDef for the call
 	 */
-	public static function buildCall(e:TypedExpr, args:Array<TypedExpr>, context:CompilationContext):ElixirASTDef {
+	public static function buildCall(e:TypedExpr, args:Array<TypedExpr>, context:CompilationContext, ?targetMeta:ElixirMetadata):ElixirASTDef {
 		var buildExpression = context.getExpressionBuilder();
 
 		#if debug_ast_builder
@@ -355,9 +368,9 @@ class CallExprBuilder {
 		if (e != null) {
 			switch (e.expr) {
 				case _ if (args != null && args.length == 1 && isLiveEventKeywordMapMarker(e)):
-					return buildExpression(args[0]).def;
+					return unwrapDef(buildExpression(args[0]), targetMeta);
 				case _ if (args != null && args.length == 1 && isLiveEventReadableConditionMarker(e)):
-					return buildExpression(args[0]).def;
+					return unwrapDef(buildExpression(args[0]), targetMeta);
 				case TField(target, FInstance(_, _, cf)) if (cf.get().name == "concat" && args != null && args.length >= 1):
 					// Array.concat(other) → list ++ other (list concatenation)
 					var left = buildExpression(target);
@@ -665,7 +678,12 @@ class CallExprBuilder {
 					#if debug_ast_builder
 					#end
 
-					// Return raw Elixir code directly
+					// Return raw Elixir code directly with explicit user-injection authority.
+					if (targetMeta != null) {
+						targetMeta.rawAuthority = {
+							authority: ExplicitUserInjection("CallExprBuilder.targetCodeInjection")
+						};
+					}
 					return ERaw(finalCode);
 				}
 			}
@@ -927,7 +945,7 @@ class CallExprBuilder {
 
 							switch (methodName) {
 								case "toString":
-									lowered = receiverAst.def;
+									lowered = unwrapDef(receiverAst, targetMeta);
 
 								case "toLowerCase":
 									lowered = stringRemote("downcase", [receiverAst]);
@@ -1086,7 +1104,7 @@ class CallExprBuilder {
 
 							switch (methodName) {
 								case "copy":
-									return receiverAst.def;
+									return unwrapDef(receiverAst, targetMeta);
 
 								case "slice" if (argASTs != null && argASTs.length == 2):
 									return ArrayBuilder.buildSlice(receiverAst, argASTs[0], argASTs[1], providedArgMayBeNil(args, 1), context);
@@ -1478,7 +1496,7 @@ class CallExprBuilder {
 
 								case "copy":
 									// Persistent map value semantics: rebinding on writes naturally keeps snapshots stable.
-									return receiverAst.def;
+									return unwrapDef(receiverAst, targetMeta);
 
 								case "clear" if (receiverVarName != null):
 									var empty = makeAST(EMap([]));
@@ -1630,7 +1648,7 @@ class CallExprBuilder {
 								return EBlock(prefix);
 							}
 
-							return dispatchResult.def;
+							return unwrapDef(dispatchResult, targetMeta);
 						}
 
 						// Private instance methods: static dispatch within the declaring module.

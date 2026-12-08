@@ -67,10 +67,11 @@ private typedef LocalArrayIndexAssign = {
  *   buffer = %{buffer | byte_length: buffer.byte_length + 1}
  */
 class AssignmentBuilder {
-	public static function build(op:Binop, e1:TypedExpr, e2:TypedExpr, expr:TypedExpr, context:CompilationContext):Null<ElixirASTDef> {
+	public static function build(op:Binop, e1:TypedExpr, e2:TypedExpr, expr:TypedExpr, context:CompilationContext,
+			?targetMeta:ElixirMetadata):Null<ElixirASTDef> {
 		return switch (op) {
 			case OpAssign:
-				buildAssign(e1, e2, context);
+				buildAssign(e1, e2, context, targetMeta);
 			case OpAssignOp(innerOp):
 				buildAssignOp(innerOp, e1, e2, context);
 			default:
@@ -94,7 +95,7 @@ class AssignmentBuilder {
 		};
 	}
 
-	static function buildAssign(e1:TypedExpr, e2:TypedExpr, context:CompilationContext):Null<ElixirASTDef> {
+	static function buildAssign(e1:TypedExpr, e2:TypedExpr, context:CompilationContext, ?targetMeta:ElixirMetadata):Null<ElixirASTDef> {
 		// Abstract constructors assign to `this` to define the underlying value:
 		//   this = expr;
 		// In Elixir there is no mutable `this`, so the assignment expression should
@@ -102,17 +103,17 @@ class AssignmentBuilder {
 		switch (e1.expr) {
 			case TConst(TThis):
 				var rhsAst = reflaxe.elixir.ast.ElixirASTBuilder.buildFromTypedExpr(e2, context);
-				return rhsAst != null ? rhsAst.def : ENil;
+				return rhsAst != null ? reflaxe.elixir.ast.ElixirAST.unwrapASTDef(rhsAst, targetMeta) : ENil;
 			default:
 		}
 
 		var timerRunAssign = buildTimerRunAssign(e1, e2, context);
 		if (timerRunAssign != null)
-			return timerRunAssign.def;
+			return reflaxe.elixir.ast.ElixirAST.unwrapASTDef(timerRunAssign, targetMeta);
 
 		var staticVarAssign = buildStaticVarAssign(e1, e2, context);
 		if (staticVarAssign != null)
-			return staticVarAssign.def;
+			return reflaxe.elixir.ast.ElixirAST.unwrapASTDef(staticVarAssign, targetMeta);
 
 		// Flatten nested underscore assignment: x = _ = expr → x = expr
 		var rhsExpr = e2;

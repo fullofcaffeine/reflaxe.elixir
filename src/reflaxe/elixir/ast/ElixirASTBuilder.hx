@@ -5,8 +5,10 @@ import haxe.macro.Type;
 import haxe.macro.Expr;
 import haxe.macro.Context;
 import reflaxe.elixir.ast.ElixirAST;
+import reflaxe.elixir.ast.ElixirAST.RawAuthority;
 import reflaxe.elixir.ast.ElixirAST.makeAST;
 import reflaxe.elixir.ast.ElixirAST.makeASTWithMeta;
+import reflaxe.elixir.ast.ElixirAST.makeRawAST;
 import reflaxe.elixir.ast.ElixirAST.emptyMetadata;
 import reflaxe.elixir.ast.ElixirASTPatterns;
 import reflaxe.elixir.ast.ElixirASTPrinter;
@@ -472,7 +474,7 @@ class ElixirASTBuilder {
 				metadata.fromReturn = true;
 			default:
 		}
-		var astDef = convertExpression(expr);
+		var astDef = convertExpression(expr, metadata);
 
 		// CRITICAL FIX: If conversion returns null (skipped assignment), propagate the null
 		// This allows TBlock to properly filter out redundant assignments
@@ -601,7 +603,7 @@ class ElixirASTBuilder {
 	/**
 	 * Convert TypedExprDef to ElixirASTDef
 	 */
-	static function convertExpression(expr:TypedExpr):ElixirASTDef {
+	static function convertExpression(expr:TypedExpr, ?targetMeta:ElixirMetadata):ElixirASTDef {
 		#if debug_compilation_hang
 		var nodeType = reflaxe.elixir.util.EnumReflection.enumConstructor(expr.expr);
 		if (nodeType == "TSwitch" || nodeType == "TEnumIndex" || nodeType == "TWhile" || nodeType == "TFor") {}
@@ -1655,7 +1657,8 @@ class ElixirASTBuilder {
 						//
 						// Generate a descriptive error value that will make the issue visible
 						// rather than silently producing broken code with undefined variables.
-						var fallbackValue = makeAST(ERaw('{:error, "[Compiler Error] Failed to build initialization for ' + finalVarName + '"}'));
+						var fallbackValue = makeRawAST('{:error, "[Compiler Error] Failed to build initialization for ' + finalVarName + '"}',
+							MigrationDebt("ElixirASTBuilder.initErrorFallback", "haxe.elixir.codex-75i.4"), expr.pos);
 
 						#if debug_ast_builder
 						#end
@@ -1756,7 +1759,7 @@ class ElixirASTBuilder {
 				switch (op) {
 					case OpAssign | OpAssignOp(_):
 						// Assignment operators require special lowering (immutability + binder metadata).
-						AssignmentBuilder.build(op, e1, e2, expr, currentContext);
+						AssignmentBuilder.build(op, e1, e2, expr, currentContext, targetMeta);
 					default:
 						// Regular binary operations
 						var leftAST = buildFromTypedExpr(e1, currentContext);
@@ -1910,8 +1913,9 @@ class ElixirASTBuilder {
 			// Function Calls
 			// ================================================================
 			case TCall(e, el):
-				// Delegated to CallExprBuilder for modularization
-				CallExprBuilder.buildCall(e, el, currentContext);
+				// Delegated to CallExprBuilder for modularization; pass `targetMeta` so
+				// explicit raw-authority producers attach directly at the injection branch.
+				CallExprBuilder.buildCall(e, el, currentContext, targetMeta);
 
 			// ================================================================
 			// Field Access
@@ -2535,7 +2539,7 @@ class ElixirASTBuilder {
 				}
 
 				// Delegate to BlockBuilder for modular handling
-				var result = BlockBuilder.build(el, currentContext);
+				var result = BlockBuilder.build(el, currentContext, targetMeta);
 				if (result != null) {
 					return result;
 				}
@@ -2545,7 +2549,7 @@ class ElixirASTBuilder {
 
 			case TReturn(e):
 				// Delegate to ReturnBuilder for proper return handling
-				var result = ReturnBuilder.build(e, currentContext);
+				var result = ReturnBuilder.build(e, currentContext, targetMeta);
 				if (result != null) {
 					return result;
 				}
@@ -2971,7 +2975,7 @@ class ElixirASTBuilder {
 			// ================================================================
 			case TNew(c, params, el):
 				// Delegate to ConstructorBuilder for modular handling
-				var result = reflaxe.elixir.ast.builders.ConstructorBuilder.build(c, params, el, currentContext, expr.pos);
+				var result = reflaxe.elixir.ast.builders.ConstructorBuilder.build(c, params, el, currentContext, expr.pos, targetMeta);
 				if (result != null)
 					return result;
 
@@ -3050,13 +3054,13 @@ class ElixirASTBuilder {
 						ESigil("H", content, "");
 					default:
 						// Other metadata is compile-time only; process inner expression
-						convertExpression(e);
+						convertExpression(e, targetMeta);
 				}
 
 			case TParenthesis(e):
 				// Parentheses are for grouping, just process inner expression
 				// No EParens node in ElixirAST - Elixir handles precedence naturally
-				convertExpression(e);
+				convertExpression(e, targetMeta);
 
 			case TCast(e, _):
 				// Elixir has no explicit casts - uses pattern matching instead.
@@ -3067,7 +3071,7 @@ class ElixirASTBuilder {
 				// If we drop the cast blindly, we lose the Atom type and emit
 				// `"foo"` where `:foo` is required.
 				if (TypeUtils.isElixirAtomType(expr.t)) {
-					var inner = convertExpression(e);
+					var inner = convertExpression(e, targetMeta);
 					switch (inner) {
 						case EString(s):
 							EAtom(s);
@@ -3149,11 +3153,11 @@ class ElixirASTBuilder {
 						if (enumExpr != null) {
 							ECall(null, "elem", [enumExpr, makeAST(EInteger(paramTupleIndex))]);
 						} else {
-							convertExpression(e);
+							convertExpression(e, targetMeta);
 						}
 					} else {
 						// Default: ignore casts.
-						convertExpression(e);
+						convertExpression(e, targetMeta);
 					}
 				}
 
@@ -3927,7 +3931,10 @@ class ElixirASTBuilder {
 										names.push(k);
 									Reflect.setField(meta, "rawVarRefs", names);
 
-									// Return the expanded raw Elixir code with metadata for hygiene.
+									// Return the expanded raw Elixir code with metadata for hygiene and explicit authority.
+									meta.rawAuthority = {
+										authority: ExplicitUserInjection("ElixirASTBuilder.inlineTargetCodeInjection")
+									};
 									return makeASTWithMeta(ERaw(normalizeInjectedElixirCode(processedCode)), meta, expr.pos);
 
 								default:

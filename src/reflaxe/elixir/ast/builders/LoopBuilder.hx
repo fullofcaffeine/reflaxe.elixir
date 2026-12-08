@@ -4949,13 +4949,14 @@ class LoopBuilder {
 					// target is a binding descriptor, not a child expression, and must
 					// select the same loop state. Otherwise nested count++ writes an
 					// unused outer local while returning the unchanged accumulator.
-					var to = mapped(effect.receiver.name);
+					var to = effect != null && effect.receiver != null ? mapped(effect.receiver.name) : null;
 					to != null ? makeASTWithMeta(EReceiverEffect({
 						receiver: {varId: effect.receiver.varId, name: to},
 						operation: effect.operation,
 						resultShape: effect.resultShape,
 						valueProjection: effect.valueProjection,
-						writeback: effect.writeback
+						writeback: effect.writeback,
+						representation: effect.representation
 					}), n.metadata, n.pos) : n;
 
 				// Some builders emit assignments as `left = rhs` using EBinary(Match, ...).
