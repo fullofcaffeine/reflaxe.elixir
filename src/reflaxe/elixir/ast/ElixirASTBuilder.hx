@@ -5,8 +5,10 @@ import haxe.macro.Type;
 import haxe.macro.Expr;
 import haxe.macro.Context;
 import reflaxe.elixir.ast.ElixirAST;
+import reflaxe.elixir.ast.ElixirAST.RawAuthority;
 import reflaxe.elixir.ast.ElixirAST.makeAST;
 import reflaxe.elixir.ast.ElixirAST.makeASTWithMeta;
+import reflaxe.elixir.ast.ElixirAST.makeRawAST;
 import reflaxe.elixir.ast.ElixirAST.emptyMetadata;
 import reflaxe.elixir.ast.ElixirASTPatterns;
 import reflaxe.elixir.ast.ElixirASTPrinter;
@@ -514,6 +516,14 @@ class ElixirASTBuilder {
 		switch (astDef) {
 			case ESigil(type, content, _mods) if (type == "H"):
 				metadata.heexAST = reflaxe.elixir.ast.builders.HeexAnalysisASTBuilder.build(content);
+			case ERaw(_) if (metadata.rawAuthority == null):
+				switch (expr.expr) {
+					case TCall(_, _):
+						metadata.rawAuthority = {
+							authority: ExplicitUserInjection("CallExprBuilder.targetCodeInjection")
+						};
+					default:
+				}
 			default:
 		}
 
@@ -1655,7 +1665,8 @@ class ElixirASTBuilder {
 						//
 						// Generate a descriptive error value that will make the issue visible
 						// rather than silently producing broken code with undefined variables.
-						var fallbackValue = makeAST(ERaw('{:error, "[Compiler Error] Failed to build initialization for ' + finalVarName + '"}'));
+						var fallbackValue = makeRawAST('{:error, "[Compiler Error] Failed to build initialization for ' + finalVarName + '"}',
+							MigrationDebt("ElixirASTBuilder.initErrorFallback", "haxe.elixir.codex-75i.4"), expr.pos);
 
 						#if debug_ast_builder
 						#end
@@ -3927,7 +3938,10 @@ class ElixirASTBuilder {
 										names.push(k);
 									Reflect.setField(meta, "rawVarRefs", names);
 
-									// Return the expanded raw Elixir code with metadata for hygiene.
+									// Return the expanded raw Elixir code with metadata for hygiene and explicit authority.
+									meta.rawAuthority = {
+										authority: ExplicitUserInjection("ElixirASTBuilder.inlineTargetCodeInjection")
+									};
 									return makeASTWithMeta(ERaw(normalizeInjectedElixirCode(processedCode)), meta, expr.pos);
 
 								default:

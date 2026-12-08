@@ -1,7 +1,8 @@
 # Structural Elixir AST and focused semantic plans
 
-Status: **accepted direction for staged 1.x work; exhaustive structural traversal is implemented,
-while later semantic/runtime slices remain gated**
+Status: **accepted direction for staged 1.x work; exhaustive traversal, strict transparent registry,
+request-local analysis, and phase legality are implemented, while later semantic/runtime slices
+remain gated**
 
 Planning issue: [GitHub issue #38](https://github.com/fullofcaffeine/reflaxe.elixir/issues/38)
 
@@ -472,7 +473,9 @@ A mechanical move that leaves ownership or side tables ambiguous does not satisf
 
 ## Staged implementation and rollback
 
-Stages 1–5 below are delivered. Later stages remain plans and must retain their own regression gate.
+Stages 1–5 below are delivered (including request-local pass context, conservative analysis
+invalidation, phase legality contracts, and typed raw-authority attribution). Later stages remain
+plans and must retain their own regression gate.
 
 1. Freeze the existing generated-output, result, pass-order/scope, runtime, package, and determinism
    baselines; record reviewed architecture debt in this decision without creating a parallel audit

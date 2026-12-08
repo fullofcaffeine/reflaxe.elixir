@@ -1760,8 +1760,9 @@ class ElixirCompiler extends GenericCompiler<reflaxe.elixir.ast.ElixirAST, // Co
 						#if debug_injection
 						#end
 
-						// Return as raw Elixir code
-						return reflaxe.elixir.ast.ElixirAST.makeAST(reflaxe.elixir.ast.ElixirAST.ElixirASTDef.ERaw(normalizeInjectedElixirCode(finalCode)));
+						// Return as raw Elixir code with explicit user-injection authority.
+						return reflaxe.elixir.ast.ElixirAST.makeRawAST(normalizeInjectedElixirCode(finalCode),
+							reflaxe.elixir.ast.ElixirAST.RawAuthority.ExplicitUserInjection("ElixirCompiler.targetCodeInjection"), expr.pos);
 					}
 
 					// WORKAROUND: Reflaxe's checkTargetCodeInjectionGeneric only detects TIdent,
@@ -1812,8 +1813,10 @@ class ElixirCompiler extends GenericCompiler<reflaxe.elixir.ast.ElixirAST, // Co
 											reflaxe.elixir.ast.ElixirAST.makeAST(reflaxe.elixir.ast.ElixirAST.ElixirASTDef.EVar("t"))
 										]));
 										var rhsStr = reflaxe.elixir.ast.ElixirASTPrinter.printAST(rhsAst);
-										var condition = reflaxe.elixir.ast.ElixirAST.makeAST(reflaxe.elixir.ast.ElixirAST.ElixirASTDef.ERaw('t.' + fieldName
-											+ ' ' + opStr + ' ^(' + rhsStr + ')'));
+										var condition = reflaxe.elixir.ast.ElixirAST.makeRawAST('t.' + fieldName + ' ' + opStr + ' ^(' + rhsStr + ')',
+											reflaxe.elixir.ast.ElixirAST.RawAuthority.MigrationDebt("ElixirCompiler.ectoWhereInjection",
+												"haxe.elixir.codex-75i.4"),
+											expr.pos);
 										var whereCall = reflaxe.elixir.ast.ElixirAST.makeAST(reflaxe.elixir.ast.ElixirAST.ElixirASTDef.ERemoteCall(reflaxe.elixir.ast.ElixirAST.makeAST(reflaxe.elixir.ast.ElixirAST.ElixirASTDef.EVar("Ecto.Query")),
 											"where",
 											[queryAst, binding, condition]));
@@ -1886,7 +1889,8 @@ class ElixirCompiler extends GenericCompiler<reflaxe.elixir.ast.ElixirAST, // Co
 							#if debug_injection
 							#end
 
-							return reflaxe.elixir.ast.ElixirAST.makeAST(reflaxe.elixir.ast.ElixirAST.ElixirASTDef.ERaw(normalizeInjectedElixirCode(finalCode)));
+							return reflaxe.elixir.ast.ElixirAST.makeRawAST(normalizeInjectedElixirCode(finalCode),
+								reflaxe.elixir.ast.ElixirAST.RawAuthority.ExplicitUserInjection("ElixirCompiler.manualTargetCodeInjection"), expr.pos);
 						}
 					}
 				}
@@ -4204,15 +4208,17 @@ class ElixirCompiler extends GenericCompiler<reflaxe.elixir.ast.ElixirAST, // Co
 
 	function appendEnumMetadataFunctions(functions:Array<reflaxe.elixir.ast.ElixirAST>, moduleName:String, infos:Array<EnumConstructorMeta>):Void {
 		var ast = reflaxe.elixir.ast.ElixirAST.makeAST;
+		var enumRaw = (code:String) -> reflaxe.elixir.ast.ElixirAST.makeRawAST(code,
+			reflaxe.elixir.ast.ElixirAST.RawAuthority.MigrationDebt("ElixirCompiler.enumMetadataFunctions", "haxe.elixir.codex-75i.4"));
 		functions.push(ast(EDef("__haxe_enum_constructs__", [], null, ast(EList([for (info in infos) ast(EString(info.name))])))));
-		functions.push(ast(EDef("__haxe_enum_index__", [EPattern.PVar("value")], null, ast(ERaw(enumIndexBody(infos, moduleName))))));
-		functions.push(ast(EDef("__haxe_enum_constructor__", [EPattern.PVar("value")], null, ast(ERaw(enumConstructorBody(infos, moduleName))))));
+		functions.push(ast(EDef("__haxe_enum_index__", [EPattern.PVar("value")], null, enumRaw(enumIndexBody(infos, moduleName)))));
+		functions.push(ast(EDef("__haxe_enum_constructor__", [EPattern.PVar("value")], null, enumRaw(enumConstructorBody(infos, moduleName)))));
 		functions.push(ast(EDef("__haxe_enum_create_by_name__", [EPattern.PVar("constructor"), EPattern.PVar("params")], null,
-			ast(ERaw(enumCreateByNameBody(infos, moduleName))))));
+			enumRaw(enumCreateByNameBody(infos, moduleName)))));
 		functions.push(ast(EDef("__haxe_enum_create_by_index__", [EPattern.PVar("index"), EPattern.PVar("params")], null,
-			ast(ERaw(enumCreateByIndexBody(infos, moduleName))))));
-		functions.push(ast(EDef("__haxe_enum_all__", [], null, ast(ERaw(enumAllBody(infos))))));
-		functions.push(ast(EDef("__haxe_enum_eq__", [EPattern.PVar("left"), EPattern.PVar("right")], null, ast(ERaw(enumEqBody())))));
+			enumRaw(enumCreateByIndexBody(infos, moduleName)))));
+		functions.push(ast(EDef("__haxe_enum_all__", [], null, enumRaw(enumAllBody(infos)))));
+		functions.push(ast(EDef("__haxe_enum_eq__", [EPattern.PVar("left"), EPattern.PVar("right")], null, enumRaw(enumEqBody()))));
 	}
 
 	static function enumValuesVar():String {

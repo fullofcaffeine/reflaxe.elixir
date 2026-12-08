@@ -105,6 +105,36 @@ the printer to accept them. The context does not eagerly walk each module for te
 and revision changes do not allocate cache bookkeeping while no analysis is materialized; both costs
 begin only when a migrated pass requests the corresponding service.
 
+### Phase legality and typed raw authority
+
+Only narrowly admitted correctness-bearing semantic and raw-authority families participate in phase
+legality (`SemanticLegality` and `PhaseLegalityValidator`); ordinary Elixir syntax nodes do not
+require per-pass allowlists. Each admitted family declares a construction domain, canonical legal
+phase range (derived directly from `PassInventory.phaseOrder()`), one unique lowering owner, and a
+post-owner disposition:
+
+- **Fail-closed in every build (`assertPrePrinterLegal`)**: unresolved `EReceiverEffect`, malformed
+  receiver-effect payloads, persistent-versus-managed receiver conflicts, unresolved
+  `ManagedOperation` nodes, and `InvalidOrdinaryLowering` or malformed `RawAuthority` metadata stop
+  compilation before the printer runs. On clean trees this pre-printer guard allocates zero maps or
+  path strings.
+- **Bounded checkpoint validation (`-D reflaxe_elixir_validate_legality`)**: evaluates cached
+  `SemanticFamilyInventory` facts through `PassContext.analyses` at builder output, before/after
+  owners, phase boundaries, and pre-printer, reusing `FunctionResultInvariant` for authored
+  non-`Void` return contracts.
+- **Typed raw authority and report-only debt (`-D reflaxe_elixir_raw_authority_report=<path>`)**:
+  `ERaw` authority comes strictly from producer metadata (`ExplicitUserInjection`,
+  `ValidatedExternalSource`, `MigrationDebt`, `InvalidOrdinaryLowering`), never from scanning target
+  text, module names, or paths. Current `MigrationDebt` and unclassified legacy raw nodes are
+  counted and attributed report-only until their owning structural nodes land.
+
+Run the focused legality contract and end-to-end byte-parity/diagnostic smoke with:
+
+```bash
+npm run test:phase-legality
+npm run test:phase-legality-smoke
+```
+
 Run the bounded baseline report with:
 
 ```bash

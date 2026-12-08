@@ -29,6 +29,11 @@ typedef PassScopeContract = {
  * baseline instead of changing behavior while the inventory is being built.
  */
 class PassInventory {
+	/** Canonical ordered phase IDs shared by registry validation and phase legality. */
+	public static function phaseOrder():Array<String> {
+		return phaseContracts().map(contract -> contract.id);
+	}
+
 	public static function phaseContracts():Array<PassPhaseContract> {
 		return [
 			{
