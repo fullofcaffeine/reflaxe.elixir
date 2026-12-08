@@ -72,7 +72,7 @@ if ! "$ROOT_DIR/scripts/with-timeout.sh" --secs 120 --cwd "$ROOT_DIR" -- \
   exit 1
 fi
 
-# Byte parity check (excluding _GeneratedFiles.json if ordering differs; compare all .ex files)
+# Byte parity check across the entire generated output directory.
 if ! diff -ru "$WORK_DIR/out_default" "$WORK_DIR/out_validated"; then
   echo "[phase-legality] ERROR: enabling legality validation changed generated output bytes" >&2
   exit 1

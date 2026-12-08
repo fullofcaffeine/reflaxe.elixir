@@ -213,9 +213,17 @@ class PhaseLegalityValidator {
 					}
 
 				default:
-					if (node.metadata != null
-						&& node.metadata.managedOperationKind != null
-						&& node.metadata.managedOperationKind.trim().length > 0) {
+			}
+
+			// Check ManagedOperation orthogonally so an ERaw carrying managedOperationKind
+			// cannot hide a managed operation behind raw-authority classification.
+			if (node.metadata != null
+				&& node.metadata.managedOperationKind != null
+				&& node.metadata.managedOperationKind.trim().length > 0) {
+				switch (node.def) {
+					case EReceiverEffect(_):
+						// Already accounted as a persistent-vs-managed conflict on EReceiverEffect.
+					default:
 						increment(countsByFamily, SemanticFamilyId.ManagedOperation);
 						occurrences.push({
 							familyId: ManagedOperation,
@@ -229,7 +237,7 @@ class PhaseLegalityValidator {
 							managedConflict: false,
 							isInterpolationDebt: false
 						});
-					}
+				}
 			}
 		});
 
@@ -505,6 +513,60 @@ class PhaseLegalityValidator {
 		validateBoundary(passContext, PrePrinter, {reportViaCompilerError: reportViaCompilerError});
 	}
 
+	/**
+	 * Fail-closed lowering precondition enforced directly by `ReceiverEffectLoweringTransforms`
+	 * in every build (including default builds without `-D reflaxe_elixir_validate_legality`).
+	 *
+	 * Performs a zero-allocation fast scan on clean trees and only computes full
+	 * node-path diagnostics when a malformed or `Managed` `EReceiverEffect` is found,
+	 * preventing persistent receiver lowering from silently erasing or rebinding it.
+	 */
+	public static function assertReceiverEffectsLegal(ast:ElixirAST, passId:String, phase:String, reportViaCompilerError:Bool = false):Void {
+		if (ast == null || !hasIllegalReceiverEffect(ast))
+			return;
+		var ctx = new PassContext("<receiver-effect-lowering>", ast);
+		ctx.beginPass(passId, phase, reflaxe.elixir.ast.PassApplicability.PassScope.Core);
+		validateBoundary(ctx, BeforeOwner(passId, phase), {reportViaCompilerError: reportViaCompilerError});
+	}
+
+	/** Defensive single-node check for direct callers of `lowerReceiverEffect`. */
+	public static function assertReceiverEffectNodeLegal(effect:Null<ReceiverEffectData>, source:Null<ElixirAST>, passId:String, phase:String,
+			reportViaCompilerError:Bool = false):Void {
+		var meta = source != null ? source.metadata : null;
+		var malformed = SemanticLegality.checkReceiverEffectPayload(effect);
+		if (malformed != null) {
+			failClosed({
+				severity: Error,
+				passId: passId,
+				phase: phase,
+				checkpoint: 'before-owner:$passId',
+				familyId: PersistentReceiverEffect,
+				nodePath: source != null ? nodePathSegment(source) : "EReceiverEffect(<null>)",
+				pos: source != null ? source.pos : null,
+				expectedLegality: "well-formed persistent EReceiverEffect payload",
+				actualSummary: summarizeReceiverEffect(effect, meta) + " (" + malformed + ")",
+				producer: "ElixirASTBuilder.receiverEffect",
+				remediation: "Populate receiver, operation, resultShape, valueProjection, and writeback at the builder before emitting EReceiverEffect."
+			}, reportViaCompilerError);
+			return;
+		}
+		if (SemanticLegality.isManagedReceiverConflict(effect, meta)) {
+			failClosed({
+				severity: Error,
+				passId: passId,
+				phase: phase,
+				checkpoint: 'before-owner:$passId',
+				familyId: PersistentReceiverEffect,
+				nodePath: source != null ? nodePathSegment(source) : "EReceiverEffect(<managed>)",
+				pos: source != null ? source.pos : null,
+				expectedLegality: "persistent receiver representation only (managed receivers are illegal in EReceiverEffect)",
+				actualSummary: summarizeReceiverEffect(effect, meta),
+				producer: "ElixirASTBuilder.receiverEffect",
+				remediation: "Route managed reference receivers through ManagedOperationLowering instead of persistent EReceiverEffect rebinding."
+			}, reportViaCompilerError);
+		}
+	}
+
 	/** Format one legality diagnostic with every required attribution field. */
 	public static function formatDiagnostic(diagnostic:LegalityDiagnostic):String {
 		var posText = formatPosition(diagnostic.pos);
@@ -539,6 +601,32 @@ class PhaseLegalityValidator {
 		#end
 	}
 
+	static function hasIllegalReceiverEffect(node:ElixirAST):Bool {
+		if (node == null || node.def == null)
+			return false;
+
+		var found = false;
+		function check(current:ElixirAST):Void {
+			if (found || current == null || current.def == null)
+				return;
+
+			switch (current.def) {
+				case EReceiverEffect(effect):
+					if (SemanticLegality.checkReceiverEffectPayload(effect) != null
+						|| SemanticLegality.isManagedReceiverConflict(effect, current.metadata)) {
+						found = true;
+						return;
+					}
+				default:
+			}
+
+			ElixirASTTransformer.iterateAST(current, child -> check(child));
+		}
+
+		check(node);
+		return found;
+	}
+
 	static function hasPrePrinterHardViolation(node:ElixirAST):Bool {
 		if (node == null || node.def == null)
 			return false;
@@ -547,6 +635,13 @@ class PhaseLegalityValidator {
 		function check(current:ElixirAST):Void {
 			if (found || current == null || current.def == null)
 				return;
+
+			if (current.metadata != null
+				&& current.metadata.managedOperationKind != null
+				&& current.metadata.managedOperationKind.trim().length > 0) {
+				found = true;
+				return;
+			}
 
 			switch (current.def) {
 				case EReceiverEffect(_):
@@ -561,12 +656,6 @@ class PhaseLegalityValidator {
 						}
 					}
 				default:
-					if (current.metadata != null
-						&& current.metadata.managedOperationKind != null
-						&& current.metadata.managedOperationKind.trim().length > 0) {
-						found = true;
-						return;
-					}
 			}
 
 			ElixirASTTransformer.iterateAST(current, child -> check(child));

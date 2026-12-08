@@ -282,8 +282,10 @@ class ElixirASTTransformer {
 		PhaseLegalityValidator.validateBoundary(passContext, BeforeOwner(SemanticLegality.OWNER_RECEIVER_EFFECT_INITIAL, "bootstrap"),
 			{reportViaCompilerError: true});
 		#end
-		var result = context != null ? reflaxe.elixir.ast.transformers.ReceiverEffectLoweringTransforms.contextualPass(ast,
-			context) : reflaxe.elixir.ast.transformers.ReceiverEffectLoweringTransforms.pass(ast);
+		var result = context != null ? reflaxe.elixir.ast.transformers.ReceiverEffectLoweringTransforms.contextualPass(ast, context, true,
+			SemanticLegality.OWNER_RECEIVER_EFFECT_INITIAL,
+			"bootstrap") : reflaxe.elixir.ast.transformers.ReceiverEffectLoweringTransforms.pass(ast, true, SemanticLegality.OWNER_RECEIVER_EFFECT_INITIAL,
+				"bootstrap");
 		passContext.finish(PassContext.legacyOutcome(result));
 		#if (reflaxe_elixir_validate_legality || reflaxe_elixir_raw_authority_report)
 		PhaseLegalityValidator.validateBoundary(passContext, AfterOwner(SemanticLegality.OWNER_RECEIVER_EFFECT_INITIAL, "bootstrap"),
@@ -618,8 +620,10 @@ class ElixirASTTransformer {
 		PhaseLegalityValidator.validateBoundary(passContext, BeforeOwner(SemanticLegality.OWNER_RECEIVER_EFFECT_FINAL, "absolute-final"),
 			{reportViaCompilerError: true});
 		#end
-		result = context != null ? reflaxe.elixir.ast.transformers.ReceiverEffectLoweringTransforms.contextualPass(result,
-			context) : reflaxe.elixir.ast.transformers.ReceiverEffectLoweringTransforms.pass(result);
+		result = context != null ? reflaxe.elixir.ast.transformers.ReceiverEffectLoweringTransforms.contextualPass(result, context, true,
+			SemanticLegality.OWNER_RECEIVER_EFFECT_FINAL,
+			"absolute-final") : reflaxe.elixir.ast.transformers.ReceiverEffectLoweringTransforms.pass(result, true,
+				SemanticLegality.OWNER_RECEIVER_EFFECT_FINAL, "absolute-final");
 		passContext.finish(PassContext.legacyOutcome(result));
 		#if (reflaxe_elixir_validate_legality || reflaxe_elixir_raw_authority_report)
 		PhaseLegalityValidator.validateBoundary(passContext, AfterOwner(SemanticLegality.OWNER_RECEIVER_EFFECT_FINAL, "absolute-final"),
@@ -650,14 +654,25 @@ class ElixirASTTransformer {
 		#if reflaxe_elixir_validate_results
 		functionResultStates = reflaxe.elixir.ast.validation.FunctionResultInvariant.validateTransition(result, rootName, "LinearListAppend_Final",
 			functionResultStates);
-		reflaxe.elixir.ast.validation.FunctionResultInvariant.assertNoDegradedResults(functionResultStates);
+		#if (reflaxe_elixir_validate_legality || reflaxe_elixir_raw_authority_report)
+		var prePrinterReport = PhaseLegalityValidator.validateBoundary(passContext, PrePrinter, {
+			reportViaCompilerError: true,
+			functionResultStates: functionResultStates
+		});
+		if (legalityReportPath != null && legalityReportPath.length > 0)
+			PhaseLegalityValidator.appendInventoryReport(legalityReportPath, rootName, prePrinterReport);
+		#else
+		PhaseLegalityValidator.assertPrePrinterLegal(passContext, true);
 		#end
+		reflaxe.elixir.ast.validation.FunctionResultInvariant.assertNoDegradedResults(functionResultStates);
+		#else
 		#if (reflaxe_elixir_validate_legality || reflaxe_elixir_raw_authority_report)
 		var prePrinterReport = PhaseLegalityValidator.validateBoundary(passContext, PrePrinter, {reportViaCompilerError: true});
 		if (legalityReportPath != null && legalityReportPath.length > 0)
 			PhaseLegalityValidator.appendInventoryReport(legalityReportPath, rootName, prePrinterReport);
 		#else
 		PhaseLegalityValidator.assertPrePrinterLegal(passContext, true);
+		#end
 		#end
 
 		// ------------------------------------------------------------------

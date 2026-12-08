@@ -474,7 +474,7 @@ class ElixirASTBuilder {
 				metadata.fromReturn = true;
 			default:
 		}
-		var astDef = convertExpression(expr);
+		var astDef = convertExpression(expr, metadata);
 
 		// CRITICAL FIX: If conversion returns null (skipped assignment), propagate the null
 		// This allows TBlock to properly filter out redundant assignments
@@ -516,14 +516,6 @@ class ElixirASTBuilder {
 		switch (astDef) {
 			case ESigil(type, content, _mods) if (type == "H"):
 				metadata.heexAST = reflaxe.elixir.ast.builders.HeexAnalysisASTBuilder.build(content);
-			case ERaw(_) if (metadata.rawAuthority == null):
-				switch (expr.expr) {
-					case TCall(_, _):
-						metadata.rawAuthority = {
-							authority: ExplicitUserInjection("CallExprBuilder.targetCodeInjection")
-						};
-					default:
-				}
 			default:
 		}
 
@@ -611,7 +603,7 @@ class ElixirASTBuilder {
 	/**
 	 * Convert TypedExprDef to ElixirASTDef
 	 */
-	static function convertExpression(expr:TypedExpr):ElixirASTDef {
+	static function convertExpression(expr:TypedExpr, ?targetMeta:ElixirMetadata):ElixirASTDef {
 		#if debug_compilation_hang
 		var nodeType = reflaxe.elixir.util.EnumReflection.enumConstructor(expr.expr);
 		if (nodeType == "TSwitch" || nodeType == "TEnumIndex" || nodeType == "TWhile" || nodeType == "TFor") {}
@@ -1921,8 +1913,9 @@ class ElixirASTBuilder {
 			// Function Calls
 			// ================================================================
 			case TCall(e, el):
-				// Delegated to CallExprBuilder for modularization
-				CallExprBuilder.buildCall(e, el, currentContext);
+				// Delegated to CallExprBuilder for modularization; pass `targetMeta` so
+				// explicit raw-authority producers attach directly at the injection branch.
+				CallExprBuilder.buildCall(e, el, currentContext, targetMeta);
 
 			// ================================================================
 			// Field Access
@@ -3061,13 +3054,13 @@ class ElixirASTBuilder {
 						ESigil("H", content, "");
 					default:
 						// Other metadata is compile-time only; process inner expression
-						convertExpression(e);
+						convertExpression(e, targetMeta);
 				}
 
 			case TParenthesis(e):
 				// Parentheses are for grouping, just process inner expression
 				// No EParens node in ElixirAST - Elixir handles precedence naturally
-				convertExpression(e);
+				convertExpression(e, targetMeta);
 
 			case TCast(e, _):
 				// Elixir has no explicit casts - uses pattern matching instead.
@@ -3078,7 +3071,7 @@ class ElixirASTBuilder {
 				// If we drop the cast blindly, we lose the Atom type and emit
 				// `"foo"` where `:foo` is required.
 				if (TypeUtils.isElixirAtomType(expr.t)) {
-					var inner = convertExpression(e);
+					var inner = convertExpression(e, targetMeta);
 					switch (inner) {
 						case EString(s):
 							EAtom(s);
@@ -3160,11 +3153,11 @@ class ElixirASTBuilder {
 						if (enumExpr != null) {
 							ECall(null, "elem", [enumExpr, makeAST(EInteger(paramTupleIndex))]);
 						} else {
-							convertExpression(e);
+							convertExpression(e, targetMeta);
 						}
 					} else {
 						// Default: ignore casts.
-						convertExpression(e);
+						convertExpression(e, targetMeta);
 					}
 				}
 

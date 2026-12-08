@@ -11,9 +11,12 @@ import reflaxe.elixir.ast.ElixirAST.ReceiverRepresentation;
 import reflaxe.elixir.ast.ElixirAST.makeAST;
 import reflaxe.elixir.ast.ElixirAST.makeASTWithMeta;
 import reflaxe.elixir.ast.ElixirAST.makeRawAST;
+import reflaxe.elixir.ast.ElixirASTTransformer;
 import reflaxe.elixir.ast.PassApplicability.PassScope;
 import reflaxe.elixir.ast.PassContext;
 import reflaxe.elixir.ast.SemanticLegality;
+import reflaxe.elixir.ast.builders.CallExprBuilder;
+import reflaxe.elixir.ast.transformers.ReceiverEffectLoweringTransforms;
 import reflaxe.elixir.ast.SemanticLegality.PhaseLegalityStatus;
 import reflaxe.elixir.ast.SemanticLegality.PostOwnerDisposition;
 import reflaxe.elixir.ast.SemanticLegality.RawAuthorityClass;
@@ -35,6 +38,7 @@ class TestPhaseLegality {
 		testDynamicLegalityPredicates();
 		testCachedVersusForcedRecomputedInventory();
 		testReusesFunctionResultInvariant();
+		testDefaultBuildFailClosedAndMetadataPreservation();
 
 		Sys.println("Phase legality and raw-authority contract passed");
 		return macro null;
@@ -173,8 +177,22 @@ class TestPhaseLegality {
 		]);
 		var ctxEmptyReceiver = new PassContext("EmptyReceiverSample", emptyReceiver);
 		ctxEmptyReceiver.beginPass("ElixirASTBuilder", SemanticLegality.PHASE_BUILDER, PassScope.Core);
-		expectThrows("empty EReceiverEffect receiver name", () -> PhaseLegalityValidator.validateBoundary(ctxEmptyReceiver, BuilderOutput),
-			"receiver name is empty");
+		expectThrows("empty EReceiverEffect receiver name with writeback", () -> PhaseLegalityValidator.validateBoundary(ctxEmptyReceiver, BuilderOutput),
+			"requires a non-empty receiver name");
+
+		// Non-writeback receiver effects (e.g. static setters / non-lvalue projections) may leave receiver.name empty.
+		var noWritebackEmptyReceiver = wrapInModule("NoWritebackEmptyReceiverSample", [
+			makeAST(EReceiverEffect({
+				receiver: {varId: -1, name: ""},
+				operation: makeAST(EVar("op"), pos),
+				resultShape: UpdatedReceiver,
+				valueProjection: ReceiverLength,
+				writeback: Never
+			}), pos)
+		]);
+		var ctxNoWriteback = new PassContext("NoWritebackEmptyReceiverSample", noWritebackEmptyReceiver);
+		var noWritebackReport = PhaseLegalityValidator.validateBoundary(ctxNoWriteback, BuilderOutput);
+		assertEquals(0, noWritebackReport.hardViolations.length, "writeback=Never permits empty receiver name");
 
 		// 4. Unauthorized new raw construction fails closed immediately.
 		var unauthorizedRaw = wrapInModule("BadRawSample", [
@@ -311,6 +329,59 @@ class TestPhaseLegality {
 		assertEquals(1, report.hardViolations.length, "degraded FunctionResultInvariant surfaces as AuthoredResultContract violation");
 		assertEquals(SemanticFamilyId.AuthoredResultContract, report.hardViolations[0].familyId, "violation family is AuthoredResultContract");
 		assertEquals("SimulatedDropPass", report.hardViolations[0].passId, "degrading pass attribution is preserved");
+	}
+
+	static function testDefaultBuildFailClosedAndMetadataPreservation():Void {
+		var pos = Context.currentPos();
+
+		// 1. Default builds (ReceiverEffectLoweringTransforms.pass without legality defines)
+		// must fail closed on Managed representation and malformed EReceiverEffect payloads
+		// instead of silently lowering them into persistent variable rebinding.
+		var managedTree = wrapInModule("DefaultManagedSample", [receiverEffect("shared_ref", Managed, pos)]);
+		expectThrows("ReceiverEffectLoweringTransforms rejects Managed receiver in default build", () -> ReceiverEffectLoweringTransforms.pass(managedTree),
+			"managed receivers are illegal in EReceiverEffect");
+
+		var malformedTree = wrapInModule("DefaultMalformedSample", [makeAST(EReceiverEffect(null), pos)]);
+		expectThrows("ReceiverEffectLoweringTransforms rejects null EReceiverEffect in default build",
+			() -> ReceiverEffectLoweringTransforms.pass(malformedTree), "EReceiverEffect payload is null");
+
+		// 2. ERaw carrying managedOperationKind must NOT shadow ManagedOperation accounting or rejection.
+		var rawWithManaged = makeRawAST("managed_op()", ExplicitUserInjection("UserRaw"), pos);
+		rawWithManaged.metadata.managedOperationKind = "managed_get";
+		var shadowedTree = wrapInModule("RawManagedSample", [rawWithManaged]);
+		var ctxShadowed = new PassContext("RawManagedSample", shadowedTree);
+		var shadowedReport = PhaseLegalityValidator.evaluateBoundary(ctxShadowed, PrePrinter);
+		assertEquals(1, shadowedReport.inventory.countsByFamily.get(SemanticFamilyId.RawAuthorityFamily), "ERaw still counts under RawAuthorityFamily");
+		assertEquals(1, shadowedReport.inventory.countsByFamily.get(SemanticFamilyId.ManagedOperation),
+			"ERaw carrying managedOperationKind is not shadowed out of ManagedOperation");
+		expectThrows("assertPrePrinterLegal rejects ERaw carrying managedOperationKind", () -> PhaseLegalityValidator.assertPrePrinterLegal(ctxShadowed),
+			"family=managed-operation");
+
+		// 3. Shared structural traversal preserves EReceiverEffect.representation across child rewrites.
+		var transformedManaged = ElixirASTTransformer.transformNode(receiverEffect("shared_ref", Managed, pos), node -> switch (node.def) {
+			case EVar("op"): makeASTWithMeta(EVar("op_renamed"), node.metadata, node.pos);
+			default: node;
+		});
+		switch (transformedManaged.def) {
+			case EReceiverEffect(effect):
+				assertEquals(ReceiverRepresentation.Managed, effect.representation, "transformNode preserves EReceiverEffect.representation");
+			default:
+				throw "Expected EReceiverEffect after transformNode";
+		}
+
+		// 4. CallExprBuilder.unwrapDef preserves inner RawAuthority and does not forge ExplicitUserInjection.
+		var debtRaw = makeRawAST("legacy_expr()", MigrationDebt("LegacyProducer", "haxe.elixir.codex-75i.4"), pos);
+		var wrapperMeta:ElixirMetadata = {};
+		var unwrapped = CallExprBuilder.unwrapDef(debtRaw, wrapperMeta);
+		var wrappedNode = makeASTWithMeta(unwrapped, wrapperMeta, pos);
+		var wrappedClass = SemanticLegality.classifyRawAuthority(wrappedNode.metadata.rawAuthority);
+		assertEquals(RawAuthorityClass.MigrationDebt, wrappedClass.classId, "unwrapDef preserves MigrationDebt rawAuthority");
+		assertEquals("LegacyProducer", wrappedClass.producer, "unwrapDef preserves original raw producer");
+
+		var unclassifiedRaw = makeAST(ERaw("unclassified_expr()"), pos);
+		var unclassifiedMeta:ElixirMetadata = {};
+		CallExprBuilder.unwrapDef(unclassifiedRaw, unclassifiedMeta);
+		assertEquals(null, unclassifiedMeta.rawAuthority, "unwrapDef never forges ExplicitUserInjection for unclassified ERaw");
 	}
 
 	static function wrapInModule(name:String, body:Array<ElixirAST>):ElixirAST {

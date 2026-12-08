@@ -282,8 +282,6 @@ class SemanticLegality {
 			return "EReceiverEffect payload is null";
 		if (effect.receiver == null)
 			return "EReceiverEffect is missing receiver l-value";
-		if (effect.receiver.name == null || effect.receiver.name.trim().length == 0)
-			return "EReceiverEffect receiver name is empty";
 		if (effect.operation == null || effect.operation.def == null)
 			return "EReceiverEffect is missing its structural operation";
 		if (effect.resultShape == null)
@@ -292,6 +290,8 @@ class SemanticLegality {
 			return "EReceiverEffect is missing valueProjection";
 		if (effect.writeback == null)
 			return "EReceiverEffect is missing writeback policy";
+		if (effect.writeback != Never && (effect.receiver.name == null || effect.receiver.name.trim().length == 0))
+			return "EReceiverEffect with writeback requires a non-empty receiver name";
 		return null;
 	}
 

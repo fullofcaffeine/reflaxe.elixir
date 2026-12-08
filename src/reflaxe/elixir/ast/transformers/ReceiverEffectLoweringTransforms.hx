@@ -12,6 +12,8 @@ import reflaxe.elixir.ast.ElixirAST.makeAST;
 import reflaxe.elixir.ast.ElixirAST.makeASTWithMeta;
 import reflaxe.elixir.ast.ElixirPatternChildren;
 import reflaxe.elixir.ast.ReceiverReturnConventions;
+import reflaxe.elixir.ast.SemanticLegality;
+import reflaxe.elixir.ast.validation.PhaseLegalityValidator;
 
 private enum ExpressionUse {
 	Value;
@@ -49,13 +51,17 @@ private typedef ExprPlan = {
 class ReceiverEffectLoweringTransforms {
 	static var tempCounter:Int = 0;
 
-	public static function pass(ast:ElixirAST):ElixirAST {
+	public static function pass(ast:ElixirAST, reportViaCompilerError:Bool = false, ?passId:String, ?phase:String):ElixirAST {
 		tempCounter = 0;
+		var ownerPassId = passId != null ? passId : SemanticLegality.OWNER_RECEIVER_EFFECT_FINAL;
+		var ownerPhase = phase != null ? phase : "absolute-final";
+		PhaseLegalityValidator.assertReceiverEffectsLegal(ast, ownerPassId, ownerPhase, reportViaCompilerError);
 		return lowerStatementScope(ast, Value, new Map<String, Bool>());
 	}
 
-	public static function contextualPass(ast:ElixirAST, context:reflaxe.elixir.CompilationContext):ElixirAST {
-		return pass(ast);
+	public static function contextualPass(ast:ElixirAST, context:reflaxe.elixir.CompilationContext, reportViaCompilerError:Bool = false, ?passId:String,
+			?phase:String):ElixirAST {
+		return pass(ast, reportViaCompilerError, passId, phase);
 	}
 
 	static function lowerStatementScope(node:ElixirAST, use:ExpressionUse, bound:Map<String, Bool>):ElixirAST {
@@ -655,6 +661,7 @@ class ReceiverEffectLoweringTransforms {
 	}
 
 	static function lowerReceiverEffect(effect:ReceiverEffectData, use:ExpressionUse, source:ElixirAST, bound:Map<String, Bool>):ExprPlan {
+		PhaseLegalityValidator.assertReceiverEffectNodeLegal(effect, source, SemanticLegality.OWNER_RECEIVER_EFFECT_FINAL, "absolute-final", false);
 		var effectiveUse = isFromReturnNode(source) ? Value : use;
 		var operationPlan = lowerExpression(effect.operation, Value, bound);
 		var prelude = operationPlan.prelude.copy();
