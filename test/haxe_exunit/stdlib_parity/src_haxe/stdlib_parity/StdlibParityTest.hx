@@ -637,7 +637,7 @@ class StdlibParityTest extends TestCase {
 			ninf: Math.NEGATIVE_INFINITY
 		}));
 
-		var fromExpression = new Template("small=::.5:: big=::1e999:: int=::7:: missing=::missing::");
+		var fromExpression = new Template("small=::.5:: big=::1e999:: int=::(7):: missing=::missing::");
 		Assert.equals("small=0.5 big=Infinity int=7 missing=null", fromExpression.execute({}));
 	}
 
@@ -1181,14 +1181,204 @@ class StdlibParityTest extends TestCase {
 	@:describe("haxe.Template")
 	@:test
 	function testTemplateMacroRendering():Void {
-		var template = new Template("$$upper(name)");
-		var rendered = template.execute({name: "beam"}, {
-			upper: function(resolve:String->String, name:String):String {
-				return name.toUpperCase();
+		var literalTemplate = new Template("$$upper(name)");
+		Assert.equals("NAME", literalTemplate.execute({name: "beam"}, {
+			upper: function(resolve:String->Dynamic, value:String):String {
+				return value.toUpperCase();
 			}
-		});
+		}));
 
-		Assert.equals("BEAM", rendered);
+		var varTemplate = new Template("$$upper(::name::)");
+		Assert.equals("BEAM", varTemplate.execute({name: "beam"}, {
+			upper: function(resolve:String->Dynamic, value:String):String {
+				return value.toUpperCase();
+			}
+		}));
+
+		var exprTemplate = new Template("$$tag(sum,::(a + b)::) $$empty() $$resolverOnly() $$wrap(café,::icon::)");
+		Assert.equals("[sum=5] () resolved=2 café:🚀", exprTemplate.execute({a: 2, b: 3, icon: "🚀"}, {
+			tag: function(resolve:String->Dynamic, label:String, value:String):String {
+				return "[" + label + "=" + value + "]";
+			},
+			empty: function(resolve:String->Dynamic, value:String):String {
+				return "(" + value + ")";
+			},
+			resolverOnly: function(resolve:String->Dynamic):String {
+				return "resolved=" + Std.string(resolve("a"));
+			},
+			wrap: function(resolve:String->Dynamic, prefix:String, value:String):String {
+				return prefix + ":" + value;
+			}
+		}));
+
+		var classMacroTemplate = new Template("$$format(::label::,::count::) $$summary()");
+		Assert.equals("items:3 [items]", classMacroTemplate.execute({label: "items", count: 3}, new TemplateMacroHelper()));
+	}
+
+	@:describe("haxe.Template")
+	@:test
+	function testTemplateExpressionOperatorsAndElseif():Void {
+		var arithmetic = new Template("::((10 - 3) * 2):: ::(7 / 2):: ::(1 + 2.5):: ::(-a):: ::(prefix + count):: ::(prefix + missing):: ::(missing + suffix)::");
+		Assert.equals("14 3.5 3.5 -4 n=3 n=null null=end", arithmetic.execute({
+			a: 4,
+			prefix: "n=",
+			count: 3,
+			missing: null,
+			suffix: "=end"
+		}));
+
+		var quoted = new Template("::(\"hi \" + name):: ::if (name == \"beam\")::eq::else::ne::end:: ::(a < b):: ::(a <= b):: ::(a > b):: ::(a >= b):: ::(n == f):: ::(n != f)::");
+		Assert.equals("hi beam eq true true false false true false", quoted.execute({
+			name: "beam",
+			a: "abc",
+			b: "abd",
+			n: 2,
+			f: 2.0
+		}));
+
+		var logic = new Template("::(!off):: ::(!nilVal):: ::(!zero):: ::(!empty):: ::(off && (1 - bad)):: ::(on || (1 - bad)):: ::(nilVal || \"fallback\")::");
+		Assert.equals("true true false false false true fallback", logic.execute({
+			off: false,
+			on: true,
+			nilVal: null,
+			zero: 0,
+			empty: "",
+			bad: "x"
+		}));
+
+		var elseifTemplate = new Template("::if (x == 1)::one::elseif (x == 2)::two::elseif (x == 3)::three::else::other::end::");
+		Assert.equals("one", elseifTemplate.execute({x: 1}));
+		Assert.equals("two", elseifTemplate.execute({x: 2}));
+		Assert.equals("three", elseifTemplate.execute({x: 3}));
+		Assert.equals("other", elseifTemplate.execute({x: 9}));
+
+		var truthiness = new Template("::if zero::Z::end::::if empty::E::end::::if off::F::end::::if nilVal::N::end::");
+		Assert.equals("ZE", truthiness.execute({
+			zero: 0,
+			empty: "",
+			off: false,
+			nilVal: null
+		}));
+
+		var paths = new Template("::a.b.c:: ::nullObj.b.c:: ::(a).b.c:: ::person.name:: ::person.displayLabel::");
+		Assert.equals("42 null 42 Ada Dr. Ada", paths.execute({
+			a: {b: {c: 42}},
+			nullObj: null,
+			person: new TemplatePerson("Ada")
+		}));
+
+		var identAndNumericPaths = new Template("::v1e2:: ::if sha1e0::yes::end:: ::user.v1e2:: ::(a1e-2):: ::(a).5:: ::a.1.5:: ::123::");
+		var numCtx:Dynamic = {
+			v1e2: "ok",
+			sha1e0: true,
+			user: {v1e2: "nested"},
+			a1e: 10,
+			a: {"5": "five", "1": {"5": "one-five"}}
+		};
+		Assert.equals("ok yes nested 8 five one-five null", identAndNumericPaths.execute(numCtx));
+		var numCtxWithKey:Dynamic = Reflect.setField({}, "123", "val123");
+		Assert.equals("val123", new Template("::123::").execute(numCtxWithKey));
+		Assert.equals("got=null", new Template("$$check(::123::)").execute({}, {
+			check: function(resolve:String->Dynamic, value:Dynamic):String {
+				return "got=" + Std.string(value);
+			}
+		}));
+	}
+
+	@:describe("haxe.Template")
+	@:test
+	function testTemplateForeachScopingIteratorsAndGlobals():Void {
+		var list = new List<String>();
+		list.add("x");
+		list.add("y");
+
+		var iterators = new Template("::foreach xs::::__current__::;::end::|::foreach range::::__current__::,::end::|::foreach arrIt::::__current__::;::end::|::foreach custom::::__current__::-::end::");
+		Assert.equals("x;y;|0,1,2,|10;20;|7-8-", iterators.execute({
+			xs: list,
+			range: 0...3,
+			arrIt: [10, 20].iterator(),
+			custom: {
+				iterator: function() return [7, 8].iterator()
+			}
+		}));
+
+		var mapTemplate = new Template("::foreach bag::::__current__::;::end::");
+		var mapRendered = mapTemplate.execute({bag: {first: "k"}});
+		Assert.equals("k;", mapRendered);
+
+		var scoping = new Template("::foreach items::::__current__.k::/::outer::/::shadow::/$$lookup(outer);::end::::shadow::");
+		Assert.equals("1/O/in1/O;2/O/null/O;root", scoping.execute({
+			outer: "O",
+			shadow: "root",
+			items: [{k: 1, shadow: "in1"}, {k: 2, shadow: null}]
+		}, {
+			lookup: function(resolve:String->Dynamic, key:String):Dynamic {
+				return resolve(key);
+			}
+		}));
+
+		var unclosedDirective = new Template("hello ::world");
+		Assert.equals("hello ::world", unclosedDirective.execute({}));
+		var invalidCharDirective = new Template("hello ::a?b::");
+		Assert.equals("hello ::a?b::", invalidCharDirective.execute({}));
+
+		try {
+			Template.globals = {shared: "global", overridden: "from-global"};
+			var reuse = new Template("::shared::/::overridden::");
+			Assert.equals("global/from-global", reuse.execute({}));
+			Assert.equals("global/local", reuse.execute({overridden: "local"}));
+		} catch (error:Dynamic) {
+			Template.globals = {};
+			throw error;
+		}
+		Template.globals = {};
+	}
+
+	@:describe("haxe.Template")
+	@:test
+	function testTemplateParseRuntimeAndMacroErrors():Void {
+		function expectError(label:String, fn:Void->Dynamic, expected:String):Void {
+			var caught:Null<String> = null;
+			try {
+				fn();
+			} catch (error:Dynamic) {
+				caught = Std.string(error);
+			}
+			Assert.equals(expected, caught, label);
+		}
+
+		expectError("unclosed if", function() return new Template("::if x::hi"), "Unclosed 'if'");
+		expectError("unclosed else", function() return new Template("::if x::hi::else::lo"), "Unclosed 'else'");
+		expectError("unclosed foreach", function() return new Template("::foreach xs::hi"), "Unclosed 'foreach'");
+		expectError("unclosed macro paren", function() return new Template("$$foo(a,b"), "Unclosed macro parenthesis");
+		expectError("stray end", function() return new Template("hi::end::"), "Unexpected 'false'");
+		expectError("stray else", function() return new Template("hi::else::"), "Unexpected 'false'");
+		expectError("unknown op", function() return new Template("::(1 ++ 2)::"), "Unexpected 'Unknown operation ++' in (1 ++ 2)");
+		expectError("extra token", function() return new Template("::(1 + 2) 3::"), "Unexpected '3' in (1 + 2) 3");
+		expectError("empty expr", function() return new Template("::if ::ok::end::"), "Unexpected '<eof>' in ");
+		expectError("missing rparen", function() return new Template("::(1 + 2::"), "Unexpected '<eof>' in (1 + 2");
+		expectError("bad path op", function() return new Template("::a.+::"), "Unexpected '.+' in a.+");
+		expectError("trailing dot", function() return new Template("::a.::"), "Unexpected '<eof>' in a.");
+
+		var badSub = new Template("::(a - 1)::");
+		expectError("runtime invalid op", function() return badSub.execute({a: "x"}), "Error : Invalid operation: x - 1 in (a - 1)");
+
+		var badFloatField = new Template("::(1.e2 + 1)::");
+		expectError("1.e2 field lookup on int", function() return badFloatField.execute({}), "Error : Invalid operation: null + 1 in (1.e2 + 1)");
+
+		var badIter = new Template("::foreach x::a::end::");
+		expectError("non-iterable int", function() return badIter.execute({x: 123}), "Cannot iter on 123");
+		expectError("non-iterable null", function() return badIter.execute({x: null}), "Cannot iter on null");
+
+		var missingMacro = new Template("$$missing(x)");
+		expectError("missing macro", function() return missingMacro.execute({}, {}), "Macro call missing(#closure,x) failed (Cannot call null)");
+
+		var throwingMacro = new Template("$$boom(x)");
+		expectError("throwing macro", function() return throwingMacro.execute({}, {
+			boom: function(resolve:String->Dynamic, x:String):String {
+				throw "kapow";
+			}
+		}), "Macro call boom(#closure,x) failed (kapow)");
 	}
 
 	@:describe("haxe.iterators.ArrayIterator runtime semantics")
@@ -3603,5 +3793,33 @@ class HttpContractServer {
               port
             end).()
         ', expectedMethod, expectedNeedles, status, responseBody);
+	}
+}
+
+private class TemplatePerson {
+	public var name:String;
+	public var displayLabel(get, never):String;
+
+	public function new(name:String) {
+		this.name = name;
+	}
+
+	@:keep
+	public function get_displayLabel():String {
+		return "Dr. " + name;
+	}
+}
+
+private class TemplateMacroHelper {
+	public function new() {}
+
+	@:keep
+	public function format(resolve:String->Dynamic, label:String, count:Int):String {
+		return label + ":" + Std.string(count);
+	}
+
+	@:keep
+	public function summary(resolve:String->Dynamic):String {
+		return "[" + Std.string(resolve("label")) + "]";
 	}
 }

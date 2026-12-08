@@ -16,7 +16,7 @@ class Main {
 			items: [{label: "a", value: 1}, {label: "b", value: 2}]
 		}));
 
-		var macroTemplate = new Template("$$upper(name)");
+		var macroTemplate = new Template("$$upper(::name::)");
 		trace(macroTemplate.execute({name: "beam"}, {
 			upper: function(resolve:String->Dynamic, name:String) {
 				return name.toUpperCase();

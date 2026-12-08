@@ -95,6 +95,18 @@ class UpstreamUnitStdTest extends TestCase {
 		UpstreamUnitStdMacro.assertSpec("haxe/CallStack.unit.hx");
 	}
 
+	@:describe("upstream Haxe unitstd: haxe.Template")
+	@:test
+	function testHaxeTemplate():Void {
+		try {
+			UpstreamUnitStdMacro.assertSpec("haxe/Template.unit.hx");
+		} catch (error:Dynamic) {
+			haxe.Template.globals = {};
+			throw error;
+		}
+		haxe.Template.globals = {};
+	}
+
 	@:describe("upstream Haxe unitstd: IntIterator")
 	@:test
 	function testIntIterator():Void {

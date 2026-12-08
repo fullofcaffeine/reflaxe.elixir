@@ -251,7 +251,7 @@ No measured operation is slower than before.
   still place some edge-case results differently from the Haxe interpreter
   (example: `split` for `$` in multiline mode on `"ab\r\ncd\r\n"`, tracked in
   `haxe.elixir.codex-uy3`).
-- Not yet on this rule: `haxe.Template` and the legacy untyped rewrite in
+- Not yet on this rule: the legacy untyped rewrite in
   `ElixirASTTransformer.stringMethodTransformPass` (`haxe.elixir.codex-u66`).
 - `StringTools.ltrim` and `rtrim` use Elixir's Unicode whitespace list, which is
   wider than Haxe's (`haxe.elixir.codex-u66`).

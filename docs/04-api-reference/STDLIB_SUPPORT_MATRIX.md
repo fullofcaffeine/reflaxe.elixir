@@ -224,7 +224,7 @@ state across processes.
 - `haxe.Resource` (BEAM-backed compile-time resource table via `untyped __resources__()` with UTF-8, binary, empty, missing, and fresh-copy isolation runtime coverage)
 - `haxe.Serializer` (portable data subset; missing behavior below blocks 1.0)
 - `haxe.SysTools` (official stdlib fallback; Unix/Windows shell quoting and `winMetaCharacters` contracts verified on BEAM)
-- `haxe.Template` (portable rendering subset; missing behavior below blocks 1.0)
+- `haxe.Template` (full Haxe template expression grammar, `elseif` chains, macro fragments, iterables/iterators, `Template.globals`, and error contracts verified via upstream `haxe/Template.unit.hx` and local BEAM runtime tests)
 - `haxe.Timer` (partial BEAM event-loop delay/repeat, callback rebinding, stamp/measure)
 - `haxe.Ucs2` (unsupported because BEAM has no native UCS-2 string type; construction fails
   explicitly, and `UnicodeString` is the supported Unicode API)
@@ -375,24 +375,21 @@ Notes:
 
 ### `haxe.Template` BEAM contract
 
-`haxe.Template` uses a BEAM-native renderer for the portable template subset instead of lowering the upstream mutable parser directly.
+`haxe.Template` parses templates eagerly in `new(str)` into an immutable AST and evaluates them purely in `execute(context, ?macros)` on the BEAM.
 
 Supported today:
-- variable interpolation with `::name::` and dotted paths such as `::user.name::`
-- `::if expr::...::else::...::end::` where expressions are booleans, null, numbers, quoted strings, negation, or lookups
-- `::foreach items::...::end::` over lists and maps
-- macro calls such as `$$upper(name)` through the `execute(context, macros)` macro object
-- special Float values through `Std.string`-compatible rendering (`NaN`,
-  `Infinity`, `-Infinity`) and Haxe-compatible numeric literal parsing
-
-Not yet supported (all are 1.0 blockers):
-- the full upstream expression parser, including arithmetic/comparison operators inside template expressions
-- object-identity-sensitive iteration semantics; maps iterate over values in BEAM map order
+- variable interpolation (`::name::`), dotted field paths (`::user.name::`, `::(a).b::`), `__current__`, and class property getters without creating dynamic atoms (`String.to_existing_atom`)
+- full Haxe template expression grammar: parenthesized binary operators (`+`, `-`, `*`, `/`, `<`, `<=`, `>`, `>=`, `==`, `!=`, short-circuiting `&&` and `||`), unary `!` and `-`, quoted string literals, integers, decimal/scientific floats, and `Reflaxe.Elixir.HaxeFloat` special values (`NaN`, `Infinity`, `-Infinity`)
+- `::if expr::...::elseif expr::...::else::...::end::` with Haxe truthiness (`null` and `false` are falsey; `0` and `""` are truthy)
+- `::foreach expr::...::end::` over lists, Haxe iterables (`iterator()`), stateful and persistent iterators (`hasNext()`/`next()`), and plain BEAM maps, with proper context stack shadowing and restoration
+- macro calls (`$$upper(::name::)`, literal text arguments, raw `OpVar` passing, nested macros, `resolve` callback, and anonymous or class macro objects)
+- exact parse-time, expression-runtime, non-iterable, and macro-call error diagnostics
 
 Notes:
 - `Template.globals` remains available and is consulted after the local context stack.
-- Missing lookups render as `null`, matching the target's `Std.string(null)` behavior.
-- Coverage: `test/snapshot/stdlib/haxe_template_basic` locks emitted shape; `test:haxe-exunit-stdlib` covers interpolation, conditionals, loops, and macros on BEAM.
+- Missing lookups render as `null`, matching `Std.string(null)`.
+- Plain Elixir maps iterate over values in BEAM map order.
+- Coverage: `test/upstream_unitstd/upstream/haxe/Template.unit.hx` runs unchanged on BEAM; `test/snapshot/stdlib/haxe_template_basic` locks emitted shape; `test:haxe-exunit-stdlib` covers expressions, `elseif`, scoping/iterators, macros, Unicode, and error contracts.
 
 ### `haxe.CallStack` BEAM contract
 

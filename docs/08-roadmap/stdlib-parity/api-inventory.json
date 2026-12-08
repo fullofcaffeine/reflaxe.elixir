@@ -88,15 +88,15 @@
     },
     "bySupportState": {
       "not-applicable": 1711,
-      "partial": 738,
-      "supported": 803,
+      "partial": 734,
+      "supported": 807,
       "unknown": 381,
       "unsupported": 59
     },
     "byEvidenceState": {
       "api-runtime": 103,
-      "missing": 796,
-      "module-runtime": 1082,
+      "missing": 792,
+      "module-runtime": 1086,
       "not-required": 1711
     },
     "byImplementationOwner": {
@@ -954,10 +954,9 @@
         "runtime": 4
       },
       "implementationOwner": "reflaxe-elixir-target",
-      "supportState": "partial",
-      "evidenceState": "missing",
+      "supportState": "supported",
+      "evidenceState": "module-runtime",
       "blockers": [
-        "haxe.elixir.codex-0yn.10.3.21",
         "haxe.elixir.codex-0yn.10.5"
       ]
     },
@@ -34648,14 +34647,34 @@
       "classification": {
         "applicability": "runtime",
         "applicabilityReason": "Public API that can be used by Haxe code compiled to Elixir.",
-        "supportState": "partial",
-        "evidenceState": "missing",
-        "evidence": [],
+        "supportState": "supported",
+        "evidenceState": "module-runtime",
+        "evidence": [
+          {
+            "kind": "upstream-unitstd",
+            "path": "test/upstream_unitstd/upstream/haxe/Template.unit.hx",
+            "selector": "haxe/Template.unit.hx"
+          },
+          {
+            "kind": "haxe-exunit",
+            "path": "test/haxe_exunit/stdlib_parity/src_haxe/stdlib_parity/StdlibParityTest.hx",
+            "selector": "testTemplateExpressionOperatorsAndElseif"
+          },
+          {
+            "kind": "haxe-exunit",
+            "path": "test/haxe_exunit/stdlib_parity/src_haxe/stdlib_parity/StdlibParityTest.hx",
+            "selector": "testTemplateForeachScopingIteratorsAndGlobals"
+          },
+          {
+            "kind": "haxe-exunit",
+            "path": "test/haxe_exunit/stdlib_parity/src_haxe/stdlib_parity/StdlibParityTest.hx",
+            "selector": "testTemplateParseRuntimeAndMacroErrors"
+          }
+        ],
         "blockers": [
-          "haxe.elixir.codex-0yn.10.3.21",
           "haxe.elixir.codex-0yn.10.5"
         ],
-        "reviewNote": "Upstream spec exists; local BEAM contract intentionally supports a portable subset first. The complete Template task owns the remaining APIs.",
+        "reviewNote": "Upstream unitstd status: enabled. BEAM-native parser and evaluator implement the full haxe.Template expression grammar, elseif chains, field/property paths, iterables/iterators, macro fragment arguments, globals, and parse/runtime/macro error contracts.",
         "implementationOwner": "reflaxe-elixir-target",
         "ownerEvidence": [
           "std/elixir/_std/haxe/Template.hx"
@@ -34687,14 +34706,34 @@
       "classification": {
         "applicability": "runtime",
         "applicabilityReason": "Public API that can be used by Haxe code compiled to Elixir.",
-        "supportState": "partial",
-        "evidenceState": "missing",
-        "evidence": [],
+        "supportState": "supported",
+        "evidenceState": "module-runtime",
+        "evidence": [
+          {
+            "kind": "upstream-unitstd",
+            "path": "test/upstream_unitstd/upstream/haxe/Template.unit.hx",
+            "selector": "haxe/Template.unit.hx"
+          },
+          {
+            "kind": "haxe-exunit",
+            "path": "test/haxe_exunit/stdlib_parity/src_haxe/stdlib_parity/StdlibParityTest.hx",
+            "selector": "testTemplateExpressionOperatorsAndElseif"
+          },
+          {
+            "kind": "haxe-exunit",
+            "path": "test/haxe_exunit/stdlib_parity/src_haxe/stdlib_parity/StdlibParityTest.hx",
+            "selector": "testTemplateForeachScopingIteratorsAndGlobals"
+          },
+          {
+            "kind": "haxe-exunit",
+            "path": "test/haxe_exunit/stdlib_parity/src_haxe/stdlib_parity/StdlibParityTest.hx",
+            "selector": "testTemplateParseRuntimeAndMacroErrors"
+          }
+        ],
         "blockers": [
-          "haxe.elixir.codex-0yn.10.3.21",
           "haxe.elixir.codex-0yn.10.5"
         ],
-        "reviewNote": "Upstream spec exists; local BEAM contract intentionally supports a portable subset first. The complete Template task owns the remaining APIs.",
+        "reviewNote": "Upstream unitstd status: enabled. BEAM-native parser and evaluator implement the full haxe.Template expression grammar, elseif chains, field/property paths, iterables/iterators, macro fragment arguments, globals, and parse/runtime/macro error contracts.",
         "implementationOwner": "reflaxe-elixir-target",
         "ownerEvidence": [
           "std/elixir/_std/haxe/Template.hx"
@@ -34726,14 +34765,34 @@
       "classification": {
         "applicability": "runtime",
         "applicabilityReason": "Public API that can be used by Haxe code compiled to Elixir.",
-        "supportState": "partial",
-        "evidenceState": "missing",
-        "evidence": [],
+        "supportState": "supported",
+        "evidenceState": "module-runtime",
+        "evidence": [
+          {
+            "kind": "upstream-unitstd",
+            "path": "test/upstream_unitstd/upstream/haxe/Template.unit.hx",
+            "selector": "haxe/Template.unit.hx"
+          },
+          {
+            "kind": "haxe-exunit",
+            "path": "test/haxe_exunit/stdlib_parity/src_haxe/stdlib_parity/StdlibParityTest.hx",
+            "selector": "testTemplateExpressionOperatorsAndElseif"
+          },
+          {
+            "kind": "haxe-exunit",
+            "path": "test/haxe_exunit/stdlib_parity/src_haxe/stdlib_parity/StdlibParityTest.hx",
+            "selector": "testTemplateForeachScopingIteratorsAndGlobals"
+          },
+          {
+            "kind": "haxe-exunit",
+            "path": "test/haxe_exunit/stdlib_parity/src_haxe/stdlib_parity/StdlibParityTest.hx",
+            "selector": "testTemplateParseRuntimeAndMacroErrors"
+          }
+        ],
         "blockers": [
-          "haxe.elixir.codex-0yn.10.3.21",
           "haxe.elixir.codex-0yn.10.5"
         ],
-        "reviewNote": "Upstream spec exists; local BEAM contract intentionally supports a portable subset first. The complete Template task owns the remaining APIs.",
+        "reviewNote": "Upstream unitstd status: enabled. BEAM-native parser and evaluator implement the full haxe.Template expression grammar, elseif chains, field/property paths, iterables/iterators, macro fragment arguments, globals, and parse/runtime/macro error contracts.",
         "implementationOwner": "reflaxe-elixir-target",
         "ownerEvidence": [
           "std/elixir/_std/haxe/Template.hx"
@@ -34770,14 +34829,34 @@
       "classification": {
         "applicability": "runtime",
         "applicabilityReason": "Public API that can be used by Haxe code compiled to Elixir.",
-        "supportState": "partial",
-        "evidenceState": "missing",
-        "evidence": [],
+        "supportState": "supported",
+        "evidenceState": "module-runtime",
+        "evidence": [
+          {
+            "kind": "upstream-unitstd",
+            "path": "test/upstream_unitstd/upstream/haxe/Template.unit.hx",
+            "selector": "haxe/Template.unit.hx"
+          },
+          {
+            "kind": "haxe-exunit",
+            "path": "test/haxe_exunit/stdlib_parity/src_haxe/stdlib_parity/StdlibParityTest.hx",
+            "selector": "testTemplateExpressionOperatorsAndElseif"
+          },
+          {
+            "kind": "haxe-exunit",
+            "path": "test/haxe_exunit/stdlib_parity/src_haxe/stdlib_parity/StdlibParityTest.hx",
+            "selector": "testTemplateForeachScopingIteratorsAndGlobals"
+          },
+          {
+            "kind": "haxe-exunit",
+            "path": "test/haxe_exunit/stdlib_parity/src_haxe/stdlib_parity/StdlibParityTest.hx",
+            "selector": "testTemplateParseRuntimeAndMacroErrors"
+          }
+        ],
         "blockers": [
-          "haxe.elixir.codex-0yn.10.3.21",
           "haxe.elixir.codex-0yn.10.5"
         ],
-        "reviewNote": "Upstream spec exists; local BEAM contract intentionally supports a portable subset first. The complete Template task owns the remaining APIs.",
+        "reviewNote": "Upstream unitstd status: enabled. BEAM-native parser and evaluator implement the full haxe.Template expression grammar, elseif chains, field/property paths, iterables/iterators, macro fragment arguments, globals, and parse/runtime/macro error contracts.",
         "implementationOwner": "reflaxe-elixir-target",
         "ownerEvidence": [
           "std/elixir/_std/haxe/Template.hx"

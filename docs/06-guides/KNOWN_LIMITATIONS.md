@@ -76,7 +76,6 @@ Things to know:
 - **EReg byte mode.** Patterns compile without the `u` flag, so `.` or a character class can match
   one byte of a multi-byte character. Global `replace`, `map` and `split` also differ from the Haxe
   interpreter for patterns that match the empty string.
-- **Not yet on this rule:** `haxe.Template`.
 - **`array.push` in a loop** is linear when the array is new and empty at the loop and the loop
   body only pushes to it. Other loop shapes still copy the array on each `push`; see
   [Imperative to functional lowering](../02-user-guide/IMPERATIVE_TO_FUNCTIONAL_LOWERING.md).

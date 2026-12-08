@@ -255,10 +255,9 @@ managed heap exists.
 - Coverage: `test/snapshot/stdlib/haxe_serializer_basic` and Haxe-authored ExUnit runtime tests in `test:haxe-exunit-stdlib`.
 
 **Task: `haxe.Template`**
-- Status: portable rendering subset implemented with a BEAM-native renderer.
-- Contract: supports `::name::` / dotted interpolation, `::if::` / `::else::` / `::end::`, `::foreach::` over lists/maps, and `$$macro(...)` callback execution through `execute(context, macros)`.
-- Remaining: full upstream expression-parser parity, including arithmetic/comparison operators inside template expressions.
-- Coverage: `test/snapshot/stdlib/haxe_template_basic` and Haxe-authored ExUnit runtime tests in `test:haxe-exunit-stdlib`.
+- Status: full Haxe `Template` expression contract implemented with an eager immutable BEAM-native parser and evaluator.
+- Contract: supports `::name::` / dotted field and getter paths, parenthesized arithmetic/comparison/logical expressions, unary `!`/`-`, `::if::` / `::elseif::` / `::else::` / `::end::`, `::foreach::` over lists/iterables/iterators/maps, template-fragment and raw-`OpVar` `$$macro(...)` calls, `Template.globals`, and exact parse/runtime/macro error reporting.
+- Coverage: unchanged upstream `test/upstream_unitstd/upstream/haxe/Template.unit.hx`, `test/snapshot/stdlib/haxe_template_basic`, and Haxe-authored ExUnit runtime tests in `test:haxe-exunit-stdlib`.
 
 ### Phase 3 — `sys.*` integration (BEAM/OTP idioms; explicitly scoped)
 
@@ -323,7 +322,7 @@ The API policy file is the machine-readable owner record. Each Beads task names 
 - `haxe.elixir.codex-0yn.10.3.18` owns text encoding and base-code utilities.
 - `haxe.elixir.codex-0yn.10.3.19` owns logging, stack, and source-position utilities.
 - `haxe.elixir.codex-0yn.10.3.20` owns embedded resources and shell quoting.
-- `haxe.elixir.codex-0yn.10.3.21` owns the complete `haxe.Template` expression contract.
+- `haxe.elixir.codex-0yn.10.3.21` completed the full `haxe.Template` expression contract and enabled upstream `haxe/Template.unit.hx` on BEAM.
 - `haxe.elixir.codex-0yn.10.3.22` owns ZIP streams and archive utilities.
 - `haxe.elixir.codex-0yn.10.4.1` owns atomic values and their concurrency contract.
 

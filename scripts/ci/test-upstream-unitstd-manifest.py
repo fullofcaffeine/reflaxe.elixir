@@ -56,8 +56,8 @@ class UpstreamUnitstdManifestTest(unittest.TestCase):
 			checker.validate_manifest(self.root),
 			{
 				"modules": 127,
-				"runtimeEntries": 37,
-				"uniqueFixtures": 36,
+				"runtimeEntries": 38,
+				"uniqueFixtures": 37,
 				"adaptedEntries": 11,
 				"adaptationPatches": 10,
 			},
