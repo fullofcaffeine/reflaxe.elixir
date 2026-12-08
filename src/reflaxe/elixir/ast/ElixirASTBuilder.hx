@@ -1759,7 +1759,7 @@ class ElixirASTBuilder {
 				switch (op) {
 					case OpAssign | OpAssignOp(_):
 						// Assignment operators require special lowering (immutability + binder metadata).
-						AssignmentBuilder.build(op, e1, e2, expr, currentContext);
+						AssignmentBuilder.build(op, e1, e2, expr, currentContext, targetMeta);
 					default:
 						// Regular binary operations
 						var leftAST = buildFromTypedExpr(e1, currentContext);
@@ -2539,7 +2539,7 @@ class ElixirASTBuilder {
 				}
 
 				// Delegate to BlockBuilder for modular handling
-				var result = BlockBuilder.build(el, currentContext);
+				var result = BlockBuilder.build(el, currentContext, targetMeta);
 				if (result != null) {
 					return result;
 				}
@@ -2549,7 +2549,7 @@ class ElixirASTBuilder {
 
 			case TReturn(e):
 				// Delegate to ReturnBuilder for proper return handling
-				var result = ReturnBuilder.build(e, currentContext);
+				var result = ReturnBuilder.build(e, currentContext, targetMeta);
 				if (result != null) {
 					return result;
 				}
@@ -2975,7 +2975,7 @@ class ElixirASTBuilder {
 			// ================================================================
 			case TNew(c, params, el):
 				// Delegate to ConstructorBuilder for modular handling
-				var result = reflaxe.elixir.ast.builders.ConstructorBuilder.build(c, params, el, currentContext, expr.pos);
+				var result = reflaxe.elixir.ast.builders.ConstructorBuilder.build(c, params, el, currentContext, expr.pos, targetMeta);
 				if (result != null)
 					return result;
 

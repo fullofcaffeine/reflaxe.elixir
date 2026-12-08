@@ -22,6 +22,14 @@ mkdir -p "$WORK_DIR/src" "$WORK_DIR/out_default" "$WORK_DIR/out_validated" "$WOR
 
 cat >"$WORK_DIR/src/Main.hx" <<'EOF'
 class Main {
+	public static function returnRawOnly():Int {
+		return untyped __elixir__("1 + 1");
+	}
+
+	public static function returnCastRaw():Dynamic {
+		return cast untyped __elixir__(":ok");
+	}
+
 	public static function legalityTarget(label:String):String {
 		var items = [label];
 		items.push("next");
@@ -30,6 +38,8 @@ class Main {
 	}
 
 	public static function main():Void {
+		returnRawOnly();
+		returnCastRaw();
 		legalityTarget("ok");
 	}
 }
@@ -81,7 +91,7 @@ fi
 for token in \
   "checkpoint=builder-output" \
   "checkpoint=pre-printer" \
-  "explicit-user-injection=1" \
+  "explicit-user-injection=3" \
   "migration-debt=1" \
   "ElixirASTTransformer.stringInterpolationPass=1"; do
   if ! grep -Fq "$token" "$REPORT_FILE"; then
@@ -90,6 +100,12 @@ for token in \
     exit 1
   fi
 done
+
+if grep -F "module=Main " "$REPORT_FILE" | grep -Fq "unclassified-legacy"; then
+  echo "[phase-legality] ERROR: Main unexpectedly reported unclassified-legacy raw nodes" >&2
+  grep -F "module=Main " "$REPORT_FILE" >&2
+  exit 1
+fi
 
 # 3. Granular pass violation diagnostic check
 MUTATION_LOG="$WORK_DIR/mutation.log"
@@ -105,7 +121,7 @@ for token in \
   "family=raw-authority" \
   "pass=LocalAssignUnusedUnderscore_Scoped_Final" \
   "phase=absolute-final" \
-  "path=EModule(Main)[0]/EDef(legality_target/1)[0]/ERaw" \
+  "path=EModule(Main)[2]/EDef(legality_target/1)[0]/ERaw" \
   "producer=LocalAssignUnusedUnderscore_Scoped_Final" \
   "Remediation:"; do
   if ! grep -Fq "$token" "$MUTATION_LOG"; then

@@ -64,7 +64,8 @@ class ConstructorBuilder {
 	 * @param context Compilation context
 	 * @return ElixirASTDef for the constructor call
 	 */
-	public static function build(c:Ref<ClassType>, params:Array<Type>, el:Array<TypedExpr>, context:CompilationContext, ?pos:Position):Null<ElixirASTDef> {
+	public static function build(c:Ref<ClassType>, params:Array<Type>, el:Array<TypedExpr>, context:CompilationContext, ?pos:Position,
+			?targetMeta:ElixirMetadata):Null<ElixirASTDef> {
 		var classType = c.get();
 		var className = classType.name;
 		var moduleName = ModuleBuilder.extractModuleName(classType);
@@ -145,7 +146,7 @@ class ConstructorBuilder {
 		}
 
 		if (isStringType(classType) && args.length == 1) {
-			return args[0].def;
+			return reflaxe.elixir.ast.ElixirAST.unwrapASTDef(args[0], targetMeta);
 		}
 
 		// The built-in Array is represented by a list, not an emitted Array module.

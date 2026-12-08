@@ -1182,6 +1182,24 @@ function makeRawAST(code:String, authority:RawAuthority, ?pos:Position, ?baseMet
 }
 
 /**
+ * Unwrap an inner `ElixirAST` down to its `ElixirASTDef` while copying explicit
+ * raw-authority and managed-operation metadata onto `targetMeta`.
+ *
+ * Builders that unwrap a single child node (such as `ReturnBuilder`, `BlockBuilder`,
+ * `AssignmentBuilder`, `ConstructorBuilder`, and `CallExprBuilder`) call this helper
+ * so producer authority never disappears when `.def` is extracted.
+ */
+function unwrapASTDef(node:ElixirAST, targetMeta:Null<ElixirMetadata>):ElixirASTDef {
+	if (node != null && node.metadata != null && targetMeta != null) {
+		if (node.metadata.rawAuthority != null && targetMeta.rawAuthority == null)
+			targetMeta.rawAuthority = node.metadata.rawAuthority;
+		if (node.metadata.managedOperationKind != null && targetMeta.managedOperationKind == null)
+			targetMeta.managedOperationKind = node.metadata.managedOperationKind;
+	}
+	return node.def;
+}
+
+/**
  * Returns the string node for text that Haxe source wrote as a string literal.
  *
  * WHY: In Haxe, `"total #{1 + 1}"` is plain text. In Elixir, `#{` inside a quoted string starts

@@ -16,14 +16,14 @@ import reflaxe.elixir.CompilationContext;
  */
 @:nullSafety(Off)
 class ReturnBuilder {
-	/** Preserve evaluation order and bindings while lowering the returned value. */
-	public static function build(e:Null<TypedExpr>, context:CompilationContext):Null<ElixirASTDef> {
+	/** Preserve evaluation order, bindings, and producer authority while lowering the returned value. */
+	public static function build(e:Null<TypedExpr>, context:CompilationContext, ?targetMeta:ElixirMetadata):Null<ElixirASTDef> {
 		if (e == null)
 			return ENil;
 		if (context.compiler == null)
 			return null;
 		var result = ElixirASTBuilder.buildFromTypedExpr(e, context);
-		return result == null ? null : result.def;
+		return result == null ? null : reflaxe.elixir.ast.ElixirAST.unwrapASTDef(result, targetMeta);
 	}
 }
 #end

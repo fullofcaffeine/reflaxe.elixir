@@ -342,13 +342,7 @@ class CallExprBuilder {
 	 * from dropping producer metadata or misattributing inner `ERaw` nodes.
 	 */
 	public static function unwrapDef(node:ElixirAST, targetMeta:Null<ElixirMetadata>):ElixirASTDef {
-		if (node != null && node.metadata != null && targetMeta != null) {
-			if (node.metadata.rawAuthority != null && targetMeta.rawAuthority == null)
-				targetMeta.rawAuthority = node.metadata.rawAuthority;
-			if (node.metadata.managedOperationKind != null && targetMeta.managedOperationKind == null)
-				targetMeta.managedOperationKind = node.metadata.managedOperationKind;
-		}
-		return node.def;
+		return reflaxe.elixir.ast.ElixirAST.unwrapASTDef(node, targetMeta);
 	}
 
 	/**

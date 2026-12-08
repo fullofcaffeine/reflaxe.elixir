@@ -382,6 +382,16 @@ class TestPhaseLegality {
 		var unclassifiedMeta:ElixirMetadata = {};
 		CallExprBuilder.unwrapDef(unclassifiedRaw, unclassifiedMeta);
 		assertEquals(null, unclassifiedMeta.rawAuthority, "unwrapDef never forges ExplicitUserInjection for unclassified ERaw");
+
+		// 5. Shared ElixirAST.unwrapASTDef preserves ExplicitUserInjection and managedOperationKind.
+		var userRawWithManaged = makeRawAST("1 + 1", ExplicitUserInjection("CallExprBuilder.targetCodeInjection"), pos);
+		userRawWithManaged.metadata.managedOperationKind = "managed_call";
+		var returnMeta:ElixirMetadata = {fromReturn: true};
+		reflaxe.elixir.ast.ElixirAST.unwrapASTDef(userRawWithManaged, returnMeta);
+		var returnClass = SemanticLegality.classifyRawAuthority(returnMeta.rawAuthority);
+		assertEquals(RawAuthorityClass.ExplicitUserInjection, returnClass.classId, "unwrapASTDef preserves ExplicitUserInjection across return unwrap");
+		assertEquals("managed_call", returnMeta.managedOperationKind, "unwrapASTDef preserves managedOperationKind across return unwrap");
+		assertEquals(true, returnMeta.fromReturn, "unwrapASTDef preserves existing target metadata fields");
 	}
 
 	static function wrapInModule(name:String, body:Array<ElixirAST>):ElixirAST {

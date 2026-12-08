@@ -71,7 +71,7 @@ class BlockBuilder {
 	 * @param context Compilation context
 	 * @return ElixirASTDef for the block or transformed pattern
 	 */
-	public static function build(el:Array<TypedExpr>, context:CompilationContext):Null<ElixirASTDef> {
+	public static function build(el:Array<TypedExpr>, context:CompilationContext, ?targetMeta:ElixirMetadata):Null<ElixirASTDef> {
 		return withScopedInitTracking(el, context, function() {
 			#if debug_ast_builder
 			for (i in 0...Math.ceil(Math.min(5, el.length))) {}
@@ -86,17 +86,17 @@ class BlockBuilder {
 				return EBlock([]);
 			}
 
-			// Single expression - just return it unwrapped
+			// Single expression - just return it unwrapped while preserving producer authority.
 			if (el.length == 1) {
 				#if debug_ast_builder
 				#end
 				// CRITICAL FIX: Call ElixirASTBuilder.buildFromTypedExpr directly to preserve context
 				// Using compiler.compileExpressionImpl creates a NEW context, losing ClauseContext registrations
 				var result = reflaxe.elixir.ast.ElixirASTBuilder.buildFromTypedExpr(el[0], context);
-				return result != null ? result.def : ENil;
+				return result != null ? reflaxe.elixir.ast.ElixirAST.unwrapASTDef(result, targetMeta) : ENil;
 			}
 
-			var inlineAbstractValue = detectInlineAbstractValueBlock(el, context);
+			var inlineAbstractValue = detectInlineAbstractValueBlock(el, context, targetMeta);
 			if (inlineAbstractValue != null)
 				return inlineAbstractValue;
 
@@ -261,7 +261,7 @@ class BlockBuilder {
 				}
 			}
 
-			return buildRegularBlock(el, context);
+			return buildRegularBlock(el, context, targetMeta);
 		});
 	}
 
@@ -722,7 +722,7 @@ class BlockBuilder {
 		};
 	}
 
-	static function detectInlineAbstractValueBlock(el:Array<TypedExpr>, context:CompilationContext):Null<ElixirASTDef> {
+	static function detectInlineAbstractValueBlock(el:Array<TypedExpr>, context:CompilationContext, ?targetMeta:ElixirMetadata):Null<ElixirASTDef> {
 		if (el == null || el.length != 3 || context == null)
 			return null;
 
@@ -757,7 +757,7 @@ class BlockBuilder {
 		}
 
 		var valueAst = reflaxe.elixir.ast.ElixirASTBuilder.buildFromTypedExpr(assignedValue, context);
-		return valueAst != null ? valueAst.def : null;
+		return valueAst != null ? reflaxe.elixir.ast.ElixirAST.unwrapASTDef(valueAst, targetMeta) : null;
 	}
 
 	static function isThisLikeTemp(name:String):Bool {
@@ -1173,7 +1173,7 @@ class BlockBuilder {
 	/**
 	 * Build regular block without special patterns
 	 */
-	static function buildRegularBlock(el:Array<TypedExpr>, context:CompilationContext):ElixirASTDef {
+	static function buildRegularBlock(el:Array<TypedExpr>, context:CompilationContext, ?targetMeta:ElixirMetadata):ElixirASTDef {
 		if (context.compiler == null) {
 			return ENil;
 		}
@@ -1245,7 +1245,8 @@ class BlockBuilder {
 					// Its marker belongs to the child, not the outer typed block;
 					// extracting .def would turn a function exit into an ordinary value.
 					var only = expressions[0];
-					result = only.metadata != null && only.metadata.fromReturn == true ? EBlock(expressions) : only.def;
+					result = only.metadata != null
+						&& only.metadata.fromReturn == true ? EBlock(expressions) : reflaxe.elixir.ast.ElixirAST.unwrapASTDef(only, targetMeta);
 				} else {
 					result = EBlock(expressions);
 				}
