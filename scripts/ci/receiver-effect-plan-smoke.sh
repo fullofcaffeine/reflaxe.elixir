@@ -33,7 +33,10 @@ mkdir -p \
   "$WORK_DIR/beam_all_passes" \
   "$WORK_DIR/neg_reintro" \
   "$WORK_DIR/neg_dynamic" \
-  "$WORK_DIR/neg_nonlvalue"
+  "$WORK_DIR/neg_dynamic_unop" \
+  "$WORK_DIR/neg_nonlvalue" \
+  "$WORK_DIR/neg_nonlvalue_unop" \
+  "$WORK_DIR/neg_nested"
 
 cat >"$WORK_DIR/src/Main.hx" <<'EOF'
 class Main {
@@ -56,10 +59,31 @@ class Main {
 		return '$a:$b:$c';
 	}
 
+	static function collisionInSameFunction():Int {
+		// Colliding user locals in the first lowered function (slot 0) must never be shadowed by pair effects.
+		var reflaxe_receiver_value_0 = 777;
+		var reflaxe_call_value_0 = 888;
+		var reflaxe_receiver_updated_0 = 999;
+		var arr = [10, 20];
+		var oldVal = arr[0]++;
+		var popped = arr.pop();
+		assertEq(oldVal, 10, "same-fn-array-unop-postfix");
+		assertEq(arr[0], 11, "same-fn-array-unop-writeback");
+		assertEq(popped, 20, "same-fn-pop");
+		assertEq(reflaxe_receiver_value_0, 777, "same-fn-collision-receiver");
+		assertEq(reflaxe_call_value_0, 888, "same-fn-collision-call");
+		assertEq(reflaxe_receiver_updated_0, 999, "same-fn-collision-updated");
+		return reflaxe_receiver_value_0 + reflaxe_call_value_0 + reflaxe_receiver_updated_0 + arr[0];
+	}
+
 	static function updateAt(arr:Array<Int>, idx:Int, val:Int):Array<Int> {
 		var written = (arr[idx] = val);
 		assertEq(written, val, "array-index-assign-value");
 		arr[idx] += 5;
+		var post = arr[idx]++;
+		assertEq(post, val + 5, "array-index-postfix-inc-value");
+		var pre = ++arr[idx];
+		assertEq(pre, val + 7, "array-index-prefix-inc-value");
 		return arr;
 	}
 
@@ -131,9 +155,10 @@ class Main {
 		assertTrue(!arr.remove(99), "array-remove-absent");
 		assertEq(arr.length, 0, "array-empty-after-remove");
 
-		// 4. Array index assignment (receiver effect with writeback + companion value)
+		// 4. Array index assignment and unary ++/-- (receiver effect with writeback + companion value)
+		assertEq(collisionInSameFunction(), 777 + 888 + 999 + 11, "same-fn-collision-total");
 		var indexed = updateAt([10, 20, 30], 1, 25);
-		assertEq(indexed[1], 30, "array-index-assign-writeback");
+		assertEq(indexed[1], 32, "array-index-assign-and-unop-writeback");
 
 		// 5. Short-circuit boolean evaluation preserves updates only when RHS runs
 		var sc = 0;
@@ -250,6 +275,7 @@ for token in \
   "CallExprBuilder.arrayRemoveLocal=" \
   "CallExprBuilder.instanceMethodReceiverAndValue=" \
   "AssignmentBuilder.arrayIndexAssign=" \
+  "AssignmentBuilder.arrayIndexUnop=" \
   "ElixirASTBuilder.sameScopeRebindValue=" \
   "ElixirASTBuilder.sameScopeRebindUpdatedBinding=" \
   "module=Main checkpoint=after-owner phase=bootstrap pass=ReceiverEffectLowering count=0" \
@@ -386,4 +412,87 @@ if ! grep -Fq "cannot persist an indexed write on a non-lvalue Array expression"
   exit 1
 fi
 
-echo "[receiver-effect-plan] trace, determinism, BEAM runtime, reintroduction, and Dynamic/non-lvalue diagnostics passed"
+# 8. Negative check: Dynamic unary indexed write (d[0]++) must fail closed
+mkdir -p "$WORK_DIR/src_neg_dynamic_unop"
+cat >"$WORK_DIR/src_neg_dynamic_unop/NegDynamicUnop.hx" <<'EOF'
+class NegDynamicUnop {
+	public static function main():Void {
+		var d:Dynamic = [1, 2];
+		d[0]++;
+	}
+}
+EOF
+
+DYN_UNOP_LOG="$WORK_DIR/neg_dynamic_unop.log"
+if "$ROOT_DIR/scripts/with-timeout.sh" --secs 120 --cwd "$ROOT_DIR" -- \
+  haxe -cp "$WORK_DIR/src_neg_dynamic_unop" -main NegDynamicUnop -lib reflaxe -lib reflaxe.elixir --no-output \
+  -D "elixir_output=$WORK_DIR/neg_dynamic_unop" -D app_name=NegDynamicUnop >"$DYN_UNOP_LOG" 2>&1 </dev/null; then
+  echo "[receiver-effect-plan] ERROR: Dynamic unary indexed write unexpectedly succeeded" >&2
+  exit 1
+fi
+
+if ! grep -Fq "cannot lower an indexed write on a Dynamic receiver" "$DYN_UNOP_LOG"; then
+  echo "[receiver-effect-plan] ERROR: Dynamic unary indexed write produced unexpected diagnostic" >&2
+  tail -n 60 "$DYN_UNOP_LOG" >&2
+  exit 1
+fi
+
+# 9. Negative check: non-lvalue Array unary indexed write (makeArr()[0]++) must fail closed
+mkdir -p "$WORK_DIR/src_neg_nonlvalue_unop"
+cat >"$WORK_DIR/src_neg_nonlvalue_unop/NegNonLvalueUnop.hx" <<'EOF'
+class NegNonLvalueUnop {
+	static function makeArr():Array<Int> {
+		return [1, 2];
+	}
+
+	public static function main():Void {
+		makeArr()[0]++;
+	}
+}
+EOF
+
+NONLVALUE_UNOP_LOG="$WORK_DIR/neg_nonlvalue_unop.log"
+if "$ROOT_DIR/scripts/with-timeout.sh" --secs 120 --cwd "$ROOT_DIR" -- \
+  haxe -cp "$WORK_DIR/src_neg_nonlvalue_unop" -main NegNonLvalueUnop -lib reflaxe -lib reflaxe.elixir --no-output \
+  -D "elixir_output=$WORK_DIR/neg_nonlvalue_unop" -D app_name=NegNonLvalueUnop >"$NONLVALUE_UNOP_LOG" 2>&1 </dev/null; then
+  echo "[receiver-effect-plan] ERROR: non-lvalue Array unary indexed write unexpectedly succeeded" >&2
+  exit 1
+fi
+
+if ! grep -Fq "cannot persist an indexed write on a non-lvalue Array expression" "$NONLVALUE_UNOP_LOG"; then
+  echo "[receiver-effect-plan] ERROR: non-lvalue Array unary indexed write produced unexpected diagnostic" >&2
+  tail -n 60 "$NONLVALUE_UNOP_LOG" >&2
+  exit 1
+fi
+
+# 10. Negative check: nested Array indexed write (grid[0][0] = 9) must fail closed with explicit write-back advice
+mkdir -p "$WORK_DIR/src_neg_nested"
+cat >"$WORK_DIR/src_neg_nested/NegNested.hx" <<'EOF'
+class NegNested {
+	static function setCell(grid:Array<Array<Int>>):Array<Array<Int>> {
+		grid[0][0] = 9;
+		return grid;
+	}
+
+	public static function main():Void {
+		var res = setCell([[1, 2]]);
+		trace(res.length);
+	}
+}
+EOF
+
+NESTED_LOG="$WORK_DIR/neg_nested.log"
+if "$ROOT_DIR/scripts/with-timeout.sh" --secs 120 --cwd "$ROOT_DIR" -- \
+  haxe -cp "$WORK_DIR/src_neg_nested" -main NegNested -lib reflaxe -lib reflaxe.elixir --no-output \
+  -D "elixir_output=$WORK_DIR/neg_nested" -D app_name=NegNested >"$NESTED_LOG" 2>&1 </dev/null; then
+  echo "[receiver-effect-plan] ERROR: nested Array indexed write unexpectedly succeeded" >&2
+  exit 1
+fi
+
+if ! grep -Fq "write the updated Array back explicitly" "$NESTED_LOG"; then
+  echo "[receiver-effect-plan] ERROR: nested Array indexed write produced unexpected diagnostic" >&2
+  tail -n 60 "$NESTED_LOG" >&2
+  exit 1
+fi
+
+echo "[receiver-effect-plan] trace, determinism, BEAM runtime, reintroduction, and Dynamic/non-lvalue/nested/unop diagnostics passed"

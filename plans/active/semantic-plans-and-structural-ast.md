@@ -146,12 +146,14 @@ Persistent receiver effects (`EReceiverEffect`) now have one named lowering owne
 builder producer attaches explicit `Persistent` representation and producer attribution through
 `makePersistentReceiverEffect`, `ReceiverEffectLoweringTransforms` allocates collision-aware
 temporaries via `PassContext.allocateIndexedTemps` (no static temp counter) and lowers all
-expression contexts including `throw`/`raise`/pin/`receive` timeout, and
+expression contexts including `throw`/`raise`/`pin`/`use`/`receive` timeout, and
 `PhaseLegalityValidator.assertNoReceiverEffects` enforces zero surviving markers immediately after
-the owner and rejects post-owner reintroduction. The historical `ReceiverEffectLowering_Final` and
-`ReduceWhileAccumulator_Final` replays are removed after full snapshot byte-parity and BEAM runtime
-verification. Managed receivers remain categorically forbidden in `EReceiverEffect`, and ambiguous
-`Dynamic` or non-lvalue `Array` indexed writes fail closed at the builder boundary.
+the owner (while pre-printer catches any late post-owner reintroduction in default builds, and
+`-D reflaxe_elixir_validate_legality` attributes it to the exact reintroducing pass). The historical
+`ReceiverEffectLowering_Final` and `ReduceWhileAccumulator_Final` replays are removed after full
+snapshot byte-parity and BEAM runtime verification. Managed receivers remain categorically forbidden
+in `EReceiverEffect`, and ambiguous `Dynamic`, non-lvalue `Array`, or unsupported nested/deep-field
+`Array` indexed writes (`=`, `<op>=`, and `++`/`--`) fail closed at the builder boundary.
 
 ## Slice 6: printer-independent result flow
 

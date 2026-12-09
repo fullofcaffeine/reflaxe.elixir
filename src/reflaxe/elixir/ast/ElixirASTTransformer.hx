@@ -534,18 +534,16 @@ class ElixirASTTransformer {
 			#end
 			#if reflaxe_elixir_test_receiver_reintroduction
 			if (passConfig.name == "LocalAssignUnusedUnderscore_Scoped_Final") {
+				function reintroEffect(body:ElixirAST, node:ElixirAST):ElixirAST {
+					return makePersistentReceiverEffect({varId: -1, name: "reintro"}, makeAST(EVar("reintro"), body.pos), UpdatedReceiver, ReceiverValue,
+						Always, "LocalAssignUnusedUnderscore_Scoped_Final", body.pos != null ? body.pos : node.pos);
+				}
 				result = transformNode(result, function(node:ElixirAST):ElixirAST {
 					return switch (node.def) {
 						case EDef("receiver_reintro_target", args, guards, body):
-							makeASTWithMeta(EDef("receiver_reintro_target", args, guards,
-								makePersistentReceiverEffect({varId: -1, name: "reintro"}, makeAST(EVar("reintro"), body.pos), UpdatedReceiver, ReceiverValue,
-									Always, "LocalAssignUnusedUnderscore_Scoped_Final", body.pos != null ? body.pos : node.pos)),
-								node.metadata, node.pos);
+							makeASTWithMeta(EDef("receiver_reintro_target", args, guards, reintroEffect(body, node)), node.metadata, node.pos);
 						case EDefp("receiver_reintro_target", args, guards, body):
-							makeASTWithMeta(EDefp("receiver_reintro_target", args, guards,
-								makePersistentReceiverEffect({varId: -1, name: "reintro"}, makeAST(EVar("reintro"), body.pos), UpdatedReceiver, ReceiverValue,
-									Always, "LocalAssignUnusedUnderscore_Scoped_Final", body.pos != null ? body.pos : node.pos)),
-								node.metadata, node.pos);
+							makeASTWithMeta(EDefp("receiver_reintro_target", args, guards, reintroEffect(body, node)), node.metadata, node.pos);
 						default:
 							node;
 					};

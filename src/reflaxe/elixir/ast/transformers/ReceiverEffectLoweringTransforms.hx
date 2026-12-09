@@ -27,6 +27,7 @@ private typedef ExprPlan = {
 	value:ElixirAST
 };
 
+/** Request-local lowering state threaded through one `ReceiverEffectLowering` run. **/
 private typedef ReceiverLoweringState = {
 	passContext:PassContext,
 	nextTempId:Int,
@@ -39,18 +40,22 @@ private typedef ReceiverLoweringState = {
  * ReceiverEffectLoweringTransforms
  *
  * WHAT
- * - Legalizes persistent receiver updates before ordinary AST cleanup/IIFE passes.
+ * - Single bootstrap-phase owner that legalizes all persistent `EReceiverEffect`
+ *   nodes before ordinary AST cleanup and IIFE passes.
  *
  * WHY
- * - Haxe mutation against a map-like receiver has two distinct semantics on Elixir:
- *   the operation produces an updated persistent value, and statement position may
- *   need to rebind the original receiver in the caller scope. Encoding that as an
- *   ordinary block lets later IIFE repair isolate the rebind and lose mutation.
+ * - Persistent Haxe receiver updates (Array/Map/StringBuf/List/IntIterator/same-scope
+ *   rebinds) produce an updated value and often require caller-scope writeback.
+ *   Lowering them once under a single owner with request-local, collision-aware
+ *   temp allocation prevents lost updates, cross-module counter leakage, and
+ *   late marker survival.
  *
  * HOW
- * - Builders emit `EReceiverEffect` while they still know the receiver l-value.
- * - This pass composes strict expression contexts left-to-right and materializes
- *   receiver rebind preludes in the nearest statement scope.
+ * - Builders emit validated `EReceiverEffect` nodes via `makePersistentReceiverEffect`.
+ * - This pass composes strict expression contexts left-to-right (including `throw`,
+ *   `raise`, `pin`, `use`, and `receive` timeouts), allocates collision-free temps
+ *   through `PassContext.allocateIndexedTemps`, and materializes receiver rebind
+ *   preludes in the nearest statement scope.
  *
  * EXAMPLE
  * - Haxe: `(map["foo"] = 1) == 1`
@@ -77,12 +82,14 @@ class ReceiverEffectLoweringTransforms {
 		return pass(ast, reportViaCompilerError, passId, phase, passContext);
 	}
 
+	/** Allocates one collision-free temporary name (`prefix_N`) from the request-local `PassContext`. **/
 	static function allocateSingleTemp(state:ReceiverLoweringState, prefix:String):String {
 		var allocated = state.passContext.allocateIndexedTemps(state.nextTempId, index -> ['${prefix}_${index}']);
 		state.nextTempId = allocated.index + 1;
 		return allocated.names[0];
 	}
 
+	/** Allocates collision-free receiver/companion binding names for an `UpdatedReceiverAndValue` effect. **/
 	static function allocateReceiverPairTemps(state:ReceiverLoweringState, shouldWriteBack:Bool,
 			receiverName:String):{updatedName:String, companionName:String} {
 		if (shouldWriteBack) {

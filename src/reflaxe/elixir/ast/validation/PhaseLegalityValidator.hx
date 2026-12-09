@@ -327,7 +327,7 @@ class PhaseLegalityValidator {
 							expectedLegality: "well-formed persistent EReceiverEffect payload",
 							actualSummary: occurrence.actualSummary + " (" + occurrence.malformedReason + ")",
 							producer: occurrence.producer,
-							remediation: "Populate receiver, operation, resultShape, valueProjection, and writeback at the builder before emitting EReceiverEffect."
+							remediation: "Populate receiver, operation, resultShape, valueProjection, writeback, and representation at the builder before emitting EReceiverEffect."
 						});
 						continue;
 					}

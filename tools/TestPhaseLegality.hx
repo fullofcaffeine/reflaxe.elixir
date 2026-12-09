@@ -398,7 +398,8 @@ class TestPhaseLegality {
 		}
 
 		// 3b. Request-local collision-aware temp allocation, deterministic repeat lowering, and
-		// throw/raise/pin/receive-timeout positions leave zero surviving EReceiverEffect markers.
+		// throw/raise/pin/use/receive-timeout positions leave zero surviving EReceiverEffect markers
+		// and hoist preludes before the enclosing expression.
 		var pairEffect = makeAST(EReceiverEffect({
 			receiver: {varId: 7, name: "items"},
 			operation: makeAST(ETuple([makeAST(EVar("items"), pos), makeAST(EInteger(1), pos)]), pos),
@@ -413,6 +414,7 @@ class TestPhaseLegality {
 			makeAST(EThrow(pairEffect), pos),
 			makeAST(ERaise(pairEffect, pairEffect), pos),
 			makeAST(EPin(pairEffect), pos),
+			makeAST(EUse("SampleMod", [pairEffect]), pos),
 			makeAST(EReceive([], {
 				timeout: pairEffect,
 				body: makeAST(ENil, pos)
@@ -422,7 +424,7 @@ class TestPhaseLegality {
 			new PassContext("CollisionSample", collisionTree));
 		var loweredSecond = ReceiverEffectLoweringTransforms.pass(collisionTree, false, SemanticLegality.OWNER_RECEIVER_EFFECT, "bootstrap",
 			new PassContext("CollisionSample", collisionTree));
-		assertEquals(0, PhaseLegalityValidator.countReceiverEffects(loweredFirst), "throw/raise/pin/receive-timeout lowering leaves zero markers");
+		assertEquals(0, PhaseLegalityValidator.countReceiverEffects(loweredFirst), "throw/raise/pin/use/receive-timeout lowering leaves zero markers");
 		assertEquals(reflaxe.elixir.ast.ElixirASTStructuralDigest.digest(loweredFirst), reflaxe.elixir.ast.ElixirASTStructuralDigest.digest(loweredSecond),
 			"request-local lowering is deterministic across repeated invocations");
 		var firstCtxAfter = new PassContext("CollisionSample", loweredFirst);
@@ -430,9 +432,18 @@ class TestPhaseLegality {
 		PhaseLegalityValidator.assertNoReceiverEffects(firstCtxAfter, false);
 		var loweredPrinted = reflaxe.elixir.ast.ElixirASTPrinter.printAST(loweredFirst);
 		assertContains(loweredPrinted, "reflaxe_receiver_value_1", "collision-aware allocator skips existing reflaxe_receiver_value_0");
+		assertEquals(1, loweredPrinted.split("reflaxe_receiver_value_0").length - 1,
+			"existing reflaxe_receiver_value_0 binding is never rebound or shadowed by lowering");
+		assertTrue(loweredPrinted.indexOf("reflaxe_receiver_value_1") < loweredPrinted.indexOf("throw("), "throw prelude evaluates before throw expression");
+		assertTrue(loweredPrinted.indexOf("reflaxe_receiver_value_2") < loweredPrinted.indexOf("raise "), "raise prelude evaluates before raise expression");
+		assertTrue(loweredPrinted.indexOf("reflaxe_receiver_value_4") < loweredPrinted.indexOf("^reflaxe_receiver_value_4"),
+			"pin prelude evaluates before pinned expression");
+		assertTrue(loweredPrinted.indexOf("reflaxe_receiver_value_5") < loweredPrinted.indexOf("use SampleMod"), "use prelude evaluates before use expression");
+		assertTrue(loweredPrinted.indexOf("reflaxe_receiver_value_6") < loweredPrinted.indexOf("after"),
+			"receive timeout prelude evaluates before receive after clause");
 		var traceLine = PhaseLegalityValidator.formatReceiverEffectTrace("CollisionSample", "builder", "ElixirASTBuilder", "builder", collisionTree);
-		assertContains(traceLine, "count=5", "receiver trace counts all markers");
-		assertContains(traceLine, "TestPhaseLegality.pairEffect=5", "receiver trace attributes producers");
+		assertContains(traceLine, "count=6", "receiver trace counts all markers");
+		assertContains(traceLine, "TestPhaseLegality.pairEffect=6", "receiver trace attributes producers");
 
 		// 4. CallExprBuilder.unwrapDef preserves inner RawAuthority and does not forge ExplicitUserInjection.
 		var debtRaw = makeRawAST("legacy_expr()", MigrationDebt("LegacyProducer", "haxe.elixir.codex-75i.4"), pos);

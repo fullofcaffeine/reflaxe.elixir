@@ -1856,41 +1856,46 @@ class ElixirASTBuilder {
 								setterCall != null ? setterCall.def : updatedValue.def;
 							}
 						} else {
-							var built = buildFromTypedExpr(e, currentContext);
-							var targetVar:Null<String> = switch (built != null ? built.def : null) {
-								case EVar(n): n;
-								default: null;
-							};
-							if (targetVar != null) {
-								if (postFix) {
-									// Postfix returns the old value, but the variable still needs to
-									// be rebound in the caller scope before later expressions run.
-									var updatedValue = NumericOpBuilder.buildIncrementValue(arithmeticOp, makeAST(EVar(targetVar)), one, e);
-									buildSameScopeRebindValue(targetVar, updatedValue, makeAST(EVar(targetVar))).def;
-								} else {
-									var updatedValue = NumericOpBuilder.buildIncrementValue(arithmeticOp, makeAST(EVar(targetVar)), one, e);
-									buildSameScopeRebindUpdatedBinding(targetVar, updatedValue).def;
-								}
+							var arrayIndexUnop = AssignmentBuilder.tryBuildArrayIndexUnop(arithmeticOp, postFix, e, currentContext);
+							if (arrayIndexUnop != null) {
+								arrayIndexUnop;
 							} else {
-								switch (built != null ? built.def : null) {
-									case EField(receiver, fieldName):
-										switch (receiver.def) {
-											case EVar(receiverName):
-												var currentField = makeAST(EField(receiver, fieldName));
-												var updatedField = NumericOpBuilder.buildIncrementValue(arithmeticOp, currentField, one, e);
-												var updatedReceiver = makeAST(EStructUpdate(receiver, [{key: fieldName, value: updatedField}]));
-												if (postFix) {
-													buildSameScopeRebindValue(receiverName, updatedReceiver, currentField).def;
-												} else {
-													buildSameScopeRebindValue(receiverName, updatedReceiver, updatedField).def;
-												}
-											default:
-												// Fallback: compute the arithmetic value when we can't safely rebind.
-												NumericOpBuilder.buildIncrementValue(arithmeticOp, built, one, e).def;
-										}
-									default:
-										// Fallback: compute the arithmetic value when we can't safely rebind.
-										NumericOpBuilder.buildIncrementValue(arithmeticOp, built, one, e).def;
+								var built = buildFromTypedExpr(e, currentContext);
+								var targetVar:Null<String> = switch (built != null ? built.def : null) {
+									case EVar(n): n;
+									default: null;
+								};
+								if (targetVar != null) {
+									if (postFix) {
+										// Postfix returns the old value, but the variable still needs to
+										// be rebound in the caller scope before later expressions run.
+										var updatedValue = NumericOpBuilder.buildIncrementValue(arithmeticOp, makeAST(EVar(targetVar)), one, e);
+										buildSameScopeRebindValue(targetVar, updatedValue, makeAST(EVar(targetVar))).def;
+									} else {
+										var updatedValue = NumericOpBuilder.buildIncrementValue(arithmeticOp, makeAST(EVar(targetVar)), one, e);
+										buildSameScopeRebindUpdatedBinding(targetVar, updatedValue).def;
+									}
+								} else {
+									switch (built != null ? built.def : null) {
+										case EField(receiver, fieldName):
+											switch (receiver.def) {
+												case EVar(receiverName):
+													var currentField = makeAST(EField(receiver, fieldName));
+													var updatedField = NumericOpBuilder.buildIncrementValue(arithmeticOp, currentField, one, e);
+													var updatedReceiver = makeAST(EStructUpdate(receiver, [{key: fieldName, value: updatedField}]));
+													if (postFix) {
+														buildSameScopeRebindValue(receiverName, updatedReceiver, currentField).def;
+													} else {
+														buildSameScopeRebindValue(receiverName, updatedReceiver, updatedField).def;
+													}
+												default:
+													// Fallback: compute the arithmetic value when we can't safely rebind.
+													NumericOpBuilder.buildIncrementValue(arithmeticOp, built, one, e).def;
+											}
+										default:
+											// Fallback: compute the arithmetic value when we can't safely rebind.
+											NumericOpBuilder.buildIncrementValue(arithmeticOp, built, one, e).def;
+									}
 								}
 							}
 						}
