@@ -55,6 +55,11 @@ class PassTempAllocator {
 			used.set(name, true);
 	}
 
+	/** Report whether `name` is already reserved or allocated in this request. */
+	public function isReserved(name:String):Bool {
+		return name != null && name.length > 0 && used.exists(name);
+	}
+
 	/** Allocate the first deterministic, non-reserved name for `base`. */
 	public function allocate(base:String):String {
 		if (base == null || base.length == 0)
@@ -173,6 +178,37 @@ class PassContext {
 	public function allocateTemp(base:String):String {
 		ensureTempInventory();
 		return temps.allocate(base);
+	}
+
+	/**
+	 * Allocate the lowest non-negative index `>= startIndex` for which every name
+	 * produced by `candidates(index)` is unused in this request's AST and
+	 * previously allocated temporaries, reserve all chosen names, and return
+	 * `{index, names}`.
+	 */
+	public function allocateIndexedTemps(startIndex:Int, candidates:Int->Array<String>):{index:Int, names:Array<String>} {
+		ensureTempInventory();
+		var idx = startIndex < 0 ? 0 : startIndex;
+		while (true) {
+			var names = candidates(idx);
+			if (names == null || names.length == 0)
+				throw "Indexed temporary candidates must not be empty";
+			var collides = false;
+			for (name in names) {
+				if (name == null || name.length == 0)
+					throw "Temporary name candidates must not be empty";
+				if (temps.isReserved(name)) {
+					collides = true;
+					break;
+				}
+			}
+			if (!collides) {
+				for (name in names)
+					temps.reserve(name);
+				return {index: idx, names: names};
+			}
+			idx++;
+		}
 	}
 
 	/**

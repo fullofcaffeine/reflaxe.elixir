@@ -1,6 +1,6 @@
 # Structural Elixir AST and focused semantic plans
 
-Status: active implementation contract; regression, traversal, strict pass-order, transparent-group, request-local context, and phase-legality foundations complete
+Status: active implementation contract; regression, traversal, strict pass-order, transparent-group, request-local context, phase-legality, and persistent receiver-effect foundations complete
 
 External source: [GitHub issue #38](https://github.com/fullofcaffeine/reflaxe.elixir/issues/38)
 
@@ -34,7 +34,7 @@ infrastructure without re-planning that work.
 | `haxe.elixir.codex-75i` | Strengthen semantic plans and structural AST boundaries | P1, open |
 | `haxe.elixir.codex-75i.1` | Freeze architecture-refactor regression baselines | P1, complete |
 | `haxe.elixir.codex-75i.2` | Keep Elixir string interpolation structural through printing | P2, open |
-| `haxe.elixir.codex-75i.3` | Complete the persistent receiver-effect semantic plan | P1, open |
+| `haxe.elixir.codex-75i.3` | Complete the persistent receiver-effect semantic plan | P1, complete |
 | `haxe.elixir.codex-75i.4` | Establish phase legality and raw/runtime-intent contracts | P1, complete |
 | `haxe.elixir.codex-75i.5` | Extract proven semantic owners from the mega-transformer | P2, open |
 | `haxe.elixir.codex-75i.6` | Centralize exhaustive ElixirAST child and pattern traversal | P1, complete |
@@ -141,11 +141,21 @@ migration debt stays attributed and report-only until its owning structural slic
 
 ## Slice 5: persistent receiver-effect plan
 
-Instrument every producer and consumer before moving ownership. The marker stores only irrecoverable
-variants: receiver identity/representation, structural operation, result projection, writeback, and
-source attribution. Evaluation order and ordinary failure are owner invariants unless a demonstrated
-variant needs data; branch/join state belongs in scoped lowering context. Run one owner once, require
-zero reintroduction, and remove the final lowering/reducer replay only with byte/runtime evidence.
+Persistent receiver effects (`EReceiverEffect`) now have one named lowering owner
+(`ReceiverEffectLowering`) running once in `"bootstrap"` on the request-local `PassContext`. Every
+builder producer attaches explicit `Persistent` representation and producer attribution through
+`makePersistentReceiverEffect`, `ReceiverEffectLoweringTransforms` allocates collision-aware
+temporaries via `PassContext.allocateIndexedTemps` (no static temp counter) and lowers all
+expression contexts including `throw`/`raise`/`pin`/`use`/`receive` timeout, and
+`PhaseLegalityValidator.assertNoReceiverEffects` enforces zero surviving markers immediately after
+the owner (while pre-printer catches any late post-owner reintroduction in default builds,
+`-D reflaxe_elixir_validate_legality` narrows it to the phase boundary where it first appears, and
+`-D reflaxe_elixir_receiver_effect_report=<path>` or the marker's `producer=` identifies the exact
+reintroducing pass). The historical
+`ReceiverEffectLowering_Final` and `ReduceWhileAccumulator_Final` replays are removed after full
+snapshot byte-parity and BEAM runtime verification. Managed receivers remain categorically forbidden
+in `EReceiverEffect`, and ambiguous `Dynamic`, non-lvalue `Array`, or unsupported nested/deep-field
+`Array` indexed writes (`=`, `<op>=`, and `++`/`--`) fail closed at the builder boundary.
 
 ## Slice 6: printer-independent result flow
 

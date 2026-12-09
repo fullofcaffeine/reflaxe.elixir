@@ -137,6 +137,7 @@ typedef ReceiverEffectData = {
 	var valueProjection:ReceiverValueProjection;
 	var writeback:ReceiverWriteback;
 	@:optional var representation:ReceiverRepresentation;
+	@:optional var producer:String;
 }
 
 // ============================================================================
@@ -1179,6 +1180,27 @@ function makeRawAST(code:String, authority:RawAuthority, ?pos:Position, ?baseMet
 	var meta:ElixirMetadata = baseMeta != null ? Reflect.copy(baseMeta) : emptyMetadata();
 	meta.rawAuthority = sourceSite != null ? {authority: authority, sourceSite: sourceSite} : {authority: authority};
 	return makeASTWithMeta(ERaw(code), meta, pos);
+}
+
+/**
+ * Create a validated persistent `EReceiverEffect` node carrying explicit
+ * `Persistent` representation and builder producer attribution.
+ */
+function makePersistentReceiverEffect(receiver:ReceiverLValue, operation:ElixirAST, resultShape:ReceiverResultShape, valueProjection:ReceiverValueProjection,
+		writeback:ReceiverWriteback, producer:String, ?pos:Position, ?baseMeta:ElixirMetadata):ElixirAST {
+	var effect:ReceiverEffectData = {
+		receiver: receiver,
+		operation: operation,
+		resultShape: resultShape,
+		valueProjection: valueProjection,
+		writeback: writeback,
+		representation: Persistent,
+		producer: producer
+	};
+	var payloadError = reflaxe.elixir.ast.SemanticLegality.checkReceiverEffectPayload(effect);
+	if (payloadError != null)
+		throw 'Invalid persistent EReceiverEffect from $producer: $payloadError';
+	return baseMeta != null ? makeASTWithMeta(EReceiverEffect(effect), baseMeta, pos) : makeAST(EReceiverEffect(effect), pos);
 }
 
 /**

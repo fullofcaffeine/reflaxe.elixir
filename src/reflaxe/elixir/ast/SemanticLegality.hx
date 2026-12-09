@@ -95,8 +95,7 @@ typedef RawAuthorityClassification = {
 class SemanticLegality {
 	public static inline final PHASE_BUILDER = "builder";
 	public static inline final PHASE_PRE_PRINTER = "pre-printer";
-	public static inline final OWNER_RECEIVER_EFFECT_INITIAL = "ReceiverEffectLowering_Initial";
-	public static inline final OWNER_RECEIVER_EFFECT_FINAL = "ReceiverEffectLowering_Final";
+	public static inline final OWNER_RECEIVER_EFFECT = "ReceiverEffectLowering";
 	public static inline final OWNER_MANAGED_OPERATION = "ManagedOperationLowering";
 	public static inline final OWNER_RAW_AUTHORITY = "ExplicitRawAuthorityBoundary";
 	public static inline final OWNER_STRING_INTERPOLATION = "StringInterpolationPass";
@@ -128,10 +127,10 @@ class SemanticLegality {
 				title: "Persistent receiver effect",
 				constructionDomain: "builder",
 				firstPhase: PHASE_BUILDER,
-				lastPhase: "absolute-final",
-				owner: OWNER_RECEIVER_EFFECT_FINAL,
+				lastPhase: "bootstrap",
+				owner: OWNER_RECEIVER_EFFECT,
 				postOwnerDisposition: HardError,
-				dynamicPredicateSummary: "requires complete receiver/operation payload and persistent representation (never managed)"
+				dynamicPredicateSummary: "requires complete receiver/operation payload, explicit persistent representation (never managed), and zero surviving or reintroduced markers after ReceiverEffectLowering in bootstrap"
 			},
 			{
 				id: ManagedOperation,
@@ -290,6 +289,8 @@ class SemanticLegality {
 			return "EReceiverEffect is missing valueProjection";
 		if (effect.writeback == null)
 			return "EReceiverEffect is missing writeback policy";
+		if (effect.representation == null)
+			return "EReceiverEffect is missing explicit receiver representation";
 		if (effect.writeback != Never && (effect.receiver.name == null || effect.receiver.name.trim().length == 0))
 			return "EReceiverEffect with writeback requires a non-empty receiver name";
 		return null;

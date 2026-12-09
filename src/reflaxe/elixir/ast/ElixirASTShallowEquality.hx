@@ -231,7 +231,8 @@ class ElixirASTShallowEquality {
 							&& effect.resultShape == otherEffect.resultShape
 							&& effect.valueProjection == otherEffect.valueProjection
 							&& effect.writeback == otherEffect.writeback
-							&& effect.representation == otherEffect.representation);
+							&& effect.representation == otherEffect.representation
+							&& effect.producer == otherEffect.producer);
 					default: false;
 				}
 			case EAtom(value): switch (right) {

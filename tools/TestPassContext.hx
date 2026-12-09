@@ -51,6 +51,22 @@ class TestPassContext {
 		var reordered = new PassTempAllocator(["temp_2", "temp"]);
 		assertEquals("temp_3", reordered.allocate("temp"), "reservation order does not affect allocation");
 
+		// Collision-aware indexed group allocation skips any index where any candidate is already bound.
+		var indexedAst = makeAST(EBlock([
+			makeAST(EMatch(PVar("reflaxe_receiver_value_0"), makeAST(EInteger(0)))),
+			makeAST(EMatch(PVar("reflaxe_receiver_updated_1"), makeAST(EInteger(1))))
+		]));
+		var indexedA = new PassContext("IndexedSample", indexedAst);
+		var indexedB = new PassContext("IndexedSample", indexedAst);
+		var groupA = indexedA.allocateIndexedTemps(0, i -> ['reflaxe_receiver_updated_${i}', 'reflaxe_receiver_value_${i}']);
+		var groupB = indexedB.allocateIndexedTemps(0, i -> ['reflaxe_receiver_updated_${i}', 'reflaxe_receiver_value_${i}']);
+		assertEquals(2, groupA.index, "indexed allocator skips partially collided candidate indexes");
+		assertEquals("reflaxe_receiver_updated_2", groupA.names[0], "first group member matches skipped index");
+		assertEquals("reflaxe_receiver_value_2", groupA.names[1], "second group member matches skipped index");
+		assertEquals(groupA.index, groupB.index, "independent PassContext requests allocate identical indexed groups");
+		var nextGroup = indexedA.allocateIndexedTemps(0, i -> ['reflaxe_receiver_updated_${i}', 'reflaxe_receiver_value_${i}']);
+		assertEquals(3, nextGroup.index, "subsequent indexed allocation reserves previously allocated group");
+
 		first.beginPass("sample-pass", "core", PassScope.Core);
 		first.addDiagnostic("sample diagnostic");
 		assertEquals(1, first.diagnostics.length, "diagnostics stay on their request");
@@ -171,7 +187,9 @@ class TestPassContext {
 			operation: makeAST(EVar(operationName)),
 			resultShape: UpdatedReceiver,
 			valueProjection: ReceiverValue,
-			writeback: Always
+			writeback: Always,
+			representation: Persistent,
+			producer: "TestPassContext"
 		}));
 	}
 

@@ -1,8 +1,8 @@
 # Structural Elixir AST and focused semantic plans
 
 Status: **accepted direction for staged 1.x work; exhaustive traversal, strict transparent registry,
-request-local analysis, and phase legality are implemented, while later semantic/runtime slices
-remain gated**
+request-local analysis, phase legality, and single-owner persistent receiver effects are implemented,
+while later semantic/runtime slices remain gated**
 
 Planning issue: [GitHub issue #38](https://github.com/fullofcaffeine/reflaxe.elixir/issues/38)
 
@@ -172,12 +172,17 @@ traversal exposed one real anonymous-function scope omission in
 `ClauseUndefinedRefRewrite`, which is fixed at that pass and covered by the ordinary-Haxe
 `core/maps` reducer regression.
 
-The registry and runner portions have also moved forward. Registry failures are fail-closed, the
-frozen order is enforced, and the seven historical `Bundle*` headings are now transparent groups.
-Their 578 child passes execute in the single outer runner, so timing, AST snapshots, and result
-diagnostics identify the exact child. Default-grouped and direct-granular fixture builds are compared
-byte-for-byte. The other bullets remain reviewed debt, not claims that every later architecture
-slice has shipped.
+The registry, runner, and persistent receiver-effect portions have also moved forward. Registry
+failures are fail-closed, the frozen order is enforced, and the seven historical `Bundle*` headings
+are now transparent groups whose 578 child passes execute in the single outer runner. Persistent
+`EReceiverEffect` lowering now runs once under `ReceiverEffectLowering` in `"bootstrap"` using the
+request-local collision-aware temp allocator (`PassContext.allocateIndexedTemps`), enforces zero
+surviving markers immediately after the owner (with `assertPrePrinterLegal` catching late post-owner
+reintroduction in default builds, `-D reflaxe_elixir_validate_legality` narrowing it to the phase
+boundary where it first appears, and `-D reflaxe_elixir_receiver_effect_report=<path>` or the
+marker's `producer=` label identifying the exact reintroducing pass), and no longer runs the historical
+`ReceiverEffectLowering_Final` or `ReduceWhileAccumulator_Final` replays. The other bullets remain
+reviewed debt, not claims that every later architecture slice has shipped.
 
 The existing generated pass inventory freezes pass order and count. Each implementation slice adds
 a focused Haxe-authored contract test for the invariant it introduces, while source-level snapshots,
@@ -473,9 +478,9 @@ A mechanical move that leaves ownership or side tables ambiguous does not satisf
 
 ## Staged implementation and rollback
 
-Stages 1–5 below are delivered (including request-local pass context, conservative analysis
-invalidation, phase legality contracts, and typed raw-authority attribution). Later stages remain
-plans and must retain their own regression gate.
+Stages 1–6 below are delivered (including request-local pass context, conservative analysis
+invalidation, phase legality contracts, typed raw-authority attribution, and single-owner persistent
+receiver-effect lowering). Later stages remain plans and must retain their own regression gate.
 
 1. Freeze the existing generated-output, result, pass-order/scope, runtime, package, and determinism
    baselines; record reviewed architecture debt in this decision without creating a parallel audit
