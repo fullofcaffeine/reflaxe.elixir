@@ -199,18 +199,22 @@ class TestStdlibWarningTransforms {
 		}
 	}
 
-	/** Ordinary blocks preserve numeric returns; legacy do-block printing still drops bare sentinels. */
+	/** Both ordinary blocks and do-blocks preserve numeric returns independent of printing. */
 	static function testNumericResultBlockKinds():Void {
 		for (value in [0, 1]) {
 			var tail = makeAST(EInteger(value));
 			tail.metadata.sourceExpr = Context.typeExpr(macro $v{value});
 			for (isDo in [false, true]) {
 				var statements = [makeAST(ECall(null, "observe", [])), tail];
-				var definition = makeAST(EDef("probe", [], null, makeAST(isDo ? EDo(statements) : EBlock(statements))));
+				var sequence = makeAST(isDo ? EDo(statements) : EBlock(statements));
+				var printed = ElixirASTPrinter.printAST(sequence);
+				if (printed.indexOf(Std.string(value)) < 0)
+					fail("Printer must preserve numeric tail in both block and do-block sequences.");
+				var definition = makeAST(EDef("probe", [], null, sequence));
 				definition.metadata.functionResultContract = Value;
 				var state = reflaxe.elixir.ast.validation.FunctionResultInvariant.capture(definition, "Probe").get("Probe.probe/0");
-				if (state == null || (state.problem != null) != isDo)
-					fail("Result validation must distinguish preserved block tails from discarded do-block tails.");
+				if (state == null || state.problem != null)
+					fail("Result validation must accept preserved numeric tails in both blocks and do-blocks.");
 			}
 		}
 	}

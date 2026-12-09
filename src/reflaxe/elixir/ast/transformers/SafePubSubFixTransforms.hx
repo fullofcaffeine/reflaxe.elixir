@@ -52,8 +52,14 @@ class SafePubSubFixTransforms {
 							case PVar(n) if (n == "_msg"): pargs[i] = PVar("msg");
 							default:
 						}
-					// Replace body with explicit ERaw expression to avoid late regressions
-					var expr = makeAST(ERaw("not Kernel.is_nil(msg) and Map.has_key?(msg, \"type\") and not Kernel.is_nil(Map.get(msg, \"type\"))"));
+					// Replace body with structural ElixirAST rather than unattributed ERaw
+					var msgVar = makeAST(EVar("msg"));
+					var notNilMsg = makeAST(EUnary(Not, makeAST(ERemoteCall(makeAST(EVar("Kernel")), "is_nil", [msgVar]))));
+					var hasTypeKey = makeAST(ERemoteCall(makeAST(EVar("Map")), "has_key?", [makeAST(EVar("msg")), makeAST(EString("type"))]));
+					var typeNotNil = makeAST(EUnary(Not, makeAST(ERemoteCall(makeAST(EVar("Kernel")), "is_nil", [
+						makeAST(ERemoteCall(makeAST(EVar("Map")), "get", [makeAST(EVar("msg")), makeAST(EString("type"))]))
+					]))));
+					var expr = makeAST(EBinary(And, makeAST(EBinary(And, notNilMsg, hasTypeKey)), typeNotNil));
 					makeASTWithMeta(EDef(fname, pargs, guards, expr), x.metadata, x.pos);
 				case EDefp(fname2, args2, guards2, body2) if (fname2 == "is_valid_message"):
 					var newArgs2 = args2.copy();

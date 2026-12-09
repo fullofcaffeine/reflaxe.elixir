@@ -244,7 +244,7 @@ class InlineUnderscoreTempUsedOnceTransforms {
 					#if debug_inline_underscore
 					#end
 					if (newCode != code) {
-						makeAST(ERaw(newCode));
+						makeASTWithMeta(ERaw(newCode), n.metadata, n.pos);
 					} else {
 						n;
 					}

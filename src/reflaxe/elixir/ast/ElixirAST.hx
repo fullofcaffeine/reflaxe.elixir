@@ -107,22 +107,31 @@ enum RawAuthority {
 	InvalidOrdinaryLowering(producer:String, reason:String);
 }
 
+/** Whether an opaque `ERaw` node is declared as a value-producing expression or statement-only effect. */
+enum abstract RawResultRole(String) from String to String {
+	var Expression = "expression";
+	var Statement = "statement";
+}
+
 /** Typed metadata record linking an `ERaw` node to its declared producer authority. */
 typedef RawAuthorityInfo = {
 	final authority:RawAuthority;
 	@:optional final sourceSite:String;
+	@:optional final resultRole:RawResultRole;
 }
 
 /**
- * Source-level return contract retained on authored function definitions.
+ * Return contract retained on authored and compiler-synthesized function definitions.
  *
  * The contract is compiler metadata only; it is never emitted to Elixir. It
- * lets opt-in phase validation distinguish Haxe Void functions from functions
- * whose target body must keep a value-producing tail expression.
+ * lets phase validation distinguish value-returning definitions (`Value`) from
+ * statement-only (`Void`) and intentionally unchecked (`Unchecked`) definitions
+ * without inferring validity from printer behavior.
  */
 enum abstract FunctionResultContract(String) from String to String {
 	var Value = "value";
 	var Void = "void";
+	var Unchecked = "unchecked";
 }
 
 typedef ReceiverLValue = {
@@ -1176,9 +1185,14 @@ inline function makeASTWithMeta(def:ElixirASTDef, meta:ElixirMetadata, ?pos:Posi
  *
  * Copies `baseMeta` when provided so callers do not mutate shared metadata records.
  */
-function makeRawAST(code:String, authority:RawAuthority, ?pos:Position, ?baseMeta:ElixirMetadata, ?sourceSite:String):ElixirAST {
+function makeRawAST(code:String, authority:RawAuthority, ?pos:Position, ?baseMeta:ElixirMetadata, ?sourceSite:String, ?resultRole:RawResultRole):ElixirAST {
 	var meta:ElixirMetadata = baseMeta != null ? Reflect.copy(baseMeta) : emptyMetadata();
-	meta.rawAuthority = sourceSite != null ? {authority: authority, sourceSite: sourceSite} : {authority: authority};
+	var info:RawAuthorityInfo = {authority: authority};
+	if (sourceSite != null)
+		info = {authority: authority, sourceSite: sourceSite};
+	if (resultRole != null)
+		info = sourceSite != null ? {authority: authority, sourceSite: sourceSite, resultRole: resultRole} : {authority: authority, resultRole: resultRole};
+	meta.rawAuthority = info;
 	return makeASTWithMeta(ERaw(code), meta, pos);
 }
 

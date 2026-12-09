@@ -8,23 +8,23 @@ import reflaxe.elixir.ast.ElixirASTTransformer;
 using StringTools;
 
 /**
-	* DropStandaloneLiteralOneTransforms
-	*
-	* WHAT
-	* - Removes standalone integer literals (1 or 0) that appear as statements in
-	*   block/do contexts, which cause "code block contains unused literal" warnings.
-	*
-	* WHY
-	* - Some lowerings introduce bare numeric literals to keep shapes; they are
-	*   not needed in Elixir and trigger warnings-as-errors.
-	*
-	* HOW
-	* - In EBlock([...]) and EDo([...]) filter out EInteger(1|0) and EFloat(0.0)
-	*   when they appear as top-level statements (not within expressions).
-
-	*
-	* EXAMPLES
-	* - Covered by snapshot tests under `test/snapshot/**`.
+ * DropStandaloneLiteralOneTransforms
+ *
+ * WHAT
+ * - Removes non-final standalone numeric literals (1, 0, 0.0) that appear as unused
+ *   statements in EBlock, EDo, and EFn clause bodies, while preserving trailing numeric
+ *   expressions in value position.
+ *
+ * WHY
+ * - Some lowerings introduce bare non-final numeric literals to keep shapes; they are
+ *   unused in Elixir and trigger warnings-as-errors, while a final 0/1/0.0 is a real result.
+ *
+ * HOW
+ * - In EBlock([...]), EDo([...]), and EFn clause bodies (EBlock/EDo), filter out
+ *   EInteger(1|0), EFloat(0.0), and ERaw("1"|"0") only when `!isLast`.
+ *
+ * EXAMPLES
+ * - Covered by snapshot tests under `test/snapshot/**` and `tools/TestFunctionResultInvariant.hx`.
  */
 class DropStandaloneLiteralOneTransforms {
 	public static function dropPass(ast:ElixirAST):ElixirAST {
@@ -68,14 +68,30 @@ class DropStandaloneLiteralOneTransforms {
 						switch (b.def) {
 							case EBlock(stmts3):
 								var out3:Array<ElixirAST> = [];
-								for (s in stmts3)
+								for (i in 0...stmts3.length) {
+									var s = stmts3[i];
+									var isLast = (i == stmts3.length - 1);
 									switch (s.def) {
-										case EInteger(v3) if (v3 == 1 || v3 == 0):
-										case EFloat(f3) if (f3 == 0.0):
-										case ERaw(code3) if (code3.trim() == "1" || code3.trim() == "0"):
+										case EInteger(v3) if ((v3 == 1 || v3 == 0) && !isLast):
+										case EFloat(f3) if (f3 == 0.0 && !isLast):
+										case ERaw(code3) if ((code3.trim() == "1" || code3.trim() == "0") && !isLast):
 										default: out3.push(s);
 									}
+								}
 								newClauses.push({args: cl.args, guard: cl.guard, body: makeASTWithMeta(EBlock(out3), b.metadata, b.pos)});
+							case EDo(doStmts):
+								var fnDoOut:Array<ElixirAST> = [];
+								for (i in 0...doStmts.length) {
+									var fnDoStmt = doStmts[i];
+									var isLastFnDoStmt = (i == doStmts.length - 1);
+									switch (fnDoStmt.def) {
+										case EInteger(intVal) if ((intVal == 1 || intVal == 0) && !isLastFnDoStmt):
+										case EFloat(floatVal) if (floatVal == 0.0 && !isLastFnDoStmt):
+										case ERaw(rawCode) if ((rawCode.trim() == "1" || rawCode.trim() == "0") && !isLastFnDoStmt):
+										default: fnDoOut.push(fnDoStmt);
+									}
+								}
+								newClauses.push({args: cl.args, guard: cl.guard, body: makeASTWithMeta(EDo(fnDoOut), b.metadata, b.pos)});
 							default:
 								newClauses.push(cl);
 						}

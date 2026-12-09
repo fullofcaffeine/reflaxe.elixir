@@ -2519,7 +2519,8 @@ class ElixirCompiler extends GenericCompiler<reflaxe.elixir.ast.ElixirAST, // Co
 					]))
 				]));
 
-				fields.push(ast(EDefp("__haxe_static_get__", [getKeyPat, getInitPat], null, getBody)));
+				fields.push(attachSynthesizedResultContract(ast(EDefp("__haxe_static_get__", [getKeyPat, getInitPat], null, getBody)),
+					FunctionResultContract.Value, true));
 
 				// __haxe_static_put__(key, value)
 				var putKeyPat:EPattern = PVar("key");
@@ -2533,7 +2534,8 @@ class ElixirCompiler extends GenericCompiler<reflaxe.elixir.ast.ElixirAST, // Co
 					putValueVar
 				]));
 
-				fields.push(ast(EDefp("__haxe_static_put__", [putKeyPat, putValuePat], null, putBody)));
+				fields.push(attachSynthesizedResultContract(ast(EDefp("__haxe_static_put__", [putKeyPat, putValuePat], null, putBody)),
+					FunctionResultContract.Value, true));
 
 				// Per-static-var wrappers (public) for local + remote reads/writes:
 				// def var(), do: __haxe_static_get__(:var, <init>)
@@ -2541,10 +2543,10 @@ class ElixirCompiler extends GenericCompiler<reflaxe.elixir.ast.ElixirAST, // Co
 				for (sv in staticVars) {
 					var keyAtom = ast(EAtom(sv.name));
 					var getCall = ast(ECall(null, "__haxe_static_get__", [keyAtom, sv.init]));
-					fields.push(ast(EDef(sv.getterName, [], null, getCall)));
+					fields.push(attachSynthesizedResultContract(ast(EDef(sv.getterName, [], null, getCall)), FunctionResultContract.Value, true));
 
 					var setCall = ast(ECall(null, "__haxe_static_put__", [keyAtom, ast(EVar("value"))]));
-					fields.push(ast(EDef(sv.setterName, [PVar("value")], null, setCall)));
+					fields.push(attachSynthesizedResultContract(ast(EDef(sv.setterName, [PVar("value")], null, setCall)), FunctionResultContract.Value, true));
 				}
 			}
 		}
@@ -3659,8 +3661,10 @@ class ElixirCompiler extends GenericCompiler<reflaxe.elixir.ast.ElixirAST, // Co
 					var argPatterns:Array<reflaxe.elixir.ast.ElixirAST.EPattern> = [PVar("struct")];
 					var argVars:Array<reflaxe.elixir.ast.ElixirAST> = [reflaxe.elixir.ast.ElixirAST.makeAST(EVar("struct"))];
 
+					var delegatedRet:Null<Type> = null;
 					switch (haxe.macro.TypeTools.follow(field.type)) {
-						case TFun(fnArgs, _):
+						case TFun(fnArgs, retType):
+							delegatedRet = retType;
 							for (fnArg in fnArgs) {
 								var paramName = reflaxe.elixir.ast.NameUtils.toSafeElixirParameterName(fnArg.name);
 								argPatterns.push(PVar(paramName));
@@ -3674,7 +3678,10 @@ class ElixirCompiler extends GenericCompiler<reflaxe.elixir.ast.ElixirAST, // Co
 					var parentCall = reflaxe.elixir.ast.ElixirAST.makeAST(ERemoteCall(reflaxe.elixir.ast.ElixirAST.makeAST(EVar(parentModuleName)),
 						elixirName, argVars));
 
-					fields.push(reflaxe.elixir.ast.ElixirAST.makeAST(EDef(elixirName, argPatterns, null, parentCall)));
+					var delegatedContract = (delegatedRet != null && delegatedRet.isVoid()) ? FunctionResultContract.Void : FunctionResultContract.Value;
+					var delegatedMayBeNil = delegatedRet != null ? functionResultMayBeNil(delegatedRet) : true;
+					fields.push(attachSynthesizedResultContract(reflaxe.elixir.ast.ElixirAST.makeAST(EDef(elixirName, argPatterns, null, parentCall)),
+						delegatedContract, delegatedMayBeNil));
 					existingFunctionNames.set(elixirName, true);
 				}
 			}
@@ -4118,7 +4125,7 @@ class ElixirCompiler extends GenericCompiler<reflaxe.elixir.ast.ElixirAST, // Co
 			}
 
 			var funcDef = ElixirASTDef.EDef(funcName, args, null, returnValue);
-			functions.push(reflaxe.elixir.ast.ElixirAST.makeAST(funcDef));
+			functions.push(attachSynthesizedResultContract(reflaxe.elixir.ast.ElixirAST.makeAST(funcDef), FunctionResultContract.Value, false));
 		}
 
 		appendEnumMetadataFunctions(functions, moduleName, enumConstructorMetadata(enumType, options));
@@ -4206,19 +4213,40 @@ class ElixirCompiler extends GenericCompiler<reflaxe.elixir.ast.ElixirAST, // Co
 		return infos;
 	}
 
+	static function attachSynthesizedResultContract(node:reflaxe.elixir.ast.ElixirAST, contract:FunctionResultContract,
+			mayBeNil:Bool):reflaxe.elixir.ast.ElixirAST {
+		if (node == null)
+			return node;
+		if (node.metadata == null)
+			node.metadata = {};
+		node.metadata.functionResultContract = contract;
+		#if reflaxe_elixir_validate_results
+		node.metadata.functionResultMayBeNil = mayBeNil;
+		#end
+		return node;
+	}
+
 	function appendEnumMetadataFunctions(functions:Array<reflaxe.elixir.ast.ElixirAST>, moduleName:String, infos:Array<EnumConstructorMeta>):Void {
 		var ast = reflaxe.elixir.ast.ElixirAST.makeAST;
 		var enumRaw = (code:String) -> reflaxe.elixir.ast.ElixirAST.makeRawAST(code,
 			reflaxe.elixir.ast.ElixirAST.RawAuthority.MigrationDebt("ElixirCompiler.enumMetadataFunctions", "haxe.elixir.codex-75i.4"));
-		functions.push(ast(EDef("__haxe_enum_constructs__", [], null, ast(EList([for (info in infos) ast(EString(info.name))])))));
-		functions.push(ast(EDef("__haxe_enum_index__", [EPattern.PVar("value")], null, enumRaw(enumIndexBody(infos, moduleName)))));
-		functions.push(ast(EDef("__haxe_enum_constructor__", [EPattern.PVar("value")], null, enumRaw(enumConstructorBody(infos, moduleName)))));
-		functions.push(ast(EDef("__haxe_enum_create_by_name__", [EPattern.PVar("constructor"), EPattern.PVar("params")], null,
-			enumRaw(enumCreateByNameBody(infos, moduleName)))));
-		functions.push(ast(EDef("__haxe_enum_create_by_index__", [EPattern.PVar("index"), EPattern.PVar("params")], null,
-			enumRaw(enumCreateByIndexBody(infos, moduleName)))));
-		functions.push(ast(EDef("__haxe_enum_all__", [], null, enumRaw(enumAllBody(infos)))));
-		functions.push(ast(EDef("__haxe_enum_eq__", [EPattern.PVar("left"), EPattern.PVar("right")], null, enumRaw(enumEqBody()))));
+		functions.push(attachSynthesizedResultContract(ast(EDef("__haxe_enum_constructs__", [], null,
+			ast(EList([for (info in infos) ast(EString(info.name))])))), FunctionResultContract.Value, false));
+		functions.push(attachSynthesizedResultContract(ast(EDef("__haxe_enum_index__", [EPattern.PVar("value")], null,
+			enumRaw(enumIndexBody(infos, moduleName)))), FunctionResultContract.Value, false));
+		functions.push(attachSynthesizedResultContract(ast(EDef("__haxe_enum_constructor__", [EPattern.PVar("value")], null,
+			enumRaw(enumConstructorBody(infos, moduleName)))),
+			FunctionResultContract.Value, false));
+		functions.push(attachSynthesizedResultContract(ast(EDef("__haxe_enum_create_by_name__", [EPattern.PVar("constructor"), EPattern.PVar("params")], null,
+			enumRaw(enumCreateByNameBody(infos, moduleName)))),
+			FunctionResultContract.Value, false));
+		functions.push(attachSynthesizedResultContract(ast(EDef("__haxe_enum_create_by_index__", [EPattern.PVar("index"), EPattern.PVar("params")], null,
+			enumRaw(enumCreateByIndexBody(infos, moduleName)))),
+			FunctionResultContract.Value, false));
+		functions.push(attachSynthesizedResultContract(ast(EDef("__haxe_enum_all__", [], null, enumRaw(enumAllBody(infos)))), FunctionResultContract.Value,
+			false));
+		functions.push(attachSynthesizedResultContract(ast(EDef("__haxe_enum_eq__", [EPattern.PVar("left"), EPattern.PVar("right")], null,
+			enumRaw(enumEqBody()))), FunctionResultContract.Value, false));
 	}
 
 	static function enumValuesVar():String {

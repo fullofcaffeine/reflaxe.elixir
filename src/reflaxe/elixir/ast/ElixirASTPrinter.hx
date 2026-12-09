@@ -888,23 +888,6 @@ class ElixirASTPrinter {
 				// This is used for null coalescing patterns that need to stay on one line
 				var keepInline = expr != null && expr.metadata != null && expr.metadata.keepInlineInAssignment == true;
 
-				// Normalize numeric-sentinel call assigns: `0 = call(...)` → `call(...)`
-				var isZeroPat = switch (pattern) {
-					case PLiteral({def: EInteger(v)}) if (v == 0): true;
-					default: false;
-				};
-				if (isZeroPat && expr != null) {
-					switch (expr.def) {
-						case ECall(_, _, _) | ERemoteCall(_, _, _): return print(expr, 0);
-						case EParen(inner):
-							switch (inner.def) {
-								case ECall(_, _, _) | ERemoteCall(_, _, _): return print(inner, 0);
-								default:
-							}
-						default:
-					}
-				}
-
 				switch (pattern) {
 					case PVar(name):
 						var rhsName = switch (expr != null ? expr.def : null) {
@@ -955,23 +938,6 @@ class ElixirASTPrinter {
 							}
 						}
 					default:
-				}
-
-				// Numeric-sentinel assignment normalization: `0 = call(...)` → print call only
-				var isZeroPat = switch (pattern) {
-					case PLiteral({def: EInteger(v)}) if (v == 0): true;
-					default: false;
-				};
-				if (isZeroPat && expr != null) {
-					switch (expr.def) {
-						case ECall(_, _, _) | ERemoteCall(_, _, _): return print(expr, 0);
-						case EParen(inner):
-							switch (inner.def) {
-								case ECall(_, _, _) | ERemoteCall(_, _, _): return print(inner, 0);
-								default:
-							}
-						default:
-					}
 				}
 
 				if (keepInline) {
@@ -1826,23 +1792,6 @@ class ElixirASTPrinter {
 				} else {
 					// De-duplication: collapse x = (x = expr) and x = x = expr
 					if (op == Match) {
-						// Normalize numeric-sentinel call assigns: `0 = call(...)` → `call(...)`
-						var isZeroLhs = switch (left.def) {
-							case EInteger(v) if (v == 0): true;
-							default: false;
-						};
-						if (isZeroLhs) {
-							switch (right.def) {
-								case ECall(_, _, _) | ERemoteCall(_, _, _):
-									return print(right, 0);
-								case EParen(innerP):
-									switch (innerP.def) {
-										case ECall(_, _, _) | ERemoteCall(_, _, _): return print(innerP, 0);
-										default:
-									}
-								default:
-							}
-						}
 						var leftStr0 = print(left, 0);
 						// Guard against blank/whitespace LHS; normalize to discard `_`
 						if (leftStr0 == null || StringTools.trim(leftStr0).length == 0)
@@ -2515,17 +2464,10 @@ class ElixirASTPrinter {
 				}
 
 			case EDo(body):
-				inline function isBareNumericSentinelInDo(e:ElixirAST):Bool {
-					return switch (e.def) {
-						case EInteger(v) if (v == 0 || v == 1): true;
-						case EFloat(f) if (f == 0.0): true;
-						case ERaw(code) if (code != null && (StringTools.trim(code) == '1' || StringTools.trim(code) == '0')): true;
-						default: false;
-					}
-				}
-				var bodyStmts = [for (e in body) if (!isBareNumericSentinelInDo(e)) e];
+				// AST cleanup owns unused non-final statements; the printer preserves
+				// every remaining statement, including numeric tails in value position.
 				'do\n' + [
-					for (expr in bodyStmts)
+					for (expr in body)
 						indentStr(indent + 1) + print(expr, indent + 1)
 				].join('\n') + '\n' + indentStr(indent) + 'end';
 
@@ -3631,14 +3573,6 @@ class ElixirASTPrinter {
 		if (arg == null)
 			return "";
 
-		inline function isNumericSentinel(n:ElixirAST):Bool {
-			return n != null && n.def != null && switch (n.def) {
-				case EInteger(v): v == 0 || v == 1;
-				case EFloat(f): f == 0.0;
-				default: false;
-			};
-		}
-
 		function astEq(a:ElixirAST, b:ElixirAST):Bool {
 			if (a == null || b == null)
 				return a == b;
@@ -3699,11 +3633,7 @@ class ElixirASTPrinter {
 				case EBlock(ss): ss;
 				default: null;
 			};
-			if (stmts == null)
-				return false;
-
-			var meaningful = [for (s in stmts) if (!isNumericSentinel(s)) s];
-			if (meaningful.length != 3)
+			if (stmts == null || stmts.length != 3)
 				return false;
 
 			var existedName:Null<String> = null;
@@ -3711,7 +3641,7 @@ class ElixirASTPrinter {
 			var keyExpr:Null<ElixirAST> = null;
 
 			// existed = Map.has_key?(m, key)
-			switch (meaningful[0].def) {
+			switch (stmts[0].def) {
 				case EMatch(PVar(existed), {def: ERemoteCall({def: EVar("Map")}, "has_key?", args0)}) if (args0 != null && args0.length == 2):
 					existedName = existed;
 					switch (args0[0].def) {
@@ -3724,7 +3654,7 @@ class ElixirASTPrinter {
 			}
 
 			// m = Map.delete(m, key)
-			switch (meaningful[1].def) {
+			switch (stmts[1].def) {
 				case EMatch(PVar(m2), {def: ERemoteCall({def: EVar("Map")}, "delete", args1)}) if (args1 != null && args1.length == 2):
 					if (mapVarName == null || m2 != mapVarName)
 						return false;
@@ -3739,7 +3669,7 @@ class ElixirASTPrinter {
 			}
 
 			// existed
-			return switch (meaningful[2].def) {
+			return switch (stmts[2].def) {
 				case EVar(v) if (existedName != null && v == existedName): true;
 				default: false;
 			};
@@ -3760,16 +3690,12 @@ class ElixirASTPrinter {
 				case EBlock(ss): ss;
 				default: null;
 			};
-			if (stmts == null)
-				return false;
-
-			var meaningful = [for (s in stmts) if (!isNumericSentinel(s)) s];
-			if (meaningful.length != 2)
+			if (stmts == null || stmts.length != 2)
 				return false;
 
 			var deletedName:Null<String> = null;
 
-			switch (meaningful[0].def) {
+			switch (stmts[0].def) {
 				case EMatch(PTuple([PVar(dn), PVar(_)]), rhs):
 					deletedName = dn;
 					// RHS is the CallExprBuilder-generated Reflect.deleteField outer case:
@@ -3797,7 +3723,7 @@ class ElixirASTPrinter {
 					return false;
 			}
 
-			return switch (meaningful[1].def) {
+			return switch (stmts[1].def) {
 				case EVar(v) if (deletedName != null && v == deletedName): true;
 				default: false;
 			};

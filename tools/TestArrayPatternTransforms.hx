@@ -116,22 +116,24 @@ class TestArrayPatternTransforms {
 		}
 	}
 
-	/** Ordinary blocks preserve numeric results; the invariant rejects legacy do-block loss. */
+	/** Both ordinary blocks and do-blocks preserve numeric returns through cleanup and printing. */
 	static function testPrintedReturnValues():Void {
 		for (value in [makeAST(EInteger(0)), makeAST(EInteger(1)), makeAST(EFloat(0.0))]) {
 			value.metadata.sourceExpr = Context.typeExpr(macro 0);
 			final literal = ElixirASTPrinter.print(value);
 			final block = makeAST(EBlock([makeAST(ECall(null, "observe", [])), value]));
+			final doBlock = makeAST(EDo([makeAST(ECall(null, "observe", [])), value]));
 			if (StringTools.trim(ElixirASTPrinter.print(block)) != "observe()\n" + literal)
 				fail("printer discarded a numeric block result");
-			for (sequence in [block, makeAST(EDo([makeAST(ECall(null, "observe", [])), value]))]) {
+			if (ElixirASTPrinter.print(doBlock).indexOf(literal) < 0)
+				fail("printer discarded a numeric do-block result");
+			for (sequence in [block, doBlock]) {
 				final definition = makeAST(EDef("numeric_result", [], null, sequence));
 				definition.metadata.functionResultContract = Value;
 				definition.metadata.functionResultMayBeNil = false;
 				final state = FunctionResultInvariant.capture(definition, "Probe").get("Probe.numeric_result/0");
-				final legacyDo = sequence.def.match(EDo(_));
-				if (state == null || (state.problem != null) != legacyDo)
-					fail("result validation must accept ordinary block tails and reject legacy do-block loss");
+				if (state == null || state.problem != null)
+					fail("result validation must accept preserved numeric tails in both blocks and do-blocks");
 				for (cleanup in [
 					GlobalNumericSentinelCleanupTransforms.cleanupPass,
 					ArithmeticIncrementTransforms.transformPass
