@@ -2398,7 +2398,7 @@ class LoopTransforms {
 							}
 						}
 					}
-					makeAST(ERaw(result));
+					makeASTWithMeta(ERaw(result), firstArg.metadata, firstArg.pos);
 
 				case EString(s):
 					// Plain string, check if it contains an index pattern
@@ -2421,7 +2421,7 @@ class LoopTransforms {
 					}
 
 					if (found) {
-						makeAST(ERaw(result));
+						makeASTWithMeta(ERaw(result), firstArg.metadata, firstArg.pos);
 					} else {
 						// If no index found in the string, keep it as is
 						firstArg;

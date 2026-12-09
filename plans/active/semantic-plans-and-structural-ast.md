@@ -159,9 +159,15 @@ in `EReceiverEffect`, and ambiguous `Dynamic`, non-lvalue `Array`, or unsupporte
 
 ## Slice 6: printer-independent result flow
 
-Move numeric-sentinel deletion to its earliest truthful AST owner and remove printer-specific rules
-from `FunctionResultInvariant`. Model normal value/unit completion, abrupt completion, and opaque raw
-authority explicitly. Preserve first-degrading granular pass attribution.
+Numeric-sentinel ownership is now detached from `ElixirASTPrinter` (`EDo` numeric tail dropping,
+`0 = call(...)` rewriting, and `printFunctionArg` sentinel filtering are removed; `DropStandaloneLiteralOne`
+and `EFnNumericSentinelCleanup` preserve final numeric values in `EFn` bodies alongside `EBlock`/`EDo`).
+`FunctionResultInvariant` models `NormalValue`, `NormalNil`, `NormalUnit`, `Abrupt`, `OpaqueRaw`, and
+`Missing` completions explicitly using producer `RawAuthority` and `RawResultRole` (`Expression` vs
+`Statement`). Authored and `ElixirCompiler`-synthesized definitions carry explicit `Value` or `Void`
+`FunctionResultContract` metadata (`Unchecked` is available for intentionally unchecked definitions,
+and uncontracted pass-synthesized definitions are skipped), and first-degrading granular pass
+attribution is preserved.
 
 ## Slice 7: structural interpolation
 

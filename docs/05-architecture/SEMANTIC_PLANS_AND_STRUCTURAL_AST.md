@@ -1,8 +1,8 @@
 # Structural Elixir AST and focused semantic plans
 
 Status: **accepted direction for staged 1.x work; exhaustive traversal, strict transparent registry,
-request-local analysis, phase legality, and single-owner persistent receiver effects are implemented,
-while later semantic/runtime slices remain gated**
+request-local analysis, phase legality, single-owner persistent receiver effects, and
+printer-independent result flow are implemented, while later semantic/runtime slices remain gated**
 
 Planning issue: [GitHub issue #38](https://github.com/fullofcaffeine/reflaxe.elixir/issues/38)
 
@@ -181,8 +181,17 @@ surviving markers immediately after the owner (with `assertPrePrinterLegal` catc
 reintroduction in default builds, `-D reflaxe_elixir_validate_legality` narrowing it to the phase
 boundary where it first appears, and `-D reflaxe_elixir_receiver_effect_report=<path>` or the
 marker's `producer=` label identifying the exact reintroducing pass), and no longer runs the historical
-`ReceiverEffectLowering_Final` or `ReduceWhileAccumulator_Final` replays. The other bullets remain
-reviewed debt, not claims that every later architecture slice has shipped.
+`ReceiverEffectLowering_Final` or `ReduceWhileAccumulator_Final` replays. Result validation is now
+detached from printer sentinel behavior: `ElixirASTPrinter` no longer drops `EDo` numeric tails,
+rewrites `0 = call(...)`, or skips numeric sentinels in `printFunctionArg`, while AST cleanup
+passes preserve trailing numeric values in `EBlock`, `EDo`, and `EFn` bodies. `FunctionResultInvariant` classifies completions through an explicit lattice (`NormalValue`,
+`NormalNil`, `NormalUnit`, `Abrupt`, `OpaqueRaw`, `Missing`) using producer `RawAuthority` and
+`RawResultRole` (`Expression` vs `Statement`). Authored definitions and `ElixirCompiler`-synthesized
+definitions (static var helpers/wrappers, superclass forwarding methods, enum constructors, and enum
+metadata helpers) carry explicit `Value` or `Void` `FunctionResultContract` metadata, while
+`Unchecked` is available for intentionally unchecked definitions and uncontracted pass-synthesized
+definitions are skipped. The other bullets remain reviewed debt, not claims that every later
+architecture slice has shipped.
 
 The existing generated pass inventory freezes pass order and count. Each implementation slice adds
 a focused Haxe-authored contract test for the invariant it introduces, while source-level snapshots,
