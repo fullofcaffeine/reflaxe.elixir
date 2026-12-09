@@ -25,7 +25,7 @@ import reflaxe.elixir.ast.ElixirASTTransformer;
  * - Hand-written Elixir adds in front and calls `Enum.reverse/1` once.
  *
  * HOW
- * - Runs last, after `ReduceWhileAccumulator_Final`, so it sees the final
+ * - Runs last, after the full pass registry (including `ReduceWhileAccumulator`), so it sees the final
  *   reducer shape of every loop. It changes two shapes.
  * - While loop: `Enum.reduce_while(Stream.iterate(...), state, fn _, pattern -> body end)`.
  *   A state variable `acc` qualifies when all of this holds:

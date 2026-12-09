@@ -8,6 +8,7 @@ import reflaxe.elixir.ast.ElixirAST;
 import reflaxe.elixir.ast.ElixirAST.EPattern;
 import reflaxe.elixir.ast.ElixirAST.ElixirASTDef;
 import reflaxe.elixir.ast.ElixirAST.makeAST;
+import reflaxe.elixir.ast.ElixirAST.makePersistentReceiverEffect;
 import reflaxe.elixir.ast.ElixirASTHelpers;
 import reflaxe.elixir.ast.NameUtils;
 import reflaxe.elixir.helpers.PatternDetector;
@@ -130,6 +131,8 @@ class AssignmentBuilder {
 		var localArrayIndex = detectLocalArrayIndexAssign(e1, context);
 		if (localArrayIndex != null)
 			return buildLocalArrayIndexAssign(localArrayIndex, rhsExpr, context);
+		if (diagnoseUnsupportedArrayIndexAssign(e1, context))
+			return ENil;
 
 		var localField = detectLocalFieldAssign(e1, context);
 		var pattern:EPattern = (localField != null) ? EPattern.PVar(localField.baseVarName) : PatternBuilder.extractPattern(e1, context);
@@ -295,6 +298,8 @@ class AssignmentBuilder {
 		var localArrayIndex = detectLocalArrayIndexAssign(e1, context);
 		if (localArrayIndex != null)
 			return buildLocalArrayIndexAssignOp(localArrayIndex, innerOp, e1, e2, context);
+		if (diagnoseUnsupportedArrayIndexAssign(e1, context))
+			return ENil;
 
 		var localField = detectLocalFieldAssign(e1, context);
 		if (localField != null) {
@@ -511,6 +516,43 @@ class AssignmentBuilder {
 		};
 	}
 
+	/**
+	 * Fails closed when an indexed write (`base[idx] = rhs` or `base[idx] <op>= rhs`)
+	 * lacks a proven persistent `Array<T>` representation or writable local binding.
+	 *
+	 * Without this check, falling through to `PatternBuilder.extractPattern` turns
+	 * `TArray` into `PWildcard` (`_ = rhs`), silently discarding the write.
+	 */
+	static function diagnoseUnsupportedArrayIndexAssign(e:TypedExpr, context:CompilationContext):Bool {
+		var unwrapped = unwrapStaticTarget(e);
+		return switch (unwrapped.expr) {
+			case TArray(baseExpr, _):
+				var unwrappedBase = unwrapStaticTarget(baseExpr);
+				var followedType = haxe.macro.TypeTools.follow(unwrappedBase.t);
+				if (context != null) {
+					switch (followedType) {
+						case TDynamic(_):
+							context.error("Reflaxe.Elixir cannot lower an indexed write on a Dynamic receiver because its runtime "
+								+ "representation (Array, Map, or managed carrier) is unproven at compile time. "
+								+ "Give the receiver a concrete persistent type such as Array<T> or haxe.DynamicAccess<T> before indexing.",
+								e.pos);
+						case _ if (isArrayType(followedType)):
+							context.error("Reflaxe.Elixir cannot persist an indexed write on a non-lvalue Array expression because "
+								+ "Elixir lists are immutable values with no writable binding to rebind. "
+								+ "Bind the Array to a local variable or local struct/map field first, then update it.",
+								e.pos);
+						default:
+							context.error("Reflaxe.Elixir cannot lower an indexed write on this receiver without a proven "
+								+ "persistent Array representation and writable binding.",
+								e.pos);
+					}
+				}
+				true;
+			default:
+				false;
+		};
+	}
+
 	static function buildLocalFieldRead(localField:LocalFieldAssign):ElixirAST {
 		var baseVar = makeAST(EVar(localField.baseVarName));
 		if (localField.tupleIndex != null) {
@@ -675,13 +717,8 @@ class AssignmentBuilder {
 		var updatedReceiver = assign.localField != null ? buildLocalFieldAssignUpdateFromValue(assign.localField, updatedList) : updatedList;
 		steps.push(makeAST(ETuple([updatedReceiver, valRef])));
 
-		return EReceiverEffect({
-			receiver: {varId: assign.baseVarId, name: assign.baseVarName},
-			operation: makeAST(EBlock(steps)),
-			resultShape: UpdatedReceiverAndValue,
-			valueProjection: CompanionValue,
-			writeback: Always
-		});
+		return makePersistentReceiverEffect({varId: assign.baseVarId, name: assign.baseVarName}, makeAST(EBlock(steps)), UpdatedReceiverAndValue,
+			CompanionValue, Always, "AssignmentBuilder.arrayIndexAssign").def;
 	}
 
 	/**

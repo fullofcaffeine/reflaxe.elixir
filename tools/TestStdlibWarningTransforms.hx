@@ -465,13 +465,17 @@ class TestStdlibWarningTransforms {
 			])),
 			resultShape: UpdatedReceiverAndValue,
 			valueProjection: CompanionValue,
-			writeback: Always
+			writeback: Always,
+			representation: Persistent,
+			producer: "TestStdlibWarningTransforms.loopRename"
 		}));
 		var actual = reflaxe.elixir.ast.builders.LoopBuilder.transformExpressionWithMapping(effect, ["count" => "carried_count"]);
 		switch (actual.def) {
 			case EReceiverEffect(updated):
 				if (updated.receiver.name != "carried_count" || updated.receiver.varId != 73)
 					fail("Loop state renaming must preserve mutation identity and update its write target.");
+				if (updated.representation != Persistent || updated.producer != "TestStdlibWarningTransforms.loopRename")
+					fail("Loop state renaming must preserve receiver representation and producer attribution.");
 				switch (updated.operation.def) {
 					case ETuple([
 						{def: EBinary(Add, {def: EVar("carried_count")}, _)},

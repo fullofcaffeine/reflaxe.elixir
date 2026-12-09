@@ -136,28 +136,47 @@ class TestPhaseLegality {
 	static function testHardFailuresWithActionableDiagnostics():Void {
 		var pos = Context.currentPos();
 
-		// 1. Unresolved persistent EReceiverEffect after owner and at pre-printer.
-		var unresolved = wrapInModule("UnresolvedSample", [receiverEffect("items", Persistent, pos)]);
+		// 1. Unresolved persistent EReceiverEffect after single owner and at pre-printer.
+		var unresolved = wrapInModule("UnresolvedSample", [receiverEffect("items", Persistent, pos, "CallExprBuilder.arrayPushLocal")]);
 		var ctxUnresolved = new PassContext("UnresolvedSample", unresolved);
-		ctxUnresolved.beginPass(SemanticLegality.OWNER_RECEIVER_EFFECT_FINAL, "absolute-final", PassScope.Core);
+		ctxUnresolved.beginPass(SemanticLegality.OWNER_RECEIVER_EFFECT, "bootstrap", PassScope.Core);
 		var afterOwnerMsg = expectThrows("unresolved receiver effect after owner",
-			() -> PhaseLegalityValidator.validateBoundary(ctxUnresolved, AfterOwner(SemanticLegality.OWNER_RECEIVER_EFFECT_FINAL, "absolute-final")),
+			() -> PhaseLegalityValidator.validateBoundary(ctxUnresolved, AfterOwner(SemanticLegality.OWNER_RECEIVER_EFFECT, "bootstrap")),
 			"family=persistent-receiver-effect");
-		assertContains(afterOwnerMsg, "pass=ReceiverEffectLowering_Final", "diagnostic includes stable pass ID");
-		assertContains(afterOwnerMsg, "phase=absolute-final", "diagnostic includes phase");
+		assertContains(afterOwnerMsg, "pass=ReceiverEffectLowering", "diagnostic includes stable pass ID");
+		assertContains(afterOwnerMsg, "phase=bootstrap", "diagnostic includes phase");
 		assertContains(afterOwnerMsg, "path=EModule(UnresolvedSample)", "diagnostic includes node path");
-		assertContains(afterOwnerMsg, "producer=ElixirASTBuilder.receiverEffect", "diagnostic includes producer");
+		assertContains(afterOwnerMsg, "producer=CallExprBuilder.arrayPushLocal", "diagnostic includes explicit producer");
 		assertContains(afterOwnerMsg, "Remediation:", "diagnostic includes remediation");
+
+		var noMarkersMsg = expectThrows("assertNoReceiverEffects rejects surviving or reintroduced marker",
+			() -> PhaseLegalityValidator.assertNoReceiverEffects(ctxUnresolved, false), "family=persistent-receiver-effect");
+		assertContains(noMarkersMsg, "producer=CallExprBuilder.arrayPushLocal", "assertNoReceiverEffects reports marker producer");
 
 		expectThrows("assertPrePrinterLegal catches unresolved EReceiverEffect", () -> PhaseLegalityValidator.assertPrePrinterLegal(ctxUnresolved),
 			"checkpoint=pre-printer");
 
-		// 2. Managed/persistent conflict fails closed immediately even at builder output.
+		// 2. Managed/persistent conflict and missing representation fail closed immediately even at builder output.
 		var conflict = wrapInModule("ConflictSample", [receiverEffect("shared_ref", Managed, pos)]);
 		var ctxConflict = new PassContext("ConflictSample", conflict);
 		ctxConflict.beginPass("ElixirASTBuilder", SemanticLegality.PHASE_BUILDER, PassScope.Core);
 		expectThrows("managed receiver inside EReceiverEffect", () -> PhaseLegalityValidator.validateBoundary(ctxConflict, BuilderOutput),
 			"managed receivers are illegal in EReceiverEffect");
+
+		var missingRepresentation = wrapInModule("MissingRepSample", [
+			makeAST(EReceiverEffect({
+				receiver: {varId: 1, name: "items"},
+				operation: makeAST(EVar("op"), pos),
+				resultShape: UpdatedReceiver,
+				valueProjection: ReceiverValue,
+				writeback: Always
+			}), pos)
+		]);
+		var ctxMissingRep = new PassContext("MissingRepSample", missingRepresentation);
+		ctxMissingRep.beginPass("ElixirASTBuilder", SemanticLegality.PHASE_BUILDER, PassScope.Core);
+		var missingRepMsg = expectThrows("missing representation inside EReceiverEffect",
+			() -> PhaseLegalityValidator.validateBoundary(ctxMissingRep, BuilderOutput), "missing explicit receiver representation");
+		assertContains(missingRepMsg, "representation=<missing>", "missing representation diagnostic does not forge persistent");
 
 		// 3. Malformed EReceiverEffect payloads fail closed.
 		var nullPayload = wrapInModule("NullEffectSample", [makeAST(EReceiverEffect(null), pos)]);
@@ -172,7 +191,9 @@ class TestPhaseLegality {
 				operation: makeAST(EVar("op"), pos),
 				resultShape: UpdatedReceiver,
 				valueProjection: ReceiverValue,
-				writeback: Always
+				writeback: Always,
+				representation: Persistent,
+				producer: "TestPhaseLegality.emptyReceiver"
 			}), pos)
 		]);
 		var ctxEmptyReceiver = new PassContext("EmptyReceiverSample", emptyReceiver);
@@ -187,7 +208,9 @@ class TestPhaseLegality {
 				operation: makeAST(EVar("op"), pos),
 				resultShape: UpdatedReceiver,
 				valueProjection: ReceiverLength,
-				writeback: Never
+				writeback: Never,
+				representation: Persistent,
+				producer: "TestPhaseLegality.noWritebackEmptyReceiver"
 			}), pos)
 		]);
 		var ctxNoWriteback = new PassContext("NoWritebackEmptyReceiverSample", noWritebackEmptyReceiver);
@@ -245,17 +268,21 @@ class TestPhaseLegality {
 		var persistentContract = SemanticLegality.contractFor(PersistentReceiverEffect);
 		assertEquals(PhaseLegalityStatus.Legal, SemanticLegality.evaluatePhaseStatus(persistentContract, SemanticLegality.PHASE_BUILDER, false),
 			"persistent receiver effect is legal at builder");
-		assertEquals(PhaseLegalityStatus.Legal, SemanticLegality.evaluatePhaseStatus(persistentContract, "core-lowering", false),
-			"persistent receiver effect is legal in core-lowering");
-		assertEquals(PhaseLegalityStatus.Illegal, SemanticLegality.evaluatePhaseStatus(persistentContract, "absolute-final", true),
-			"persistent receiver effect is illegal after its owner");
+		assertEquals(PhaseLegalityStatus.Legal, SemanticLegality.evaluatePhaseStatus(persistentContract, "bootstrap", false),
+			"persistent receiver effect is legal in bootstrap before its owner");
+		assertEquals(PhaseLegalityStatus.Illegal, SemanticLegality.evaluatePhaseStatus(persistentContract, "bootstrap", true),
+			"persistent receiver effect is illegal immediately after its single owner");
+		assertEquals(PhaseLegalityStatus.Illegal, SemanticLegality.evaluatePhaseStatus(persistentContract, "core-lowering", false),
+			"persistent receiver effect is illegal in post-bootstrap phases");
 		assertEquals(PhaseLegalityStatus.Illegal, SemanticLegality.evaluatePhaseStatus(persistentContract, SemanticLegality.PHASE_PRE_PRINTER, false),
 			"persistent receiver effect is illegal at pre-printer");
 
 		var persistentTree = wrapInModule("DynamicPredicateSample", [receiverEffect("acc", Persistent, pos)]);
 		var ctxPersistent = new PassContext("DynamicPredicateSample", persistentTree);
-		var beforeReport = PhaseLegalityValidator.validateBoundary(ctxPersistent, BeforeOwner(SemanticLegality.OWNER_RECEIVER_EFFECT_FINAL, "absolute-final"));
-		assertEquals(0, beforeReport.hardViolations.length, "persistent EReceiverEffect is legal immediately before its owner");
+		var beforeReport = PhaseLegalityValidator.validateBoundary(ctxPersistent, BeforeOwner(SemanticLegality.OWNER_RECEIVER_EFFECT, "bootstrap"));
+		assertEquals(0, beforeReport.hardViolations.length, "persistent EReceiverEffect is legal immediately before its single owner");
+		expectThrows("persistent EReceiverEffect is illegal in core-lowering",
+			() -> PhaseLegalityValidator.validateBoundary(ctxPersistent, PhaseBoundary("core-lowering")), "family=persistent-receiver-effect");
 
 		// Managed operation is legal in core-lowering, illegal in hxx-heex and pre-printer.
 		var managedNode = makeASTWithMeta(EVar("managed_cell"), {managedOperationKind: "managed_put"}, pos);
@@ -357,17 +384,55 @@ class TestPhaseLegality {
 		expectThrows("assertPrePrinterLegal rejects ERaw carrying managedOperationKind", () -> PhaseLegalityValidator.assertPrePrinterLegal(ctxShadowed),
 			"family=managed-operation");
 
-		// 3. Shared structural traversal preserves EReceiverEffect.representation across child rewrites.
-		var transformedManaged = ElixirASTTransformer.transformNode(receiverEffect("shared_ref", Managed, pos), node -> switch (node.def) {
+		// 3. Shared structural traversal preserves EReceiverEffect.representation and producer across child rewrites.
+		var transformedManaged = ElixirASTTransformer.transformNode(receiverEffect("shared_ref", Managed, pos, "TestProducer"), node -> switch (node.def) {
 			case EVar("op"): makeASTWithMeta(EVar("op_renamed"), node.metadata, node.pos);
 			default: node;
 		});
 		switch (transformedManaged.def) {
 			case EReceiverEffect(effect):
 				assertEquals(ReceiverRepresentation.Managed, effect.representation, "transformNode preserves EReceiverEffect.representation");
+				assertEquals("TestProducer", effect.producer, "transformNode preserves EReceiverEffect.producer");
 			default:
 				throw "Expected EReceiverEffect after transformNode";
 		}
+
+		// 3b. Request-local collision-aware temp allocation, deterministic repeat lowering, and
+		// throw/raise/pin/receive-timeout positions leave zero surviving EReceiverEffect markers.
+		var pairEffect = makeAST(EReceiverEffect({
+			receiver: {varId: 7, name: "items"},
+			operation: makeAST(ETuple([makeAST(EVar("items"), pos), makeAST(EInteger(1), pos)]), pos),
+			resultShape: UpdatedReceiverAndValue,
+			valueProjection: CompanionValue,
+			writeback: Always,
+			representation: Persistent,
+			producer: "TestPhaseLegality.pairEffect"
+		}), pos);
+		var collisionTree = wrapInModule("CollisionSample", [
+			makeAST(EMatch(PVar("reflaxe_receiver_value_0"), makeAST(EInteger(99), pos)), pos),
+			makeAST(EThrow(pairEffect), pos),
+			makeAST(ERaise(pairEffect, pairEffect), pos),
+			makeAST(EPin(pairEffect), pos),
+			makeAST(EReceive([], {
+				timeout: pairEffect,
+				body: makeAST(ENil, pos)
+			}), pos)
+		]);
+		var loweredFirst = ReceiverEffectLoweringTransforms.pass(collisionTree, false, SemanticLegality.OWNER_RECEIVER_EFFECT, "bootstrap",
+			new PassContext("CollisionSample", collisionTree));
+		var loweredSecond = ReceiverEffectLoweringTransforms.pass(collisionTree, false, SemanticLegality.OWNER_RECEIVER_EFFECT, "bootstrap",
+			new PassContext("CollisionSample", collisionTree));
+		assertEquals(0, PhaseLegalityValidator.countReceiverEffects(loweredFirst), "throw/raise/pin/receive-timeout lowering leaves zero markers");
+		assertEquals(reflaxe.elixir.ast.ElixirASTStructuralDigest.digest(loweredFirst), reflaxe.elixir.ast.ElixirASTStructuralDigest.digest(loweredSecond),
+			"request-local lowering is deterministic across repeated invocations");
+		var firstCtxAfter = new PassContext("CollisionSample", loweredFirst);
+		firstCtxAfter.beginPass(SemanticLegality.OWNER_RECEIVER_EFFECT, "bootstrap", PassScope.Core);
+		PhaseLegalityValidator.assertNoReceiverEffects(firstCtxAfter, false);
+		var loweredPrinted = reflaxe.elixir.ast.ElixirASTPrinter.printAST(loweredFirst);
+		assertContains(loweredPrinted, "reflaxe_receiver_value_1", "collision-aware allocator skips existing reflaxe_receiver_value_0");
+		var traceLine = PhaseLegalityValidator.formatReceiverEffectTrace("CollisionSample", "builder", "ElixirASTBuilder", "builder", collisionTree);
+		assertContains(traceLine, "count=5", "receiver trace counts all markers");
+		assertContains(traceLine, "TestPhaseLegality.pairEffect=5", "receiver trace attributes producers");
 
 		// 4. CallExprBuilder.unwrapDef preserves inner RawAuthority and does not forge ExplicitUserInjection.
 		var debtRaw = makeRawAST("legacy_expr()", MigrationDebt("LegacyProducer", "haxe.elixir.codex-75i.4"), pos);
@@ -399,14 +464,15 @@ class TestPhaseLegality {
 		return makeAST(EModule(name, [], [makeAST(EDef("run", [], null, makeAST(EBlock(body), pos)), pos)]), pos);
 	}
 
-	static function receiverEffect(name:String, representation:ReceiverRepresentation, pos:Position):ElixirAST {
+	static function receiverEffect(name:String, representation:ReceiverRepresentation, pos:Position, ?producer:String):ElixirAST {
 		return makeAST(EReceiverEffect({
 			receiver: {varId: 1, name: name},
 			operation: makeAST(EVar("op"), pos),
 			resultShape: UpdatedReceiver,
 			valueProjection: ReceiverValue,
 			writeback: Always,
-			representation: representation
+			representation: representation,
+			producer: producer != null ? producer : "ElixirASTBuilder.receiverEffect"
 		}), pos);
 	}
 

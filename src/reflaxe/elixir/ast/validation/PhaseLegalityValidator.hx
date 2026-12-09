@@ -107,7 +107,7 @@ typedef LegalityReport = {
  * - Checks only admitted correctness-bearing families at bounded checkpoints:
  *   builder output, before/after owners, phase boundaries, and pre-printer.
  * - Fails closed on established correctness bugs: unresolved `EReceiverEffect` at
- *   pre-printer or after `ReceiverEffectLowering_Final`, malformed receiver-effect
+ *   pre-printer or after `ReceiverEffectLowering`, malformed receiver-effect
  *   payloads, persistent-versus-managed representation conflicts, unresolved
  *   managed operations past their owner, and `InvalidOrdinaryLowering` or malformed
  *   `RawAuthority` records.
@@ -165,13 +165,15 @@ class PhaseLegalityValidator {
 				case EReceiverEffect(effect):
 					var malformed = SemanticLegality.checkReceiverEffectPayload(effect);
 					var managedConflict = SemanticLegality.isManagedReceiverConflict(effect, node.metadata);
+					var effectProducer = receiverEffectProducer(effect);
 					increment(countsByFamily, SemanticFamilyId.PersistentReceiverEffect);
+					increment(countsByProducer, effectProducer);
 					occurrences.push({
 						familyId: PersistentReceiverEffect,
 						nodePath: nodePath,
 						pos: node.pos,
 						actualSummary: summarizeReceiverEffect(effect, node.metadata),
-						producer: "ElixirASTBuilder.receiverEffect",
+						producer: effectProducer,
 						rawClass: null,
 						rawTrackingId: null,
 						malformedReason: malformed,
@@ -514,6 +516,20 @@ class PhaseLegalityValidator {
 	}
 
 	/**
+	 * Fast, zero-allocation post-owner check enforcing that zero `EReceiverEffect`
+	 * markers survive immediately after `ReceiverEffectLowering` in every build.
+	 */
+	public static function assertNoReceiverEffects(passContext:PassContext, reportViaCompilerError:Bool = false):Void {
+		if (passContext == null || passContext.ast == null)
+			return;
+		if (!hasAnyReceiverEffect(passContext.ast))
+			return;
+		validateBoundary(passContext, AfterOwner(SemanticLegality.OWNER_RECEIVER_EFFECT, "bootstrap"), {
+			reportViaCompilerError: reportViaCompilerError
+		});
+	}
+
+	/**
 	 * Fail-closed lowering precondition enforced directly by `ReceiverEffectLoweringTransforms`
 	 * in every build (including default builds without `-D reflaxe_elixir_validate_legality`).
 	 *
@@ -533,6 +549,7 @@ class PhaseLegalityValidator {
 	public static function assertReceiverEffectNodeLegal(effect:Null<ReceiverEffectData>, source:Null<ElixirAST>, passId:String, phase:String,
 			reportViaCompilerError:Bool = false):Void {
 		var meta = source != null ? source.metadata : null;
+		var effectProducer = receiverEffectProducer(effect);
 		var malformed = SemanticLegality.checkReceiverEffectPayload(effect);
 		if (malformed != null) {
 			failClosed({
@@ -545,8 +562,8 @@ class PhaseLegalityValidator {
 				pos: source != null ? source.pos : null,
 				expectedLegality: "well-formed persistent EReceiverEffect payload",
 				actualSummary: summarizeReceiverEffect(effect, meta) + " (" + malformed + ")",
-				producer: "ElixirASTBuilder.receiverEffect",
-				remediation: "Populate receiver, operation, resultShape, valueProjection, and writeback at the builder before emitting EReceiverEffect."
+				producer: effectProducer,
+				remediation: "Populate receiver, operation, resultShape, valueProjection, writeback, and representation at the builder before emitting EReceiverEffect."
 			}, reportViaCompilerError);
 			return;
 		}
@@ -561,7 +578,7 @@ class PhaseLegalityValidator {
 				pos: source != null ? source.pos : null,
 				expectedLegality: "persistent receiver representation only (managed receivers are illegal in EReceiverEffect)",
 				actualSummary: summarizeReceiverEffect(effect, meta),
-				producer: "ElixirASTBuilder.receiverEffect",
+				producer: effectProducer,
 				remediation: "Route managed reference receivers through ManagedOperationLowering instead of persistent EReceiverEffect rebinding."
 			}, reportViaCompilerError);
 		}
@@ -599,6 +616,95 @@ class PhaseLegalityValidator {
 		handle.writeString(line);
 		handle.close();
 		#end
+	}
+
+	/** Format a deterministic single-line receiver-effect producer/consumer trace record. */
+	public static function formatReceiverEffectTrace(moduleName:String, checkpoint:String, phase:String, passId:String, ast:ElixirAST):String {
+		var count = 0;
+		var producers = new Map<String, Int>();
+		var paths:Array<String> = [];
+		visitWithPath(ast, "", function(node:ElixirAST, nodePath:String):Void {
+			switch (node.def) {
+				case EReceiverEffect(effect):
+					count++;
+					increment(producers, receiverEffectProducer(effect));
+					paths.push(nodePath);
+				default:
+			}
+		});
+		var producerSummary = formatSortedCounts(producers);
+		return '[ReceiverEffectTrace] module=$moduleName checkpoint=$checkpoint phase=$phase pass=$passId '
+			+ 'count=$count producers={$producerSummary} paths=[${paths.join(",")}]';
+	}
+
+	/** Count all `EReceiverEffect` markers currently present in `node`. */
+	public static function countReceiverEffects(node:ElixirAST):Int {
+		if (node == null || node.def == null)
+			return 0;
+		var count = 0;
+		function visit(current:ElixirAST):Void {
+			if (current == null || current.def == null)
+				return;
+			switch (current.def) {
+				case EReceiverEffect(_):
+					count++;
+				default:
+			}
+			ElixirASTTransformer.iterateAST(current, child -> visit(child));
+		}
+		visit(node);
+		return count;
+	}
+
+	/** Append a deterministic receiver-effect per-module summary line to `reportPath` on sys targets. */
+	public static function appendReceiverEffectSummary(reportPath:String, moduleName:String, builderCount:Int, afterOwnerCount:Int, registryPasses:Int,
+			maxPostOwnerCount:Int):Void {
+		#if sys
+		if (reportPath == null || reportPath.trim().length == 0)
+			return;
+		var line = '[ReceiverEffectSummary] module=$moduleName builder_count=$builderCount after_owner_count=$afterOwnerCount '
+			+ 'registry_passes=$registryPasses max_post_owner_count=$maxPostOwnerCount\n';
+		var handle = sys.io.File.append(reportPath, false);
+		handle.writeString(line);
+		handle.close();
+		#end
+	}
+
+	/** Append a deterministic receiver-effect trace line to `reportPath` on sys targets. */
+	public static function appendReceiverEffectTrace(reportPath:String, moduleName:String, checkpoint:String, phase:String, passId:String, ast:ElixirAST):Void {
+		#if sys
+		if (reportPath == null || reportPath.trim().length == 0)
+			return;
+		var line = formatReceiverEffectTrace(moduleName, checkpoint, phase, passId, ast) + "\n";
+		var handle = sys.io.File.append(reportPath, false);
+		handle.writeString(line);
+		handle.close();
+		#end
+	}
+
+	static function receiverEffectProducer(effect:Null<ReceiverEffectData>):String {
+		return effect != null
+			&& effect.producer != null
+			&& effect.producer.trim().length > 0 ? effect.producer : "ElixirASTBuilder.receiverEffect";
+	}
+
+	static function hasAnyReceiverEffect(node:ElixirAST):Bool {
+		if (node == null || node.def == null)
+			return false;
+		var found = false;
+		function check(current:ElixirAST):Void {
+			if (found || current == null || current.def == null)
+				return;
+			switch (current.def) {
+				case EReceiverEffect(_):
+					found = true;
+					return;
+				default:
+			}
+			ElixirASTTransformer.iterateAST(current, child -> check(child));
+		}
+		check(node);
+		return found;
 	}
 
 	static function hasIllegalReceiverEffect(node:ElixirAST):Bool {
@@ -708,7 +814,7 @@ class PhaseLegalityValidator {
 		if (effect == null)
 			return "EReceiverEffect(null)";
 		var receiverName = effect.receiver != null && effect.receiver.name != null ? effect.receiver.name : "<missing>";
-		var rep:String = effect.representation != null ? effect.representation : ReceiverRepresentation.Persistent;
+		var rep:String = effect.representation != null ? effect.representation : "<missing>";
 		var managedTag = meta != null && meta.managedOperationKind != null ? ' managedOp=${meta.managedOperationKind}' : "";
 		var writeback = effect.writeback != null ? Std.string(effect.writeback) : "<missing>";
 		return 'EReceiverEffect(receiver=$receiverName representation=$rep writeback=$writeback$managedTag)';

@@ -8,6 +8,7 @@ import reflaxe.elixir.ast.ElixirAST;
 import reflaxe.elixir.ast.ElixirAST.RawAuthority;
 import reflaxe.elixir.ast.ElixirAST.makeAST;
 import reflaxe.elixir.ast.ElixirAST.makeASTWithMeta;
+import reflaxe.elixir.ast.ElixirAST.makePersistentReceiverEffect;
 import reflaxe.elixir.ast.ElixirAST.makeRawAST;
 import reflaxe.elixir.ast.ElixirAST.emptyMetadata;
 import reflaxe.elixir.ast.ElixirASTPatterns;
@@ -107,26 +108,16 @@ class ElixirASTBuilder {
 		// The name says "receiver" because this semantic node was first introduced for
 		// map-like receiver updates. The lowering pass handles the more general rule:
 		// "this binding must be rebound in the same lexical scope before the value is used."
-		return makeAST(EReceiverEffect({
-			receiver: {varId: -1, name: bindingName},
-			operation: makeAST(ETuple([updatedValue, expressionValue])),
-			resultShape: UpdatedReceiverAndValue,
-			valueProjection: CompanionValue,
-			writeback: Always
-		}));
+		return makePersistentReceiverEffect({varId: -1, name: bindingName}, makeAST(ETuple([updatedValue, expressionValue])), UpdatedReceiverAndValue,
+			CompanionValue, Always, "ElixirASTBuilder.sameScopeRebindValue");
 	}
 
 	private static function buildSameScopeRebindUpdatedBinding(bindingName:String, updatedValue:ElixirAST):ElixirAST {
 		// Prefix local mutation (`++x` / `--x`) returns the value after rebinding.
 		// The lowering pass emits `x = updated` first, then leaves `x` as the
 		// residual expression value for the surrounding assertion/call/operator.
-		return makeAST(EReceiverEffect({
-			receiver: {varId: -1, name: bindingName},
-			operation: updatedValue,
-			resultShape: UpdatedReceiver,
-			valueProjection: ReceiverValue,
-			writeback: Always
-		}));
+		return makePersistentReceiverEffect({varId: -1, name: bindingName}, updatedValue, UpdatedReceiver, ReceiverValue, Always,
+			"ElixirASTBuilder.sameScopeRebindUpdatedBinding");
 	}
 
 	// ================================================================

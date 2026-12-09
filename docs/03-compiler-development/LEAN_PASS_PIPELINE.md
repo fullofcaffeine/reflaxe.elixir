@@ -128,11 +128,21 @@ post-owner disposition:
   text, module names, or paths. Current `MigrationDebt` and unclassified legacy raw nodes are
   counted and attributed report-only until their owning structural nodes land.
 
-Run the focused legality contract and end-to-end byte-parity/diagnostic smoke with:
+- **Single-owner persistent receiver-effect lowering (`ReceiverEffectLowering`)**: runs once in
+  `"bootstrap"` on the request-local `PassContext` with collision-aware indexed temporary allocation
+  (`PassContext.allocateIndexedTemps`, no static temp counter). `assertNoReceiverEffects` requires
+  zero surviving markers immediately after the owner and fails closed on post-owner reintroduction.
+  `-D reflaxe_elixir_receiver_effect_report=<path>` emits deterministic builder, after-owner, and
+  granular per-pass producer/consumer traces. The historical `ReceiverEffectLowering_Final` and
+  `ReduceWhileAccumulator_Final` replays are removed.
+
+Run the focused legality contract, end-to-end byte-parity/diagnostic smoke, and receiver-effect
+plan runtime smoke with:
 
 ```bash
 npm run test:phase-legality
 npm run test:phase-legality-smoke
+npm run test:receiver-effect-plan
 ```
 
 Run the bounded baseline report with:

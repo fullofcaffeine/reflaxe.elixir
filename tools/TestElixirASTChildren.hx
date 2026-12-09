@@ -118,7 +118,9 @@ class TestElixirASTChildren {
 				operation: child,
 				resultShape: UpdatedReceiver,
 				valueProjection: ReceiverValue,
-				writeback: Always
+				writeback: Always,
+				representation: Persistent,
+				producer: "TestElixirASTChildren"
 			}),
 				1, 0),
 			nodeCase("EAtom", EAtom(ElixirAtom.raw("ok")), 0, 0),
@@ -403,7 +405,9 @@ class TestElixirASTChildren {
 				operation: ast("operation"),
 				resultShape: UpdatedReceiver,
 				valueProjection: ReceiverValue,
-				writeback: Always
+				writeback: Always,
+				representation: Persistent,
+				producer: "TestElixirASTChildren"
 			})),
 			raw
 		]));

@@ -4956,7 +4956,8 @@ class LoopBuilder {
 						resultShape: effect.resultShape,
 						valueProjection: effect.valueProjection,
 						writeback: effect.writeback,
-						representation: effect.representation
+						representation: effect.representation,
+						producer: effect.producer
 					}), n.metadata, n.pos) : n;
 
 				// Some builders emit assignments as `left = rhs` using EBinary(Match, ...).

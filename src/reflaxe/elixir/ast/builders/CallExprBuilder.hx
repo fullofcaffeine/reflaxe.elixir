@@ -10,6 +10,7 @@ import reflaxe.elixir.ast.ElixirAST.EPattern;
 import reflaxe.elixir.ast.ElixirAST.ElixirASTDef;
 import reflaxe.elixir.ast.ElixirAST.ElixirMetadata;
 import reflaxe.elixir.ast.ElixirAST.RawAuthority;
+import reflaxe.elixir.ast.ElixirAST.makePersistentReceiverEffect;
 import reflaxe.elixir.ast.ReceiverReturnConventions;
 import reflaxe.elixir.ast.ReceiverReturnConventions.ReceiverReturnConvention;
 import reflaxe.elixir.CompilationContext;
@@ -1139,13 +1140,8 @@ class CallExprBuilder {
 											var newValue = makeAST(EBinary(Concat, makeAST(EField(structVar, receiverThisFieldName)), listOf(argASTs[0])));
 											makeAST(EStructUpdate(structVar, [{key: receiverThisFieldName, value: newValue}]));
 										};
-										return makeAST(EReceiverEffect({
-											receiver: {varId: -1, name: "struct"},
-											operation: structPushOp,
-											resultShape: UpdatedReceiver,
-											valueProjection: ReceiverFieldLength(receiverThisFieldName),
-											writeback: Always
-										})).def;
+										return makePersistentReceiverEffect({varId: -1, name: "struct"}, structPushOp, UpdatedReceiver,
+											ReceiverFieldLength(receiverThisFieldName), Always, "CallExprBuilder.arrayPushThisField").def;
 									}
 
 									if (receiverVarName != null) {
@@ -1161,13 +1157,8 @@ class CallExprBuilder {
 										} else {
 											makeAST(EBinary(Concat, receiverAst, listOf(argASTs[0])));
 										};
-										return makeAST(EReceiverEffect({
-											receiver: {varId: receiverLocal != null ? receiverLocal.id : -1, name: receiverVarName},
-											operation: pushOperation,
-											resultShape: UpdatedReceiver,
-											valueProjection: ReceiverLength,
-											writeback: Always
-										})).def;
+										return makePersistentReceiverEffect({varId: receiverLocal != null ? receiverLocal.id : -1, name: receiverVarName},
+											pushOperation, UpdatedReceiver, ReceiverLength, Always, "CallExprBuilder.arrayPushLocal").def;
 									}
 									if (AssignmentBuilder.isMutableStaticVarTarget(obj)) {
 										var staticPushOp = if (argMayMutateStatic(argASTs[0])) {
@@ -1179,23 +1170,13 @@ class CallExprBuilder {
 											AssignmentBuilder.buildStaticVarSetterCall(obj, makeAST(EBinary(Concat, receiverAst, listOf(argASTs[0]))));
 										};
 										if (staticPushOp != null) {
-											return makeAST(EReceiverEffect({
-												receiver: {varId: -1, name: ""},
-												operation: staticPushOp,
-												resultShape: UpdatedReceiver,
-												valueProjection: ReceiverLength,
-												writeback: Never
-											})).def;
+											return makePersistentReceiverEffect({varId: -1, name: ""}, staticPushOp, UpdatedReceiver, ReceiverLength, Never,
+												"CallExprBuilder.arrayPushStatic").def;
 										}
 									}
 									var nonLocalAppended = makeAST(EBinary(Concat, receiverAst, listOf(argASTs[0])));
-									return makeAST(EReceiverEffect({
-										receiver: {varId: -1, name: ""},
-										operation: nonLocalAppended,
-										resultShape: UpdatedReceiver,
-										valueProjection: ReceiverLength,
-										writeback: Never
-									})).def;
+									return makePersistentReceiverEffect({varId: -1, name: ""}, nonLocalAppended, UpdatedReceiver, ReceiverLength, Never,
+										"CallExprBuilder.arrayPushNonLocal").def;
 
 								case "pop" if (argASTs == null || argASTs.length == 0):
 									// Haxe Array.pop removes and returns the last element (or null when empty).
@@ -1206,40 +1187,31 @@ class CallExprBuilder {
 										var restName = 'array_pop_rest_${popId}';
 										var popCall = makeAST(ERemoteCall(makeAST(EVar("List")), "pop_at",
 											[makeAST(EField(structVar, receiverThisFieldName)), makeAST(EInteger(-1))]));
-										return makeAST(EReceiverEffect({
-											receiver: {varId: -1, name: "struct"},
-											operation: makeAST(EBlock([
-												makeAST(EMatch(PTuple([PVar(poppedName), PVar(restName)]), popCall)),
-												makeAST(ETuple([
-													makeAST(EStructUpdate(structVar, [
-														{
-															key: receiverThisFieldName,
-															value: makeAST(EVar(restName))
-														}
-													])),
-													makeAST(EVar(poppedName))
-												]))
-											])),
-											resultShape: UpdatedReceiverAndValue,
-											valueProjection: CompanionValue,
-											writeback: Always
-										})).def;
+										return makePersistentReceiverEffect({varId: -1, name: "struct"}, makeAST(EBlock([
+											makeAST(EMatch(PTuple([PVar(poppedName), PVar(restName)]), popCall)),
+											makeAST(ETuple([
+												makeAST(EStructUpdate(structVar, [
+													{
+														key: receiverThisFieldName,
+														value: makeAST(EVar(restName))
+													}
+												])),
+												makeAST(EVar(poppedName))
+											]))
+										])), UpdatedReceiverAndValue, CompanionValue, Always,
+											"CallExprBuilder.arrayPopThisField").def;
 									}
 									if (receiverVarName != null) {
 										var popId = context != null ? context.generateNodeId() : "pop";
 										var poppedName = 'array_pop_value_${popId}';
 										var restName = 'array_pop_rest_${popId}';
 										var popCall = makeAST(ERemoteCall(makeAST(EVar("List")), "pop_at", [receiverAst, makeAST(EInteger(-1))]));
-										return makeAST(EReceiverEffect({
-											receiver: {varId: receiverLocal != null ? receiverLocal.id : -1, name: receiverVarName},
-											operation: makeAST(EBlock([
+										return makePersistentReceiverEffect({varId: receiverLocal != null ? receiverLocal.id : -1, name: receiverVarName},
+											makeAST(EBlock([
 												makeAST(EMatch(PTuple([PVar(poppedName), PVar(restName)]), popCall)),
 												makeAST(ETuple([makeAST(EVar(restName)), makeAST(EVar(poppedName))]))
-											])),
-											resultShape: UpdatedReceiverAndValue,
-											valueProjection: CompanionValue,
-											writeback: Always
-										})).def;
+											])), UpdatedReceiverAndValue, CompanionValue, Always,
+											"CallExprBuilder.arrayPopLocal").def;
 									}
 									return ERemoteCall(makeAST(EVar("List")), "last", [receiverAst]);
 
@@ -1254,40 +1226,31 @@ class CallExprBuilder {
 										var tailName = 'array_shift_tail_${shiftId}';
 										var shiftCall = makeAST(ERemoteCall(makeAST(EVar("List")), "pop_at",
 											[makeAST(EField(structVar, receiverThisFieldName)), makeAST(EInteger(0))]));
-										return makeAST(EReceiverEffect({
-											receiver: {varId: -1, name: "struct"},
-											operation: makeAST(EBlock([
-												makeAST(EMatch(PTuple([PVar(headName), PVar(tailName)]), shiftCall)),
-												makeAST(ETuple([
-													makeAST(EStructUpdate(structVar, [
-														{
-															key: receiverThisFieldName,
-															value: makeAST(EVar(tailName))
-														}
-													])),
-													makeAST(EVar(headName))
-												]))
-											])),
-											resultShape: UpdatedReceiverAndValue,
-											valueProjection: CompanionValue,
-											writeback: Always
-										})).def;
+										return makePersistentReceiverEffect({varId: -1, name: "struct"}, makeAST(EBlock([
+											makeAST(EMatch(PTuple([PVar(headName), PVar(tailName)]), shiftCall)),
+											makeAST(ETuple([
+												makeAST(EStructUpdate(structVar, [
+													{
+														key: receiverThisFieldName,
+														value: makeAST(EVar(tailName))
+													}
+												])),
+												makeAST(EVar(headName))
+											]))
+										])), UpdatedReceiverAndValue, CompanionValue, Always,
+											"CallExprBuilder.arrayShiftThisField").def;
 									}
 									if (receiverVarName != null) {
 										var shiftId = context != null ? context.generateNodeId() : "shift";
 										var headName = 'array_shift_head_${shiftId}';
 										var tailName = 'array_shift_tail_${shiftId}';
 										var shiftCall = makeAST(ERemoteCall(makeAST(EVar("List")), "pop_at", [receiverAst, makeAST(EInteger(0))]));
-										return makeAST(EReceiverEffect({
-											receiver: {varId: receiverLocal != null ? receiverLocal.id : -1, name: receiverVarName},
-											operation: makeAST(EBlock([
+										return makePersistentReceiverEffect({varId: receiverLocal != null ? receiverLocal.id : -1, name: receiverVarName},
+											makeAST(EBlock([
 												makeAST(EMatch(PTuple([PVar(headName), PVar(tailName)]), shiftCall)),
 												makeAST(ETuple([makeAST(EVar(tailName)), makeAST(EVar(headName))]))
-											])),
-											resultShape: UpdatedReceiverAndValue,
-											valueProjection: CompanionValue,
-											writeback: Always
-										})).def;
+											])), UpdatedReceiverAndValue, CompanionValue, Always,
+											"CallExprBuilder.arrayShiftLocal").def;
 									}
 									return ERemoteCall(makeAST(EVar("List")), "first", [receiverAst]);
 
@@ -1310,13 +1273,8 @@ class CallExprBuilder {
 											var newValue = makeAST(EBinary(Concat, listOf(argASTs[0]), makeAST(EField(structVar, receiverThisFieldName))));
 											makeAST(EStructUpdate(structVar, [{key: receiverThisFieldName, value: newValue}]));
 										};
-										return makeAST(EReceiverEffect({
-											receiver: {varId: -1, name: "struct"},
-											operation: structUnshiftOp,
-											resultShape: UpdatedReceiver,
-											valueProjection: NoValue,
-											writeback: Always
-										})).def;
+										return makePersistentReceiverEffect({varId: -1, name: "struct"}, structUnshiftOp, UpdatedReceiver, NoValue, Always,
+											"CallExprBuilder.arrayUnshiftThisField").def;
 									}
 									if (receiverVarName != null) {
 										var unshiftOperation = if (argMayMutateLocalReceiver(receiverLocal, args != null && args.length > 0 ? args[0] : null)) {
@@ -1328,13 +1286,8 @@ class CallExprBuilder {
 										} else {
 											makeAST(EBinary(Concat, listOf(argASTs[0]), receiverAst));
 										};
-										return makeAST(EReceiverEffect({
-											receiver: {varId: receiverLocal != null ? receiverLocal.id : -1, name: receiverVarName},
-											operation: unshiftOperation,
-											resultShape: UpdatedReceiver,
-											valueProjection: NoValue,
-											writeback: Always
-										})).def;
+										return makePersistentReceiverEffect({varId: receiverLocal != null ? receiverLocal.id : -1, name: receiverVarName},
+											unshiftOperation, UpdatedReceiver, NoValue, Always, "CallExprBuilder.arrayUnshiftLocal").def;
 									}
 									if (AssignmentBuilder.isMutableStaticVarTarget(obj)) {
 										var staticUnshiftOp = if (argMayMutateStatic(argASTs[0])) {
@@ -1346,22 +1299,12 @@ class CallExprBuilder {
 											AssignmentBuilder.buildStaticVarSetterCall(obj, makeAST(EBinary(Concat, listOf(argASTs[0]), receiverAst)));
 										};
 										if (staticUnshiftOp != null) {
-											return makeAST(EReceiverEffect({
-												receiver: {varId: -1, name: ""},
-												operation: staticUnshiftOp,
-												resultShape: UpdatedReceiver,
-												valueProjection: NoValue,
-												writeback: Never
-											})).def;
+											return makePersistentReceiverEffect({varId: -1, name: ""}, staticUnshiftOp, UpdatedReceiver, NoValue, Never,
+												"CallExprBuilder.arrayUnshiftStatic").def;
 										}
 									}
-									return makeAST(EReceiverEffect({
-										receiver: {varId: -1, name: ""},
-										operation: makeAST(EBinary(Concat, listOf(argASTs[0]), receiverAst)),
-										resultShape: UpdatedReceiver,
-										valueProjection: NoValue,
-										writeback: Never
-									})).def;
+									return makePersistentReceiverEffect({varId: -1, name: ""}, makeAST(EBinary(Concat, listOf(argASTs[0]), receiverAst)),
+										UpdatedReceiver, NoValue, Never, "CallExprBuilder.arrayUnshiftNonLocal").def;
 
 								case "remove" if (argASTs != null && argASTs.length == 1 && receiverVarName != null):
 									// Haxe Array.remove mutates the receiver and returns whether an item was removed.
@@ -1371,16 +1314,12 @@ class CallExprBuilder {
 									var itemRef = makeAST(EVar(itemName));
 									var updatedList = makeAST(ERemoteCall(makeAST(EVar("List")), "delete", [receiverAst, itemRef]));
 									var removedValue = makeAST(ERemoteCall(makeAST(EVar("Enum")), "member?", [receiverAst, itemRef]));
-									return makeAST(EReceiverEffect({
-										receiver: {varId: receiverLocal != null ? receiverLocal.id : -1, name: receiverVarName},
-										operation: makeAST(EBlock([
+									return makePersistentReceiverEffect({varId: receiverLocal != null ? receiverLocal.id : -1, name: receiverVarName},
+										makeAST(EBlock([
 											makeAST(EMatch(PVar(itemName), argASTs[0])),
 											makeAST(ETuple([updatedList, removedValue]))
-										])),
-										resultShape: UpdatedReceiverAndValue,
-										valueProjection: CompanionValue,
-										writeback: Always
-									})).def;
+										])), UpdatedReceiverAndValue, CompanionValue, Always,
+										"CallExprBuilder.arrayRemoveLocal").def;
 
 								case "sort" if (argASTs != null && argASTs.length == 1):
 									// Haxe comparator returns Int (-1/0/1); Enum.sort/2 expects boolean comparator.
@@ -1512,16 +1451,12 @@ class CallExprBuilder {
 									var keyRef = makeAST(EVar(keyName));
 									var updatedMap = makeAST(ERemoteCall(makeAST(EVar("Map")), "delete", [receiverRef(), keyRef]));
 									var existed = makeAST(ERemoteCall(makeAST(EVar("Map")), "has_key?", [receiverRef(), keyRef]));
-									return makeAST(EReceiverEffect({
-										receiver: {varId: receiverLocal != null ? receiverLocal.id : -1, name: receiverVarName},
-										operation: makeAST(EBlock([
+									return makePersistentReceiverEffect({varId: receiverLocal != null ? receiverLocal.id : -1, name: receiverVarName},
+										makeAST(EBlock([
 											makeAST(EMatch(PVar(keyName), argASTs[0])),
 											makeAST(ETuple([updatedMap, existed]))
-										])),
-										resultShape: UpdatedReceiverAndValue,
-										valueProjection: CompanionValue,
-										writeback: Always
-									})).def;
+										])), UpdatedReceiverAndValue, CompanionValue, Always,
+										"CallExprBuilder.mapRemoveLocal").def;
 
 								default:
 							}
@@ -1631,13 +1566,8 @@ class CallExprBuilder {
 								case UpdatedReceiverAndValue:
 									switch (receiverRef.def) {
 										case EVar(receiverVarName):
-											dispatchResult = makeAST(EReceiverEffect({
-												receiver: {varId: -1, name: receiverVarName},
-												operation: applyCall,
-												resultShape: UpdatedReceiverAndValue,
-												valueProjection: CompanionValue,
-												writeback: Always
-											}));
+											dispatchResult = makePersistentReceiverEffect({varId: -1, name: receiverVarName}, applyCall,
+												UpdatedReceiverAndValue, CompanionValue, Always, "CallExprBuilder.instanceMethodReceiverAndValue");
 										default:
 									}
 								case PureValue:
@@ -2328,24 +2258,14 @@ class CallExprBuilder {
 							// in the caller scope. Keep that effect explicit until the early legalization pass.
 							if (receiverVarName != null) {
 								if (usesAbstractReceiverFallback) {
-									return makeAST(EReceiverEffect({
-										receiver: {varId: -1, name: receiverVarName},
-										operation: makeAST(EBlock([
-											makeAST(EMatch(PVar(assignedValueVarName), valueExpr)),
-											makeAST(ETuple([outerCase, makeAST(EVar(assignedValueVarName))]))
-										])),
-										resultShape: UpdatedReceiverAndValue,
-										valueProjection: CompanionValue,
-										writeback: Always
-									})).def;
+									return makePersistentReceiverEffect({varId: -1, name: receiverVarName}, makeAST(EBlock([
+										makeAST(EMatch(PVar(assignedValueVarName), valueExpr)),
+										makeAST(ETuple([outerCase, makeAST(EVar(assignedValueVarName))]))
+									])), UpdatedReceiverAndValue, CompanionValue, Always,
+										"CallExprBuilder.reflectSetFieldAbstract").def;
 								}
-								return makeAST(EReceiverEffect({
-									receiver: {varId: receiverLocal != null ? receiverLocal.id : -1, name: receiverVarName},
-									operation: outerCase,
-									resultShape: UpdatedReceiver,
-									valueProjection: ReceiverValue,
-									writeback: WhenDiscarded
-								})).def;
+								return makePersistentReceiverEffect({varId: receiverLocal != null ? receiverLocal.id : -1, name: receiverVarName}, outerCase,
+									UpdatedReceiver, ReceiverValue, WhenDiscarded, "CallExprBuilder.reflectSetField").def;
 							}
 							return outerCase.def;
 						}
@@ -2480,13 +2400,9 @@ class CallExprBuilder {
 							]));
 
 							if (receiverVarName != null) {
-								return makeAST(EReceiverEffect({
-									receiver: {varId: receiverLocal != null ? receiverLocal.id : -1, name: receiverVarName},
-									operation: outerCase,
-									resultShape: UpdatedReceiverAndValue,
-									valueProjection: usesAbstractReceiverFallback ? NoValue : ReceiverValue,
-									writeback: usesAbstractReceiverFallback ? Always : WhenDiscarded
-								})).def;
+								return makePersistentReceiverEffect({varId: receiverLocal != null ? receiverLocal.id : -1, name: receiverVarName}, outerCase,
+									UpdatedReceiverAndValue, usesAbstractReceiverFallback ? NoValue : ReceiverValue,
+									usesAbstractReceiverFallback ? Always : WhenDiscarded, "CallExprBuilder.reflectDeleteField").def;
 							}
 
 							return ECase(outerCase, [
