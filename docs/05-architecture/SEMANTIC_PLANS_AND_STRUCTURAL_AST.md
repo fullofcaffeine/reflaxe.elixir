@@ -177,7 +177,9 @@ failures are fail-closed, the frozen order is enforced, and the seven historical
 are now transparent groups whose 578 child passes execute in the single outer runner. Persistent
 `EReceiverEffect` lowering now runs once under `ReceiverEffectLowering` in `"bootstrap"` using the
 request-local collision-aware temp allocator (`PassContext.allocateIndexedTemps`), enforces zero
-surviving or reintroduced markers immediately after the owner, and no longer runs the historical
+surviving markers immediately after the owner (with `assertPrePrinterLegal` catching late post-owner
+reintroduction in default builds and `-D reflaxe_elixir_validate_legality` attributing the exact
+reintroducing pass), and no longer runs the historical
 `ReceiverEffectLowering_Final` or `ReduceWhileAccumulator_Final` replays. The other bullets remain
 reviewed debt, not claims that every later architecture slice has shipped.
 

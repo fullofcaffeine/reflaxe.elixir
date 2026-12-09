@@ -36,7 +36,8 @@ mkdir -p \
   "$WORK_DIR/neg_dynamic_unop" \
   "$WORK_DIR/neg_nonlvalue" \
   "$WORK_DIR/neg_nonlvalue_unop" \
-  "$WORK_DIR/neg_nested"
+  "$WORK_DIR/neg_nested" \
+  "$WORK_DIR/neg_nested_assignop"
 
 cat >"$WORK_DIR/src/Main.hx" <<'EOF'
 class Main {
@@ -492,6 +493,36 @@ fi
 if ! grep -Fq "write the updated Array back explicitly" "$NESTED_LOG"; then
   echo "[receiver-effect-plan] ERROR: nested Array indexed write produced unexpected diagnostic" >&2
   tail -n 60 "$NESTED_LOG" >&2
+  exit 1
+fi
+
+# 11. Negative check: nested Array compound indexed write (grid[0][0] += 9) must fail closed even after Haxe desugaring
+mkdir -p "$WORK_DIR/src_neg_nested_assignop"
+cat >"$WORK_DIR/src_neg_nested_assignop/NegNestedAssignOp.hx" <<'EOF'
+class NegNestedAssignOp {
+	static function addCell(grid:Array<Array<Int>>):Array<Array<Int>> {
+		grid[0][0] += 9;
+		return grid;
+	}
+
+	public static function main():Void {
+		var res = addCell([[1, 2]]);
+		trace(res.length);
+	}
+}
+EOF
+
+NESTED_ASSIGNOP_LOG="$WORK_DIR/neg_nested_assignop.log"
+if "$ROOT_DIR/scripts/with-timeout.sh" --secs 120 --cwd "$ROOT_DIR" -- \
+  haxe -cp "$WORK_DIR/src_neg_nested_assignop" -main NegNestedAssignOp -lib reflaxe -lib reflaxe.elixir --no-output \
+  -D "elixir_output=$WORK_DIR/neg_nested_assignop" -D app_name=NegNestedAssignOp >"$NESTED_ASSIGNOP_LOG" 2>&1 </dev/null; then
+  echo "[receiver-effect-plan] ERROR: nested Array compound indexed write unexpectedly succeeded" >&2
+  exit 1
+fi
+
+if ! grep -Fq "write the updated Array back explicitly" "$NESTED_ASSIGNOP_LOG"; then
+  echo "[receiver-effect-plan] ERROR: nested Array compound indexed write produced unexpected diagnostic" >&2
+  tail -n 60 "$NESTED_ASSIGNOP_LOG" >&2
   exit 1
 fi
 

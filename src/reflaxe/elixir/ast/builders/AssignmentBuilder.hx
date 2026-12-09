@@ -748,6 +748,7 @@ class AssignmentBuilder {
 			CompanionValue, Always, "AssignmentBuilder.arrayIndexAssign").def;
 	}
 
+	/** Lowers unary `++`/`--` on a supported local or local-field `Array<T>` element via persistent `EReceiverEffect`. **/
 	static function buildLocalArrayIndexUnop(assign:LocalArrayIndexAssign, arithmeticOp:reflaxe.elixir.ast.ElixirAST.EBinaryOp, postFix:Bool,
 			targetExpr:TypedExpr, context:CompilationContext):ElixirASTDef {
 		var id = context != null ? context.generateNodeId() : "node";
@@ -845,8 +846,11 @@ class AssignmentBuilder {
 
 		function buildForOp(op:Binop, syntheticLhs:TypedExpr, rhs:TypedExpr, aliasBaseId:Int, aliasIdxId:Null<Int>):Null<ElixirASTDef> {
 			var assign = detectLocalArrayIndexAssign(syntheticLhs, context);
-			if (assign == null)
+			if (assign == null) {
+				if (diagnoseUnsupportedArrayIndexAssign(syntheticLhs, context))
+					return ENil;
 				return null;
+			}
 			return switch (op) {
 				case OpAssign:
 					buildLocalArrayIndexAssign(assign, rhs, context, aliasBaseId, aliasIdxId);
