@@ -132,8 +132,9 @@ post-owner disposition:
   `"bootstrap"` on the request-local `PassContext` with collision-aware indexed temporary allocation
   (`PassContext.allocateIndexedTemps`, no static temp counter). `assertNoReceiverEffects` requires
   zero surviving markers immediately after the owner, while `assertPrePrinterLegal` catches any late
-  post-owner reintroduction in default builds and `-D reflaxe_elixir_validate_legality` attributes it
-  to the exact reintroducing pass.
+  post-owner reintroduction in default builds, `-D reflaxe_elixir_validate_legality` narrows it to
+  the phase boundary where it first appears, and `-D reflaxe_elixir_receiver_effect_report=<path>`
+  (along with the marker's `producer=` label) identifies the exact reintroducing pass.
   `-D reflaxe_elixir_receiver_effect_report=<path>` emits deterministic builder, after-owner, and
   granular per-pass producer/consumer traces. The historical `ReceiverEffectLowering_Final` and
   `ReduceWhileAccumulator_Final` replays are removed.

@@ -148,8 +148,10 @@ builder producer attaches explicit `Persistent` representation and producer attr
 temporaries via `PassContext.allocateIndexedTemps` (no static temp counter) and lowers all
 expression contexts including `throw`/`raise`/`pin`/`use`/`receive` timeout, and
 `PhaseLegalityValidator.assertNoReceiverEffects` enforces zero surviving markers immediately after
-the owner (while pre-printer catches any late post-owner reintroduction in default builds, and
-`-D reflaxe_elixir_validate_legality` attributes it to the exact reintroducing pass). The historical
+the owner (while pre-printer catches any late post-owner reintroduction in default builds,
+`-D reflaxe_elixir_validate_legality` narrows it to the phase boundary where it first appears, and
+`-D reflaxe_elixir_receiver_effect_report=<path>` or the marker's `producer=` identifies the exact
+reintroducing pass). The historical
 `ReceiverEffectLowering_Final` and `ReduceWhileAccumulator_Final` replays are removed after full
 snapshot byte-parity and BEAM runtime verification. Managed receivers remain categorically forbidden
 in `EReceiverEffect`, and ambiguous `Dynamic`, non-lvalue `Array`, or unsupported nested/deep-field

@@ -178,8 +178,9 @@ are now transparent groups whose 578 child passes execute in the single outer ru
 `EReceiverEffect` lowering now runs once under `ReceiverEffectLowering` in `"bootstrap"` using the
 request-local collision-aware temp allocator (`PassContext.allocateIndexedTemps`), enforces zero
 surviving markers immediately after the owner (with `assertPrePrinterLegal` catching late post-owner
-reintroduction in default builds and `-D reflaxe_elixir_validate_legality` attributing the exact
-reintroducing pass), and no longer runs the historical
+reintroduction in default builds, `-D reflaxe_elixir_validate_legality` narrowing it to the phase
+boundary where it first appears, and `-D reflaxe_elixir_receiver_effect_report=<path>` or the
+marker's `producer=` label identifying the exact reintroducing pass), and no longer runs the historical
 `ReceiverEffectLowering_Final` or `ReduceWhileAccumulator_Final` replays. The other bullets remain
 reviewed debt, not claims that every later architecture slice has shipped.
 
