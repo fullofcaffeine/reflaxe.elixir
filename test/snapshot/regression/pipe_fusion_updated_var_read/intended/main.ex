@@ -41,7 +41,7 @@ defmodule Main do
   end
   defp escaped_brace_interpolation_reading_updated_var(rec) do
     rec = Map.put(rec, :tag, "ok")
-    rec = Map.put(rec, :summary, "#{StringTools.replace("a" <> "}" <> "b", "}", rec.tag)}")
+    rec = Map.put(rec, :summary, "#{StringTools.replace("a}b", "}", rec.tag)}")
     rec.summary
   end
   defp assert_eq(label, actual, expected) do

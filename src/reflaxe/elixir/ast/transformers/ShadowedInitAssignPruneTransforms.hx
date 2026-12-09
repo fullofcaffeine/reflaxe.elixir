@@ -401,6 +401,15 @@ class ShadowedInitAssignPruneTransforms {
 				for (field in fields)
 					expressions.push(field.value);
 				analyzeNameBindingSequence(expressions, name, false);
+			case EInterpolatedString(parts):
+				var expressions:Array<ElixirAST> = [];
+				if (parts != null)
+					for (part in parts)
+						switch (part) {
+							case Literal(_):
+							case Expr(partExpr): expressions.push(partExpr);
+						}
+				analyzeNameBindingSequence(expressions, name, false);
 			case EBitstring(segments):
 				var expressions:Array<ElixirAST> = [];
 				for (segment in segments) {

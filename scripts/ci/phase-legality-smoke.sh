@@ -91,15 +91,19 @@ fi
 for token in \
   "checkpoint=builder-output" \
   "checkpoint=pre-printer" \
-  "explicit-user-injection=3" \
-  "migration-debt=1" \
-  "ElixirASTTransformer.stringInterpolationPass=1"; do
+  "explicit-user-injection=3"; do
   if ! grep -Fq "$token" "$REPORT_FILE"; then
     echo "[phase-legality] ERROR: inventory report missing expected token: $token" >&2
     cat "$REPORT_FILE" >&2
     exit 1
   fi
 done
+
+if grep -Fq "ElixirASTTransformer.stringInterpolationPass" "$REPORT_FILE"; then
+  echo "[phase-legality] ERROR: structural interpolation must not emit ERaw migration debt" >&2
+  cat "$REPORT_FILE" >&2
+  exit 1
+fi
 
 if grep -F "module=Main " "$REPORT_FILE" | grep -Fq "unclassified-legacy"; then
   echo "[phase-legality] ERROR: Main unexpectedly reported unclassified-legacy raw nodes" >&2

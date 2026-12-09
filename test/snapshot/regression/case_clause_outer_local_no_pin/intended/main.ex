@@ -87,10 +87,10 @@ defmodule Main do
       "never"
     else
       g = elem(p, 1)
-      g1 = elem(p, 2)
+      g_value = elem(p, 2)
       (case g do
         {:s_ok, value} ->
-          (case g1 do
+          (case g_value do
             {:s_err, e} -> "#{value}:#{e}"
             _ -> "other"
           end)

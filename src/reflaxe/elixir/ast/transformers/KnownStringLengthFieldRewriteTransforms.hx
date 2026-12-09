@@ -424,6 +424,25 @@ class KnownStringLengthFieldRewriteTransforms {
 				];
 				changed ? makeASTWithMeta(EKeywordList(rewrittenPairs), node.metadata, node.pos) : node;
 
+			case EInterpolatedString(parts):
+				if (parts == null) {
+					node;
+				} else {
+					var changed = false;
+					var rewrittenParts:Array<EInterpolationPart> = [];
+					for (part in parts) {
+						switch (part) {
+							case Literal(_): rewrittenParts.push(part);
+							case Expr(partExpr):
+								var nextExpr = rewrite(partExpr, knownStrings);
+								if (nextExpr != partExpr)
+									changed = true;
+								rewrittenParts.push(Expr(nextExpr));
+						}
+					}
+					changed ? makeASTWithMeta(EInterpolatedString(rewrittenParts), node.metadata, node.pos) : node;
+				}
+
 			case EBitstring(segments):
 				var changed = false;
 				var rewrittenSegments = [

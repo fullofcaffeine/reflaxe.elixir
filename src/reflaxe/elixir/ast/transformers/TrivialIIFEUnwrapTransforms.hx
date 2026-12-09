@@ -230,6 +230,20 @@ class TrivialIIFEUnwrapTransforms {
 					}
 				safe;
 
+			case EInterpolatedString(parts):
+				var safe = true;
+				if (parts != null)
+					for (part in parts)
+						switch (part) {
+							case Literal(_):
+							case Expr(partExpr):
+								if (!isCallerBindingFree(partExpr)) {
+									safe = false;
+									break;
+								}
+						}
+				safe;
+
 			case EBitstring(segments):
 				var safe = true;
 				for (segment in segments)

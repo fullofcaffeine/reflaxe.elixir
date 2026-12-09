@@ -13,7 +13,7 @@ defmodule GenServerRef_Impl_ do
     via
   end
   def global(name) do
-    ref = elixir__.("{:global, #{if (name == nil), do: "null", else: name}}")
+    ref = elixir__.("{:global, #{if (Kernel.is_nil(name)), do: "null", else: name}}")
     ref
   end
   def is_alive(this1) do

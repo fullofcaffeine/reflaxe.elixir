@@ -105,6 +105,13 @@ class VariableUsageCollector {
 				for (k in tmp.keys())
 					if (!shadowed.exists(k))
 						refs.set(k, true);
+			case EInterpolatedString(parts):
+				if (parts != null)
+					for (part in parts)
+						switch (part) {
+							case Literal(_):
+							case Expr(expr): walk(expr, shadowed, refs);
+						}
 
 			// Blocks / groups
 			case EBlock(stmts):

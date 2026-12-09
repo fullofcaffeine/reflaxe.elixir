@@ -1,8 +1,9 @@
 # Structural Elixir AST and focused semantic plans
 
 Status: **accepted direction for staged 1.x work; exhaustive traversal, strict transparent registry,
-request-local analysis, phase legality, single-owner persistent receiver effects, and
-printer-independent result flow are implemented, while later semantic/runtime slices remain gated**
+request-local analysis, phase legality, single-owner persistent receiver effects,
+printer-independent result flow, and structural string interpolation are implemented, while later
+semantic/runtime slices remain gated**
 
 Planning issue: [GitHub issue #38](https://github.com/fullofcaffeine/reflaxe.elixir/issues/38)
 
@@ -190,7 +191,19 @@ passes preserve trailing numeric values in `EBlock`, `EDo`, and `EFn` bodies. `F
 definitions (static var helpers/wrappers, superclass forwarding methods, enum constructors, and enum
 metadata helpers) carry explicit `Value` or `Void` `FunctionResultContract` metadata, while
 `Unchecked` is available for intentionally unchecked definitions and uncontracted pass-synthesized
-definitions are skipped. The other bullets remain reviewed debt, not claims that every later
+definitions are skipped. Compiler-owned string interpolation is now structural through printing:
+`ElixirASTDef` carries `EInterpolatedString(parts:Array<EInterpolationPart>)` (`Literal(text)` and
+`Expr(expr)`), `stringInterpolationPass` flattens `StringConcat` chains and merges adjacent literals
+into `EInterpolatedString` instead of emitting `ERaw`, the fused traversal engine plus manual
+analyzers/walkers (`OptimizedVarUseAnalyzer`, `VariableUsageCollector`, `UnusedDefpPrune`,
+`ControlFlowStateHoistTransforms`, `TrivialIIFEUnwrapTransforms`, `ShadowedInitAssignPruneTransforms`,
+`KnownStringLengthFieldRewriteTransforms`, `ReceiverEffectLoweringTransforms`,
+`InlineUnderscoreTempUsedOnceTransforms`, `ClosureUnusedAssignmentDiscardTransforms`,
+`EFnArgCleanupTransforms`, `DefParamUsedBaseNamePromotionFinalTransforms`, `HygieneTransforms`)
+visit embedded `Expr` parts structurally. `InterpolateIIFEWrapTransforms` owns structural IIFE
+wrapping for multi-statement/assignment `Expr` parts (by inspecting AST nodes, never printed text),
+while `ElixirASTPrinter` alone owns quoting, coalesced literal escaping, literal `\#{`, and
+`#{child}` emission. The other bullets remain reviewed debt, not claims that every later
 architecture slice has shipped.
 
 The existing generated pass inventory freezes pass order and count. Each implementation slice adds
