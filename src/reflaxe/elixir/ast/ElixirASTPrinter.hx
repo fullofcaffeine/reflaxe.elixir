@@ -3,6 +3,7 @@ package reflaxe.elixir.ast;
 #if (macro || reflaxe_runtime)
 import reflaxe.elixir.ast.ElixirAST;
 import reflaxe.elixir.ast.ElixirASTBuilder;
+import reflaxe.elixir.ast.PrintContext;
 import haxe.macro.Expr.Position;
 
 using StringTools;
@@ -37,14 +38,6 @@ using StringTools;
  * @see docs/03-compiler-development/INTERMEDIATE_AST_REFACTORING_PRD.md
  */
 class ElixirASTPrinter {
-	// Counter for generating unique loop function names
-	static var loopIdCounter:Int = 0;
-	static var sourceMapMarkerEmitter:Null<(pos:Position) -> String> = null;
-
-	public static function setSourceMapMarkerEmitter(emitter:Null<(pos:Position) -> String>):Void {
-		sourceMapMarkerEmitter = emitter;
-	}
-
 	/**
 	 * Public API for printing a single AST (used by ElixirASTBuilder for injection)
 	 *
@@ -53,7 +46,6 @@ class ElixirASTPrinter {
 	 * HOW: Calls main print function with zero indentation
 	 */
 	public static function printAST(ast:ElixirAST, ?context:reflaxe.elixir.CompilationContext):String {
-		// Context will be used in future for context-aware printing
 		return print(ast, 0);
 	}
 
@@ -72,33 +64,50 @@ class ElixirASTPrinter {
 	 * - Reuses the same wrapping rules as function arguments (parens/IIFE as needed).
 	 */
 	public static function printASTForInjectionSubstitution(ast:ElixirAST):String {
-		// __elixir__ substitutions are spliced into already-delimited call sites (e.g. `foo({0})`),
-		// and multi-line control-flow expressions like `if ... do ... end` are valid arguments in Elixir.
-		// We still rely on printFunctionArg to add parens for inline `if` / case/cond/with, etc.
-		return printFunctionArg(ast, 0);
+		return new PrinterSession(PrintContext.EMPTY).printFunctionArg(ast, 0);
 	}
 
 	/**
-	 * Main entry point: Convert ElixirAST to formatted string
+	 * Print an AST node using an explicit immutable `PrintContext`.
 	 *
-	 * WHY: Single public interface for all printing needs
-	 * WHAT: Recursively converts AST tree to formatted Elixir code
-	 * HOW: Delegates to specific handlers based on node type
+	 * WHY: Eliminates global mutable printer state so rendering the same AST + context
+	 * always yields identical bytes regardless of module order or prior runs.
 	 */
-	// Track current module name to enable context-aware printing (e.g., Repo qualification)
-	static var currentModuleName:Null<String> = null;
+	public static function printWithContext(ast:ElixirAST, ctx:PrintContext, indent:Int = 0):String {
+		return new PrinterSession(ctx != null ? ctx : PrintContext.EMPTY).print(ast, indent);
+	}
 
-	static var observedAppPrefix:Null<String> = null;
-
+	/**
+	 * Main entry point: Convert ElixirAST to formatted string using an empty `PrintContext`.
+	 */
 	public static function print(ast:ElixirAST, indent:Int = 0):String {
+		return printWithContext(ast, PrintContext.EMPTY, indent);
+	}
+
+	/**
+	 * Print a pattern using an empty `PrintContext`.
+	 */
+	public static function printPattern(pattern:EPattern):String {
+		return new PrinterSession(PrintContext.EMPTY).printPattern(pattern);
+	}
+}
+
+private final class PrinterSession {
+	final ctx:PrintContext;
+
+	public function new(ctx:PrintContext) {
+		this.ctx = ctx;
+	}
+
+	public function print(ast:ElixirAST, indent:Int = 0):String {
 		// Handle null nodes
 		if (ast == null) {
 			return "";
 		}
 
 		var prefix = "";
-		if (sourceMapMarkerEmitter != null && ast.pos != null) {
-			prefix = sourceMapMarkerEmitter(ast.pos);
+		if (ctx.sourceMapMarkerEmitter != null && ast.pos != null) {
+			prefix = ctx.sourceMapMarkerEmitter(ast.pos);
 		}
 
 		#if debug_ast_printer
@@ -107,41 +116,12 @@ class ElixirASTPrinter {
 		var result = switch (ast.def) {
 			case EDefmodule(name, doBlock):
 				var moduleContent = '';
-
-				// Add @compile directive to silence unused private functions (late sweep)
-				// Compute defp names/arity directly from doBlock
-				var nowarnList:Array<String> = [];
 				// Unwrap parentheses around the module do-block to avoid stray parentheses lines
 				var doBlockUnwrapped = switch (doBlock.def) {
 					case EParen(inner): inner;
 					default: doBlock;
 				};
-				switch (doBlockUnwrapped.def) {
-					case EBlock(stmts):
-						for (s in stmts)
-							switch (s.def) {
-								case EDefp(fnName, fnArgs, _, _):
-									var arity = fnArgs.length;
-									nowarnList.push(fnName + ': ' + arity);
-								default:
-							}
-					default:
-				}
-				// Printer de-semanticization: do not inject @compile here; handled by transforms if needed
-
-				// Preserve and set current module context
-				var prevModule = currentModuleName;
-				currentModuleName = name;
-
-				// Capture observed app prefix if this is an <App>.Repo module
-				if (observedAppPrefix == null) {
-					var idxCap = name.indexOf(".Repo");
-					if (idxCap > 0)
-						observedAppPrefix = name.substring(0, idxCap);
-					var idxWeb = name.indexOf("Web");
-					if (idxWeb > 0)
-						observedAppPrefix = name.substring(0, idxWeb);
-				}
+				var modulePrinter = new PrinterSession(ctx.withModule(name));
 
 				// Exception modules: emit `defexception` inside the module.
 				//
@@ -177,146 +157,6 @@ class ElixirASTPrinter {
 						moduleContent += indentStr(indent + 1) + 'defexception [' + fieldsList + ']\n';
 					}
 				}
-
-				// Optional alias injection for Repo in non-Web modules
-				inline function needsRepoAliasInBlock(block:ElixirAST):Bool {
-					var hasAlias = false;
-					var hasBare = false;
-					switch (block.def) {
-						case EBlock(stmts):
-							for (s in stmts)
-								switch (s.def) {
-									case EAlias(module, as) if ((as == null || as == "Repo")):
-										if (module != null && module.indexOf(".Repo") > 0) hasAlias = true;
-									default:
-								}
-							// scan for bare repo like above
-							function scan(n:ElixirAST):Void {
-								if (n == null || n.def == null || hasBare)
-									return;
-								switch (n.def) {
-									case ERemoteCall({def: EVar(m)}, _, _):
-										if (m == "Repo")
-											hasBare = true;
-									case ECall({def: EVar(m)}, _, _):
-										if (m == "Repo")
-											hasBare = true;
-									case EBlock(es):
-										for (e in es)
-											scan(e);
-									case EIf(c, t, e):
-										scan(c);
-										scan(t);
-										if (e != null)
-											scan(e);
-									case ECase(e, cs):
-										scan(e);
-										for (cl in cs) {
-											if (cl.guard != null)
-												scan(cl.guard);
-											scan(cl.body);
-										}
-									case ECond(cs):
-										for (cl in cs) {
-											scan(cl.condition);
-											scan(cl.body);
-										}
-									case EMatch(_, rhs):
-										scan(rhs);
-									case EBinary(_, l, r):
-										scan(l);
-										scan(r);
-									case ERemoteCall(m, _, args):
-										scan(m);
-										for (a in args)
-											scan(a);
-									case ECall(t, _, args):
-										if (t != null)
-											scan(t);
-										for (a in args)
-											scan(a);
-									default:
-								}
-							}
-							for (s in stmts)
-								scan(s);
-						default:
-					}
-					return (hasBare && !hasAlias);
-				}
-				// Printer de-semanticization: do not inject Repo alias here
-
-				// Ensure alias Phoenix.SafePubSub as SafePubSub when bare SafePubSub references exist
-				inline function needsSafePubSubAliasInBlock(block:ElixirAST):Bool {
-					var hasAlias = false;
-					var needs = false;
-					switch (block.def) {
-						case EBlock(stmts) | EDo(stmts):
-							for (s in stmts)
-								switch (s.def) {
-									case EAlias(module, as) if (as == "SafePubSub" || module == "Phoenix.SafePubSub"): hasAlias = true;
-									default:
-								}
-							function scan(n:ElixirAST):Void {
-								if (n == null || n.def == null || needs)
-									return;
-								switch (n.def) {
-									case ERemoteCall({def: EVar(m)}, _, _) if (m == "SafePubSub"):
-										needs = true;
-									case ECall({def: EVar(m2)}, _, _) if (m2 == "SafePubSub"):
-										needs = true;
-									case EVar(v) if (v == "SafePubSub"):
-										needs = true;
-									case ERaw(code):
-										if (code != null && code.indexOf("SafePubSub.") != -1)
-											needs = true;
-									case EDef(_, _, _, b):
-										scan(b);
-									case EDefp(_, _, _, privateBody):
-										scan(privateBody);
-									case EBlock(es):
-										for (e in es)
-											scan(e);
-									case EIf(c, t, e):
-										scan(c);
-										scan(t);
-										if (e != null)
-											scan(e);
-									case ECase(e, cs):
-										scan(e);
-										for (cl in cs) {
-											if (cl.guard != null)
-												scan(cl.guard);
-											scan(cl.body);
-										}
-									case EBinary(_, l, r):
-										scan(l);
-										scan(r);
-									case ERemoteCall(m, _, as):
-										scan(m);
-										if (as != null)
-											for (a in as)
-												scan(a);
-									case ECall(t, _, argsList):
-										if (t != null)
-											scan(t);
-										if (argsList != null)
-											for (a in argsList)
-												scan(a);
-									default:
-								}
-							}
-							for (s in stmts)
-								scan(s);
-						default:
-					}
-					return needs && !hasAlias;
-				}
-				// Printer de-semanticization: SafePubSub alias handled by transforms
-
-				// Ensure `require Ecto.Query` in Web modules (LiveView/Controller often use Ecto DSL)
-				// This avoids macro-availability errors; harmless if unused
-				// Printer de-semanticization: Ecto.Query require handled by transforms
 
 				// Ensure `require Ecto.Query` when Ecto.Query macros are used in the module body
 				inline function needsEctoRequireInBlock(block:ElixirAST):Bool {
@@ -393,14 +233,11 @@ class ElixirASTPrinter {
 									c += "\n";
 								c;
 							default:
-								indentStr(indent + 1) + print(doBlockUnwrapped, indent + 1);
+								indentStr(indent + 1) + modulePrinter.print(doBlockUnwrapped, indent + 1);
 						}
 					default:
-						indentStr(indent + 1) + print(doBlockUnwrapped, indent + 1);
+						indentStr(indent + 1) + modulePrinter.print(doBlockUnwrapped, indent + 1);
 				});
-
-				// Restore context
-				currentModuleName = prevModule;
 
 				var moduleResult = 'defmodule ${name} do\n' + moduleContent + '\n' + indentStr(indent) + 'end\n';
 
@@ -430,9 +267,7 @@ class ElixirASTPrinter {
 					// then sorted instance fields (already sorted in metadata).
 					var fieldsList = exceptionFields.map(f -> ":" + f).join(", ");
 					result += indentStr(indent + 1) + 'defexception [' + fieldsList + ']\n';
-					// Set module context while printing body for proper qualification
-					var prevModuleCtx = currentModuleName;
-					currentModuleName = name;
+					var modulePrinter = new PrinterSession(ctx.withModule(name));
 
 					// Print any other methods (like toString)
 					for (expr in body) {
@@ -453,116 +288,35 @@ class ElixirASTPrinter {
 											result += c;
 										}
 									default:
-										var exprStr = print(expr, indent + 1);
+										var exprStr = modulePrinter.print(expr, indent + 1);
 										if (!exprStr.startsWith("defstruct")) {
 											result += indentStr(indent + 1) + exprStr + '\n';
 										}
 								}
 							default:
-								var exprStr = print(expr, indent + 1);
+								var exprStr = modulePrinter.print(expr, indent + 1);
 								if (!exprStr.startsWith("defstruct")) {
 									result += indentStr(indent + 1) + exprStr + '\n';
 								}
 						}
 					}
-					// Restore printer module context
-					currentModuleName = prevModuleCtx;
 
 					result += indentStr(indent) + 'end\n';
 					result;
 				} else {
 					// Regular module
 					var result = 'defmodule ${name} do\n';
-					// Printer de-semanticization: do not inject @compile here; handled by transforms if needed
-					// Preserve and set current module context for body printing
-					var prevModuleCtx = currentModuleName;
-					currentModuleName = name;
-
-					// Inject alias Phoenix.SafePubSub as SafePubSub when bare references exist in EModule body
-					inline function moduleNeedsSafePubSubAlias(stmts:Array<ElixirAST>):Bool {
-						var hasAlias = false;
-						var needs = false;
-						for (s in stmts)
-							switch (s.def) {
-								case EAlias(module, as) if (as == 'SafePubSub' || module == 'Phoenix.SafePubSub'):
-									hasAlias = true;
-								default:
-							}
-						function scan(n:ElixirAST):Void {
-							if (needs || n == null || n.def == null)
-								return;
-							switch (n.def) {
-								case ERemoteCall({def: EVar(m)}, _, _) if (m == 'SafePubSub'):
-									needs = true;
-								case ECall({def: EVar(m2)}, _, _) if (m2 == 'SafePubSub'):
-									needs = true;
-								case EVar(v) if (v == 'SafePubSub'):
-									needs = true;
-								case ERaw(code):
-									if (code != null && code.indexOf('SafePubSub.') != -1)
-										needs = true;
-								case EDef(_, _, _, b):
-									scan(b);
-								case EDefp(_, _, _, privateBody):
-									scan(privateBody);
-								case EBlock(es):
-									for (e in es)
-										scan(e);
-								case EIf(c, t, e):
-									scan(c);
-									scan(t);
-									if (e != null)
-										scan(e);
-								case ECase(e, cs):
-									scan(e);
-									for (cl in cs) {
-										if (cl.guard != null)
-											scan(cl.guard);
-										scan(cl.body);
-									}
-								case EBinary(_, l, r):
-									scan(l);
-									scan(r);
-								case ERemoteCall(m, _, as):
-									scan(m);
-									if (as != null)
-										for (a in as)
-											scan(a);
-								case ECall(t, _, argsList):
-									if (t != null)
-										scan(t);
-									if (argsList != null)
-										for (a in argsList)
-											scan(a);
-								default:
-							}
-						}
-						for (s in stmts)
-							scan(s);
-						return needs && !hasAlias;
-					}
-					// Printer de-semanticization: SafePubSub alias handled by transforms
+					var modulePrinter = new PrinterSession(ctx.withModule(name));
 
 					// Print attributes
 					for (attr in attributes) {
-						result += indentStr(indent + 1) + printAttribute(attr) + '\n';
+						result += indentStr(indent + 1) + modulePrinter.printAttribute(attr) + '\n';
 					}
 
 					if (attributes.length > 0 && body.length > 0) {
 						result += '\n';
 					}
 
-					// Capture observed app prefix if this is an <App>.Repo module
-					if (observedAppPrefix == null) {
-						var idxCap2 = name.indexOf(".Repo");
-						if (idxCap2 > 0)
-							observedAppPrefix = name.substring(0, idxCap2);
-						var idxWeb2 = name.indexOf("Web");
-						if (idxWeb2 > 0)
-							observedAppPrefix = name.substring(0, idxWeb2);
-					}
-					// In Web modules, proactively require Ecto.Query for macro usage
-					// Printer de-semanticization: Ecto.Query require handled by transforms
 					// Inject `require Ecto.Query` when remote Ecto.Query macros are present in the body
 					var needsEcto = (function():Bool {
 						// Local helper for EModule body
@@ -645,14 +399,12 @@ class ElixirASTPrinter {
 											c += "\n";
 										result += c; // code already contains its own indentation
 									default:
-										result += indentStr(indent + 1) + print(expr, indent + 1) + '\n';
+										result += indentStr(indent + 1) + modulePrinter.print(expr, indent + 1) + '\n';
 								}
 							default:
-								result += indentStr(indent + 1) + print(expr, indent + 1) + '\n';
+								result += indentStr(indent + 1) + modulePrinter.print(expr, indent + 1) + '\n';
 						}
 					}
-					// Restore printer module context
-					currentModuleName = prevModuleCtx;
 
 					result += indentStr(indent) + 'end\n';
 					result;
@@ -671,7 +423,7 @@ class ElixirASTPrinter {
 	/**
 	 * Print a single AST node
 	 */
-	static function printNode(node:ElixirASTDef, indent:Int, ?metadata:ElixirMetadata):String {
+	function printNode(node:ElixirASTDef, indent:Int, ?metadata:ElixirMetadata):String {
 		return switch (node) {
 			// ================================================================
 			// Modules and Structure
@@ -682,104 +434,16 @@ class ElixirASTPrinter {
 				// This is handled in the main print() function, not here
 				// For now, generate regular defmodule
 				var result = 'defmodule ${name} do\n';
-				// Preserve and set current module name while printing this module body
-				var prevModuleCtx = currentModuleName;
-				currentModuleName = name;
+				var modulePrinter = new PrinterSession(ctx.withModule(name));
 
 				// Print attributes
 				for (attr in attributes) {
-					result += indentStr(indent + 1) + printAttribute(attr) + '\n';
+					result += indentStr(indent + 1) + modulePrinter.printAttribute(attr) + '\n';
 				}
 
 				if (attributes.length > 0 && body.length > 0) {
 					result += '\n';
 				}
-
-				// Inject alias <App>.Repo as Repo in non-Web modules when bare Repo.* is referenced
-				inline function needsRepoAlias(stmts:Array<ElixirAST>):Bool {
-					var hasAlias = false;
-					var hasBare = false;
-					for (s in stmts)
-						switch (s.def) {
-							case EAlias(module, as) if ((as == null || as == "Repo")):
-								// Any alias to *.Repo counts
-								if (module != null && module.indexOf(".Repo") > 0)
-									hasAlias = true;
-							default:
-						}
-					// Scan for bare Repo usage by walking AST
-					function scan(n:ElixirAST):Void {
-						if (n == null || n.def == null || hasBare)
-							return;
-						switch (n.def) {
-							case ERemoteCall({def: EVar(m)}, _, _):
-								if (m == "Repo")
-									hasBare = true;
-							case ECall({def: EVar(m)}, _, _):
-								if (m == "Repo")
-									hasBare = true;
-							case EDef(_, _, _, body):
-								scan(body);
-							case EDefp(_, _, _, body):
-								scan(body);
-							case EBlock(es):
-								for (e in es)
-									scan(e);
-							case EIf(c, t, e):
-								scan(c);
-								scan(t);
-								if (e != null)
-									scan(e);
-							case ECase(e, cs):
-								scan(e);
-								for (cl in cs) {
-									if (cl.guard != null)
-										scan(cl.guard);
-									scan(cl.body);
-								}
-							case ECond(cs):
-								for (cl in cs) {
-									scan(cl.condition);
-									scan(cl.body);
-								}
-							case EMatch(pat, rhs):
-								scan(rhs);
-							case EBinary(_, l, r):
-								scan(l);
-								scan(r);
-							case ERemoteCall(m, _, args):
-								scan(m);
-								for (a in args)
-									scan(a);
-							case ECall(t, _, args):
-								if (t != null)
-									scan(t);
-								for (a in args)
-									scan(a);
-							case ETuple(elts):
-								for (e in elts)
-									scan(e);
-							case EMap(pairs):
-								for (p in pairs) {
-									scan(p.key);
-									scan(p.value);
-								}
-							case EKeywordList(pairs):
-								for (p in pairs) {
-									scan(p.value);
-								}
-							case EStructUpdate(st, fields):
-								scan(st);
-								for (f in fields)
-									scan(f.value);
-							default:
-						}
-					}
-					for (s in stmts)
-						scan(s);
-					return (hasBare && !hasAlias);
-				}
-				// Printer de-semanticization: Repo alias handled by transforms
 
 				// Print body, unwrapping any top-level parentheses
 				for (expr in body) {
@@ -787,11 +451,8 @@ class ElixirASTPrinter {
 						case EParen(inner): inner;
 						default: expr;
 					};
-					result += indentStr(indent + 1) + print(normalizedExpr, indent + 1) + '\n';
+					result += indentStr(indent + 1) + modulePrinter.print(normalizedExpr, indent + 1) + '\n';
 				}
-
-				// Restore module context
-				currentModuleName = prevModuleCtx;
 
 				result += indentStr(indent) + 'end\n';
 				result;
@@ -1279,10 +940,10 @@ class ElixirASTPrinter {
 					if (module.indexOf('.') != -1)
 						return module;
 					inline function appPrefix():Null<String> {
-						if (currentModuleName == null)
+						if (ctx.currentModuleName == null)
 							return null;
-						var idx = currentModuleName.indexOf("Web");
-						return idx > 0 ? currentModuleName.substring(0, idx) : null;
+						var idx = ctx.currentModuleName.indexOf("Web");
+						return idx > 0 ? ctx.currentModuleName.substring(0, idx) : null;
 					}
 					var p = appPrefix();
 					return (p != null ? p + '.' + module : module);
@@ -1404,144 +1065,120 @@ class ElixirASTPrinter {
 					funcName = "assign";
 				}
 
-				// Special handling for while loop placeholders
-				if (funcName == "while_loop" && target == null && args.length == 2) {
-					// Generate an immediately invoked recursive function for while loops
-					// This creates a local recursive function that implements the loop
-					var condition = args[0];
-					var body = args[1];
-					var loopFuncName = "loop_" + (loopIdCounter++);
-
-					// Generate: (fn -> loop_x = fn -> if condition do body; loop_x.() else :ok end end; loop_x.() end).()
-					var lines = [];
-					lines.push('(fn ->');
-					lines.push('  ' + loopFuncName + ' = fn ' + loopFuncName + ' ->');
-					lines.push('    if ' + print(condition, 0) + ' do');
-					lines.push('      ' + print(body, 3));
-					lines.push('      ' + loopFuncName + '.(' + loopFuncName + ')');
-					lines.push('    else');
-					lines.push('      :ok');
-					lines.push('    end');
-					lines.push('  end');
-					lines.push('  ' + loopFuncName + '.(' + loopFuncName + ')');
-					lines.push('end).()');
-					lines.join('\n' + indentStr(indent));
-				} else {
-					// Normal function call
-					var argParts:Array<String> = [];
-					for (a in args) {
-						argParts.push(printFunctionArg(a, indent + 1));
-					}
-					var argStr = argParts.join(', ');
-					if (target != null) {
-						// Check if this is a function variable call (marked with empty funcName)
-						if (funcName == "") {
-							// Function variable call - ensure target is parenthesized when needed, then use .() syntax
-							var tStr = switch (target.def) {
-								// Capture syntax must end before the anonymous invocation's dot.
-								case EFn(_) | ECapture(_, _): '(' + print(target, indent) + ')';
-								case EParen(_): print(target, indent);
-								default: print(target, indent);
-							};
-							printCallWithStructuredArgs(tStr + '.', args, argParts, indent);
-						} else {
-							// Transform method call syntax to proper Elixir module calls
-							// Elixir doesn't support obj.method() - use Module.function(obj, args)
-
-							// Check if this is an Enum method (map, filter, reduce, etc.)
-							var isEnumMethod = switch (funcName) {
-								case "map" | "filter" | "reduce" | "each" | "find" | "reject" | "take" | "drop" | "any" | "all" | "count" | "member" |
-									"sort" | "reverse" | "zip" | "concat" | "flat_map" | "group_by" | "split" | "join" | "at" | "fetch" | "empty" | "sum" |
-									"min" | "max" | "uniq" | "with_index":
-									true;
-								default:
-									false;
-							};
-
-							if (isEnumMethod) {
-								// Transform: list.map(fn) → Enum.map(list, fn)
-								// The receiver becomes the first ordinary function argument. Use the same
-								// scope-preserving argument path as every other call: genuine multi-statement
-								// blocks retain an IIFE, while singleton blocks remain direct expressions.
-								var firstArgStr = printFunctionArg(target, indent + 1);
-								var enumArgs = [target].concat(args);
-								var enumArgParts = [firstArgStr].concat(argParts);
-								printCallWithStructuredArgs('Enum.' + funcName, enumArgs, enumArgParts, indent);
-							} else {
-								// Special-case: to_iso8601 on Date/NaiveDateTime values
-								if (funcName == "to_iso8601") {
-									// Generate explicit module call to preserve ISO8601 formatting
-									// and avoid implicit String.Chars conversions.
-									// We default to DateTime for runtime Date values.
-									var tstr = print(target, indent);
-									return 'DateTime.to_iso8601(' + tstr + ')';
-								}
-								// Special-case: list.push(elem) → list = Enum.concat(list, [elem])
-								if (funcName == "push") {
-									// Only when target is a simple variable (lowercase start)
-									switch (target.def) {
-										case EVar(varName):
-											// A module such as `:queue` is not a variable to rebind.
-											if (reflaxe.elixir.ast.naming.ElixirNaming.isVariableStart(varName.charAt(0))) {
-												// Use the first argument only
-												var printedArg = args.length > 0 ? printFunctionArg(args[0]) : "";
-												return varName + ' = Enum.concat(' + varName + ', [' + printedArg + '])';
-											}
-										default:
-									}
-								}
-								// Check if target is a block expression that needs parentheses
-								var targetStr = switch (target.def) {
-									case ECase(_, _) | ECond(_) | EWith(_, _, _):
-										// Block expressions need parentheses when used as method call targets
-										// Generate: (case...end) |> Module.function()
-										'(' + print(target, indent) + ') |> Kernel.' + funcName;
-									case EIf(_, _, elseBranch) if (elseBranch != null):
-										// If expressions with else branches need parentheses too
-										'(' + print(target, indent) + ') |> Kernel.' + funcName;
-									default:
-										// Regular expressions can be method call targets directly
-										// Qualify bare Repo.* to <App>.Repo.* within <App>Web modules
-										var modStr = switch (target.def) {
-											case EVar(name) if (name == "Repo"):
-												var idx = (currentModuleName != null) ? currentModuleName.indexOf("Web") : -1;
-												if (idx > 0) currentModuleName.substring(0, idx) + ".Repo" else {
-													if (observedAppPrefix != null)
-														observedAppPrefix + ".Repo"
-													else {
-														try {
-															var app = reflaxe.elixir.PhoenixMapper.getAppModuleName();
-															if (app != null && app.length > 0)
-																app + ".Repo"
-															else
-																name;
-														} catch (e) {
-															name;
-														}
-													}
-												};
-											case EVar(name):
-												// Avoid print-time module qualification heuristics.
-												// Module qualification must be handled by AST passes that can validate
-												// whether the qualified module actually exists.
-												name;
-											default:
-												print(target, indent);
-										};
-										modStr + '.' + funcName;
-								};
-								printCallWithStructuredArgs(targetStr, args, argParts, indent);
-							}
-						}
+				// Normal function call
+				var argParts:Array<String> = [];
+				for (a in args) {
+					argParts.push(printFunctionArg(a, indent + 1));
+				}
+				var argStr = argParts.join(', ');
+				if (target != null) {
+					// Check if this is a function variable call (marked with empty funcName)
+					if (funcName == "") {
+						// Function variable call - ensure target is parenthesized when needed, then use .() syntax
+						var tStr = switch (target.def) {
+							// Capture syntax must end before the anonymous invocation's dot.
+							case EFn(_) | ECapture(_, _): '(' + print(target, indent) + ')';
+							case EParen(_): print(target, indent);
+							default: print(target, indent);
+						};
+						printCallWithStructuredArgs(tStr + '.', args, argParts, indent);
 					} else {
-						// `defstruct` is a Kernel macro whose idiomatic declaration form omits
-						// call parentheses. Keeping this target-syntax rule in the printer lets
-						// structured AST builders emit native structs without raw Elixir text.
-						if (funcName == "defstruct")
-							'defstruct ' + argStr
-						else
-							printCallWithStructuredArgs(funcName, args, argParts, indent);
+						// Transform method call syntax to proper Elixir module calls
+						// Elixir doesn't support obj.method() - use Module.function(obj, args)
+
+						// Check if this is an Enum method (map, filter, reduce, etc.)
+						var isEnumMethod = switch (funcName) {
+							case "map" | "filter" | "reduce" | "each" | "find" | "reject" | "take" | "drop" | "any" | "all" | "count" | "member" | "sort" |
+								"reverse" | "zip" | "concat" | "flat_map" | "group_by" | "split" | "join" | "at" | "fetch" | "empty" | "sum" | "min" | "max" |
+								"uniq" | "with_index":
+								true;
+							default:
+								false;
+						};
+
+						if (isEnumMethod) {
+							// Transform: list.map(fn) → Enum.map(list, fn)
+							// The receiver becomes the first ordinary function argument. Use the same
+							// scope-preserving argument path as every other call: genuine multi-statement
+							// blocks retain an IIFE, while singleton blocks remain direct expressions.
+							var firstArgStr = printFunctionArg(target, indent + 1);
+							var enumArgs = [target].concat(args);
+							var enumArgParts = [firstArgStr].concat(argParts);
+							printCallWithStructuredArgs('Enum.' + funcName, enumArgs, enumArgParts, indent);
+						} else {
+							// Special-case: to_iso8601 on Date/NaiveDateTime values
+							if (funcName == "to_iso8601") {
+								// Generate explicit module call to preserve ISO8601 formatting
+								// and avoid implicit String.Chars conversions.
+								// We default to DateTime for runtime Date values.
+								var tstr = print(target, indent);
+								return 'DateTime.to_iso8601(' + tstr + ')';
+							}
+							// Special-case: list.push(elem) → list = Enum.concat(list, [elem])
+							if (funcName == "push") {
+								// Only when target is a simple variable (lowercase start)
+								switch (target.def) {
+									case EVar(varName):
+										// A module such as `:queue` is not a variable to rebind.
+										if (reflaxe.elixir.ast.naming.ElixirNaming.isVariableStart(varName.charAt(0))) {
+											// Use the first argument only
+											var printedArg = args.length > 0 ? printFunctionArg(args[0]) : "";
+											return varName + ' = Enum.concat(' + varName + ', [' + printedArg + '])';
+										}
+									default:
+								}
+							}
+							// Check if target is a block expression that needs parentheses
+							var targetStr = switch (target.def) {
+								case ECase(_, _) | ECond(_) | EWith(_, _, _):
+									// Block expressions need parentheses when used as method call targets
+									// Generate: (case...end) |> Module.function()
+									'(' + print(target, indent) + ') |> Kernel.' + funcName;
+								case EIf(_, _, elseBranch) if (elseBranch != null):
+									// If expressions with else branches need parentheses too
+									'(' + print(target, indent) + ') |> Kernel.' + funcName;
+								default:
+									// Regular expressions can be method call targets directly
+									// Qualify bare Repo.* to <App>.Repo.* within <App>Web modules
+									var modStr = switch (target.def) {
+										case EVar(name) if (name == "Repo"):
+											var idx = (ctx.currentModuleName != null) ? ctx.currentModuleName.indexOf("Web") : -1;
+											if (idx > 0) ctx.currentModuleName.substring(0, idx) + ".Repo" else {
+												if (ctx.appPrefix != null)
+													ctx.appPrefix + ".Repo"
+												else {
+													try {
+														var app = reflaxe.elixir.PhoenixMapper.getAppModuleName();
+														if (app != null && app.length > 0)
+															app + ".Repo"
+														else
+															name;
+													} catch (e) {
+														name;
+													}
+												}
+											};
+										case EVar(name):
+											// Avoid print-time module qualification heuristics.
+											// Module qualification must be handled by AST passes that can validate
+											// whether the qualified module actually exists.
+											name;
+										default:
+											print(target, indent);
+									};
+									modStr + '.' + funcName;
+							};
+							printCallWithStructuredArgs(targetStr, args, argParts, indent);
+						}
 					}
+				} else {
+					// `defstruct` is a Kernel macro whose idiomatic declaration form omits
+					// call parentheses. Keeping this target-syntax rule in the printer lets
+					// structured AST builders emit native structs without raw Elixir text.
+					if (funcName == "defstruct")
+						'defstruct ' + argStr
+					else
+						printCallWithStructuredArgs(funcName, args, argParts, indent);
 				}
 
 			case EMacroCall(macroName, args, doBlock):
@@ -1655,13 +1292,13 @@ class ElixirASTPrinter {
 								if (raw.length > 0) {
 									var app = (function() {
 										var pfx:Null<String> = null;
-										if (currentModuleName != null) {
-											var w = currentModuleName.indexOf("Web");
+										if (ctx.currentModuleName != null) {
+											var w = ctx.currentModuleName.indexOf("Web");
 											if (w > 0)
-												pfx = currentModuleName.substring(0, w);
+												pfx = ctx.currentModuleName.substring(0, w);
 										}
 										if (pfx == null)
-											pfx = observedAppPrefix;
+											pfx = ctx.appPrefix;
 										if (pfx == null) {
 											try
 												pfx = reflaxe.elixir.PhoenixMapper.getAppModuleName()
@@ -1687,13 +1324,13 @@ class ElixirASTPrinter {
 							}
 							var app = (function() {
 								var pfx:Null<String> = null;
-								if (currentModuleName != null) {
-									var w = currentModuleName.indexOf("Web");
+								if (ctx.currentModuleName != null) {
+									var w = ctx.currentModuleName.indexOf("Web");
 									if (w > 0)
-										pfx = currentModuleName.substring(0, w);
+										pfx = ctx.currentModuleName.substring(0, w);
 								}
 								if (pfx == null)
-									pfx = observedAppPrefix;
+									pfx = ctx.appPrefix;
 								if (pfx == null) {
 									try
 										pfx = reflaxe.elixir.PhoenixMapper.getAppModuleName()
@@ -2727,18 +2364,18 @@ class ElixirASTPrinter {
 				var out = normalizeRawCode(code);
 				if (out.indexOf("Ecto.Query.from(") != -1) {
 					var pfx:Null<String> = null;
-					if (currentModuleName != null) {
-						var idxA = currentModuleName.indexOf("Web");
+					if (ctx.currentModuleName != null) {
+						var idxA = ctx.currentModuleName.indexOf("Web");
 						if (idxA > 0)
-							pfx = currentModuleName.substring(0, idxA)
+							pfx = ctx.currentModuleName.substring(0, idxA)
 						else {
-							var idxB = currentModuleName.indexOf(".Repo");
+							var idxB = ctx.currentModuleName.indexOf(".Repo");
 							if (idxB > 0)
-								pfx = currentModuleName.substring(0, idxB);
+								pfx = ctx.currentModuleName.substring(0, idxB);
 						}
 					}
-					if (pfx == null && observedAppPrefix != null)
-						pfx = observedAppPrefix;
+					if (pfx == null && ctx.appPrefix != null)
+						pfx = ctx.appPrefix;
 					if (pfx == null) {
 						try
 							pfx = reflaxe.elixir.PhoenixMapper.getAppModuleName()
@@ -2796,7 +2433,7 @@ class ElixirASTPrinter {
 	/**
 	 * Print a pattern
 	 */
-	public static function printPattern(pattern:EPattern):String {
+	public function printPattern(pattern:EPattern):String {
 		return switch (pattern) {
 			case PVar(name):
 				var nm = name;
@@ -2840,7 +2477,7 @@ class ElixirASTPrinter {
 	/**
 	 * Print multiple patterns
 	 */
-	static function printPatterns(patterns:Array<EPattern>):String {
+	function printPatterns(patterns:Array<EPattern>):String {
 		return [for (p in patterns) printPattern(p)].join(', ');
 	}
 
@@ -2853,7 +2490,7 @@ class ElixirASTPrinter {
 	 * their normal behavior while the final head still exposes idiomatic Elixir
 	 * lower arities to handwritten callers.
 	 */
-	static function printDefinitionPatterns(metadata:Null<ElixirMetadata>, patterns:Array<EPattern>):String {
+	function printDefinitionPatterns(metadata:Null<ElixirMetadata>, patterns:Array<EPattern>):String {
 		var defaults = metadata == null ? null : metadata.functionArgDefaults;
 		if (defaults == null || defaults.length == 0)
 			return printPatterns(patterns);
@@ -2874,7 +2511,7 @@ class ElixirASTPrinter {
 	/**
 	 * Print a case clause
 	 */
-	static function printCaseClause(clause:ECaseClause, indent:Int):String {
+	function printCaseClause(clause:ECaseClause, indent:Int):String {
 		var head = printPattern(clause.pattern);
 		if (clause.guard != null) {
 			head += ' when ' + print(clause.guard, 0);
@@ -2908,7 +2545,7 @@ class ElixirASTPrinter {
 	/**
 	 * Print a rescue clause
 	 */
-	static function printRescueClause(clause:ERescueClause, indent:Int):String {
+	function printRescueClause(clause:ERescueClause, indent:Int):String {
 		var result = printPattern(clause.pattern);
 		if (clause.varName != null) {
 			result += ' -> ' + clause.varName;
@@ -2923,7 +2560,7 @@ class ElixirASTPrinter {
 	/**
 	 * Print a catch clause
 	 */
-	static function printCatchClause(clause:ECatchClause, indent:Int):String {
+	function printCatchClause(clause:ECatchClause, indent:Int):String {
 		var kindStr = switch (clause.kind) {
 			case Error: ':error';
 			case Exit: ':exit';
@@ -2939,14 +2576,14 @@ class ElixirASTPrinter {
 	/**
 	 * Print an attribute
 	 */
-	static function printAttribute(attr:EAttribute):String {
+	function printAttribute(attr:EAttribute):String {
 		return '@' + attr.name + ' ' + print(attr.value, 0);
 	}
 
 	/**
 	 * Print HTML-like attributes
 	 */
-	static function printAttributes(attrs:Array<EAttribute>):String {
+	function printAttributes(attrs:Array<EAttribute>):String {
 		if (attrs.length == 0)
 			return '';
 		var parts = [];
@@ -2963,7 +2600,7 @@ class ElixirASTPrinter {
 	/**
 	 * Print a binary segment
 	 */
-	static function printBinarySegment(segment:EBinarySegment):String {
+	function printBinarySegment(segment:EBinarySegment):String {
 		var result = print(segment.value, 0);
 		var specs = [];
 		if (segment.size != null)
@@ -2981,7 +2618,7 @@ class ElixirASTPrinter {
 	/**
 	 * Print a pattern binary segment
 	 */
-	static function printPatternBinarySegment(segment:PBinarySegment):String {
+	function printPatternBinarySegment(segment:PBinarySegment):String {
 		var result = printPattern(segment.pattern);
 		var specs = [];
 		if (segment.size != null)
@@ -3280,7 +2917,7 @@ class ElixirASTPrinter {
 		return normalized + line.substr(index);
 	}
 
-	static function printDefBody(body:ElixirAST, level:Int):String {
+	function printDefBody(body:ElixirAST, level:Int):String {
 		var printed = print(body, 0);
 		return switch (body != null ? body.def : null) {
 			case ERaw(_):
@@ -3374,7 +3011,7 @@ class ElixirASTPrinter {
 	 * Print an if condition, avoiding unnecessary parentheses
 	 * In Elixir, simple variables don't need parentheses in if conditions
 	 */
-	static function printIfCondition(condition:ElixirAST):String {
+	function printIfCondition(condition:ElixirAST):String {
 		if (condition == null)
 			return "";
 
@@ -3425,7 +3062,7 @@ class ElixirASTPrinter {
 		return condition != null && condition.metadata != null && condition.metadata.preferReadableConditionSyntax == true;
 	}
 
-	static function printReadableIfCondition(condition:ElixirAST):String {
+	function printReadableIfCondition(condition:ElixirAST):String {
 		if (condition == null)
 			return "";
 
@@ -3602,7 +3239,7 @@ class ElixirASTPrinter {
 	 * Scope decisions use the AST, never printed line breaks. A multiline call is
 	 * still one expression; wrapping it in a new function would hide caller writes.
 	 */
-	static function printFunctionArg(arg:ElixirAST, indentLevel:Int = 0):String {
+	public function printFunctionArg(arg:ElixirAST, indentLevel:Int = 0):String {
 		if (arg == null)
 			return "";
 
@@ -3880,7 +3517,7 @@ class ElixirASTPrinter {
 	 * - Qualify bare Repo.* to <App>.Repo inside <App>Web.* modules
 	 * - Preserve exact target modules carried from typed `@:native` declarations
 	 */
-	static function printQualifiedModule(module:ElixirAST, ?callMetadata:ElixirMetadata):String {
+	function printQualifiedModule(module:ElixirAST, ?callMetadata:ElixirMetadata):String {
 		// Static-call construction records the exact external ABI on the module target.
 		// Consult that semantic marker before any name-based app qualification: a bare
 		// external module such as `LiveReact` is not an application-local `App.LiveReact`.
@@ -3891,10 +3528,10 @@ class ElixirASTPrinter {
 
 		// Compute app prefix from current module name (e.g., TodoAppWeb.* -> TodoApp)
 		inline function currentAppPrefix():Null<String> {
-			if (currentModuleName == null)
+			if (ctx.currentModuleName == null)
 				return null;
-			var idx = currentModuleName.indexOf("Web");
-			return idx > 0 ? currentModuleName.substring(0, idx) : null;
+			var idx = ctx.currentModuleName.indexOf("Web");
+			return idx > 0 ? ctx.currentModuleName.substring(0, idx) : null;
 		}
 
 		switch (module.def) {
@@ -3902,8 +3539,8 @@ class ElixirASTPrinter {
 				var prefix = currentAppPrefix();
 				if (prefix != null)
 					return prefix + ".Repo";
-				if (observedAppPrefix != null)
-					return observedAppPrefix + ".Repo";
+				if (ctx.appPrefix != null)
+					return ctx.appPrefix + ".Repo";
 				try {
 					var app = reflaxe.elixir.PhoenixMapper.getAppModuleName();
 					if (app != null && app.length > 0)
@@ -3929,9 +3566,9 @@ class ElixirASTPrinter {
 						&& name.charAt(0).toLowerCase() != name.charAt(0);
 				}
 				// In <App>Web.* modules, qualify single-segment CamelCase roots to <App>.<Name>
-				if (currentModuleName != null && currentModuleName.indexOf("Web") != -1) {
-					var idx = currentModuleName.indexOf("Web");
-					var app = idx > 0 ? currentModuleName.substring(0, idx) : null;
+				if (ctx.currentModuleName != null && ctx.currentModuleName.indexOf("Web") != -1) {
+					var idx = ctx.currentModuleName.indexOf("Web");
+					var app = idx > 0 ? ctx.currentModuleName.substring(0, idx) : null;
 					// Do not qualify the application web module itself (e.g., TodoAppWeb)
 					if (app != null && (n == app + "Web")) {
 						return n;
@@ -3946,15 +3583,15 @@ class ElixirASTPrinter {
 				//
 				// IMPORTANT:
 				// - Do not apply this heuristic for arbitrary dotted namespaces (e.g. Sys.IO.*).
-				// - Only apply when we have observed a Phoenix-like app prefix and it matches the
+				// - Only apply when we have an explicit Phoenix app prefix and it matches the
 				//   current module's first segment.
 				//
 				// This prevents undefined module warnings for app-local helper modules (e.g., UserChangeset)
 				// without requiring cross-module registry knowledge, while keeping stdlib namespaces safe.
-				if (observedAppPrefix != null && currentModuleName != null && currentModuleName.indexOf(".") != -1) {
-					var dot = currentModuleName.indexOf(".");
-					var appPrefix = dot > 0 ? currentModuleName.substring(0, dot) : null;
-					if (appPrefix != null && appPrefix == observedAppPrefix && isSingleSegmentCamelRoot(n) && n != appPrefix && n != appPrefix + "Web") {
+				if (ctx.appPrefix != null && ctx.currentModuleName != null && ctx.currentModuleName.indexOf(".") != -1) {
+					var dot = ctx.currentModuleName.indexOf(".");
+					var appPrefix = dot > 0 ? ctx.currentModuleName.substring(0, dot) : null;
+					if (appPrefix != null && appPrefix == ctx.appPrefix && isSingleSegmentCamelRoot(n) && n != appPrefix && n != appPrefix + "Web") {
 						var candidate = appPrefix + "." + n;
 						if (reflaxe.elixir.ElixirCompiler.isModuleKnown(candidate))
 							return candidate;
@@ -3966,11 +3603,11 @@ class ElixirASTPrinter {
 					return name == "Routes" || name == "Gettext" || name == "HTML" || name == "CoreComponents" || name == "Components" || name == "Layouts"
 						|| StringTools.endsWith(name, "Live");
 				}
-				var appPrefix = observedAppPrefix;
-				if (appPrefix == null && currentModuleName != null) {
-					var idx2 = currentModuleName.indexOf("Web");
+				var appPrefix = ctx.appPrefix;
+				if (appPrefix == null && ctx.currentModuleName != null) {
+					var idx2 = ctx.currentModuleName.indexOf("Web");
 					if (idx2 > 0)
-						appPrefix = currentModuleName.substring(0, idx2);
+						appPrefix = ctx.currentModuleName.substring(0, idx2);
 				}
 				if (appPrefix != null && isSingleSegmentCamelRoot(n) && isPhoenixWebRoot(n)) {
 					return appPrefix + "Web." + n;
