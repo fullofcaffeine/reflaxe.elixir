@@ -74,6 +74,10 @@ defmodule Main do
     box = MatcherBox.new()
     apply(Map.get(box, :__reflaxe_class__) || Map.get(box, :__struct__), :match_and_extract, [box, text])
   end
+  def discarded_instance_field_match(text) do
+    box = MatcherBox.new()
+    "#{apply(Map.get(box, :__reflaxe_class__) || Map.get(box, :__struct__), :discarded_field_match, [box, text])}|#{apply(Map.get(box, :__reflaxe_class__) || Map.get(box, :__struct__), :parenthesized_this_match, [box, text])}"
+  end
   def scan_all_local(text) do
     rx = EReg.new("([a-z]+)=([0-9]+)", "")
     out = []
@@ -206,6 +210,8 @@ defmodule Main do
     v = "#{Reflaxe.Elixir.HaxeFloat.to_string(compare_static_matches("a=1", "b=2"))},#{Reflaxe.Elixir.HaxeFloat.to_string(compare_static_matches("a=1", "nope"))}"
     IO.puts(v)
     v = instance_field_match("x box=ok9 y")
+    IO.puts(v)
+    v = discarded_instance_field_match("x box=ok9 y")
     IO.puts(v)
     v = scan_all_local("a=1 b=22 c=333")
     IO.puts(v)

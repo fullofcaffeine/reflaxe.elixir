@@ -34,6 +34,10 @@ unless Main.instance_field_match("x box=ok9 y") == "ok9@2" and Main.instance_fie
   raise("unexpected instance_field_match: #{inspect(Main.instance_field_match("x box=ok9 y"))}")
 end
 
+unless Main.discarded_instance_field_match("x box=ok9 y") == "ok9|ok9" do
+  raise("unexpected discarded_instance_field_match: #{inspect(Main.discarded_instance_field_match("x box=ok9 y"))}")
+end
+
 unless Main.scan_all_local("a=1 b=22 c=333") == "a:1@0,b:22@4,c:333@9" do
   raise("unexpected scan_all_local: #{inspect(Main.scan_all_local("a=1 b=22 c=333"))}")
 end

@@ -804,6 +804,37 @@ class ReceiverEffectLoweringTransforms {
 								// value is unused, and matching `{score, old}` inside an `if` branch makes
 								// Elixir warn about a shadowing pattern. Assign only the updated binding so
 								// later control-flow passes can hoist the state change correctly.
+								// When `items[1]` is a prelude-bound companion temp (such as a `this.field`
+								// UpdatedReceiverAndValue call in statement position), wildcard its prelude
+								// binder so `--warnings-as-errors` never sees an unused variable.
+								switch (items[1] != null ? items[1].def : null) {
+									case EVar(companionVarName) if (prelude.length > 0):
+										var wildcarded = false;
+										var boundInPrelude = false;
+										var idx = prelude.length - 1;
+										while (idx >= 0) {
+											var stmt = prelude[idx];
+											switch (stmt != null ? stmt.def : null) {
+												case EMatch(PTuple(pats), rhs) if (pats != null && pats.length == 2):
+													switch (pats[1]) {
+														case PVar(boundName) if (boundName == companionVarName):
+															prelude[idx] = makeASTWithMeta(EMatch(PTuple([pats[0], PWildcard]), rhs), stmt.metadata, stmt.pos);
+															wildcarded = true;
+															break;
+														default:
+													}
+												case EMatch(PVar(boundName), _) if (boundName == companionVarName):
+													boundInPrelude = true;
+													break;
+												default:
+											}
+											idx--;
+										}
+										if (!wildcarded && boundInPrelude) {
+											prelude.push(makeASTWithMeta(EMatch(PWildcard, items[1]), preludeMeta, source.pos));
+										}
+									default:
+								}
 								// Preserve the per-module temp slot sequence from the pre-consolidation
 								// lowerer so the single-owner migration stays byte-identical on existing
 								// modules while remaining request-local and collision-aware.

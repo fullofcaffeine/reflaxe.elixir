@@ -19,4 +19,22 @@ defmodule MatcherBox do
       end).() <> "@" <> Reflaxe.Elixir.HaxeFloat.to_string(pos.pos)
     end
   end
+  def discarded_field_match(struct, text) do
+    reflaxe_dispatch_receiver_node_4 = struct.rx
+    {reflaxe_field_updated_node_5, _} = apply(Map.get(reflaxe_dispatch_receiver_node_4, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_4, :__struct__), :match, [reflaxe_dispatch_receiver_node_4, text])
+    struct = %{struct | rx: reflaxe_field_updated_node_5}
+    reflaxe_dispatch_receiver_node_6 = struct.rx
+    apply(Map.get(reflaxe_dispatch_receiver_node_6, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_6, :__struct__), :matched, [reflaxe_dispatch_receiver_node_6, 1])
+  end
+  def parenthesized_this_match(struct, text) do
+    reflaxe_dispatch_receiver_node_7 = struct.rx
+    {reflaxe_field_updated_node_8, reflaxe_field_value_node_8} = apply(Map.get(reflaxe_dispatch_receiver_node_7, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_7, :__struct__), :match, [reflaxe_dispatch_receiver_node_7, text])
+    {struct, reflaxe_receiver_value_2} = {%{struct | rx: reflaxe_field_updated_node_8}, reflaxe_field_value_node_8}
+    if (not reflaxe_receiver_value_2) do
+      "miss"
+    else
+      reflaxe_dispatch_receiver_node_9 = struct.rx
+      apply(Map.get(reflaxe_dispatch_receiver_node_9, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_9, :__struct__), :matched, [reflaxe_dispatch_receiver_node_9, 1])
+    end
+  end
 end

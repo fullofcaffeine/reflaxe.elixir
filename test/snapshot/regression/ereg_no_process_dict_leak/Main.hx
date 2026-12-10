@@ -27,6 +27,17 @@ class MatcherBox {
 		var pos = this.rx.matchedPos();
 		return this.rx.matched(1) + "@" + pos.pos;
 	}
+
+	public function discardedFieldMatch(text:String):String {
+		this.rx.match(text);
+		return this.rx.matched(1);
+	}
+
+	public function parenthesizedThisMatch(text:String):String {
+		if (!(this).rx.match(text))
+			return "miss";
+		return this.rx.matched(1);
+	}
 }
 
 class Main {
@@ -64,6 +75,11 @@ class Main {
 	public static function instanceFieldMatch(text:String):String {
 		var box = new MatcherBox();
 		return box.matchAndExtract(text);
+	}
+
+	public static function discardedInstanceFieldMatch(text:String):String {
+		var box = new MatcherBox();
+		return box.discardedFieldMatch(text) + "|" + box.parenthesizedThisMatch(text);
 	}
 
 	public static function scanAllLocal(text:String):String {
@@ -133,6 +149,7 @@ class Main {
 		Sys.println(shortCircuitStaticPreservesPriorMatch(true, "new=2"));
 		Sys.println(compareStaticMatches("a=1", "b=2") + "," + compareStaticMatches("a=1", "nope"));
 		Sys.println(instanceFieldMatch("x box=ok9 y"));
+		Sys.println(discardedInstanceFieldMatch("x box=ok9 y"));
 		Sys.println(scanAllLocal("a=1 b=22 c=333"));
 		Sys.println(scanAllStatic("x=9 y=88"));
 		Sys.println(replaceOnce("k=12 m=34"));
