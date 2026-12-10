@@ -181,19 +181,23 @@ if (words.match("One TWO")) {
 ```
 
 The generated runtime delegates pattern compilation and matching to BEAM
-`Regex`, while retaining the last Haxe match state under a reference unique to
-the `EReg` value:
+`Regex`, while retaining the last Haxe match state per `EReg` reference inside
+one bounded process-local LRU cache (`@max_state_entries 32`) under the single
+key `:reflaxe_ereg_states`:
 
 ```elixir
-regex = Regex.compile!(pattern, "i")
-indices = Regex.run(regex, subject, return: :index)
-Process.put({:reflaxe_ereg, ref}, match_state)
+regex = Regex.compile!(pattern, "iu")
+indices = Regex.run(regex, subject, return: :index, offset: offset_b)
+# Stored in Process.put(:reflaxe_ereg_states, {order, states}) capped at 32 entries
+# so long-lived GenServers and Phoenix Channels never accumulate unbounded process
+# dictionary keys; cleared via Process.delete(:reflaxe_ereg_states) when empty.
 ```
 
 Call `match` / `matchSub` and the subsequent `matched*` methods in the same BEAM
-process. This is the natural request/process boundary for Phoenix and OTP code;
-last-match state is intentionally process-local rather than shared mutable
-state across processes.
+process (within the 32 most recently matched `EReg` instances). This is the
+natural request/process boundary for Phoenix and OTP code; last-match state is
+intentionally process-local and strictly bounded rather than shared or unbounded
+mutable state across processes.
 
 `haxe.*`:
 - `haxe.CallStack` (BEAM stack capture/formatting)
