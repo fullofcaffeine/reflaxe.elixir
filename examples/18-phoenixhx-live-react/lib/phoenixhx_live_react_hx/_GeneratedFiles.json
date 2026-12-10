@@ -33,13 +33,13 @@
 		"e_reg.ex"
 	],
 	"protocol": "reflaxe-elixir/generated-output",
-	"id": 76,
+	"id": 77,
 	"wasCached": false,
 	"version": 2,
 	"ownedFiles": [
 		{
 			"path": "e_reg.ex",
-			"sha256": "284a60161afa99f1f2bfc2c9514fbf7ab223270d3d2fc2132ea84d9078c67e69"
+			"sha256": "c9cccd6a034e5ae4d17a6376fb264e2f0eb1a3b1026ca7034322d05934c2b0e0"
 		},
 		{
 			"path": "ecto/changeset_action.ex",
@@ -162,5 +162,5 @@
 			"sha256": "1c5663367057872111d79a44afef3cc4857589d90eaa11f7f1e68e9709bbc9a4"
 		}
 	],
-	"generation": "b4a14af4e73169ef9b3a8914484fe8b0b1ab70e72aab5d869041bfa0f4cf2ef0"
+	"generation": "bbf4521dff32efa00d02ec692e8cfd4eec26c4d5269d6613eb38c467c9d1bb77"
 }

@@ -1556,19 +1556,47 @@ class CallExprBuilder {
 							// Compose receiver-return handling before attaching its evaluation prefix.
 							// Returning here would drop calls such as makeBuffer() in makeBuffer().add(x).
 							var receiverConvention = ReceiverReturnConventions.forMethod(classPack, className, methodName);
+							var isStaticFieldReceiver = AssignmentBuilder.isMutableStaticVarTarget(obj);
+							var isSyntheticReceiver = prefix.length > 0;
 							switch (receiverConvention) {
 								case UpdatedReceiver:
-									switch (receiverRef.def) {
-										case EVar(receiverVarName):
-											dispatchResult = makeAST(EMatch(PVar(receiverVarName), applyCall));
-										default:
+									if (isStaticFieldReceiver) {
+										var setterCall = AssignmentBuilder.buildStaticVarSetterCall(obj, applyCall);
+										if (setterCall != null) {
+											dispatchResult = setterCall;
+										}
+									} else if (!isSyntheticReceiver) {
+										switch (receiverRef.def) {
+											case EVar(receiverVarName):
+												dispatchResult = makeAST(EMatch(PVar(receiverVarName), applyCall));
+											default:
+										}
 									}
 								case UpdatedReceiverAndValue:
-									switch (receiverRef.def) {
-										case EVar(receiverVarName):
-											dispatchResult = makePersistentReceiverEffect({varId: -1, name: receiverVarName}, applyCall,
-												UpdatedReceiverAndValue, CompanionValue, Always, "CallExprBuilder.instanceMethodReceiverAndValue");
-										default:
+									if (isStaticFieldReceiver) {
+										var staticId = context.generateNodeId();
+										var updatedTemp = 'reflaxe_static_updated_${staticId}';
+										var valueTemp = 'reflaxe_static_value_${staticId}';
+										var setterCall = AssignmentBuilder.buildStaticVarSetterCall(obj, makeAST(EVar(updatedTemp)));
+										if (setterCall != null) {
+											prefix.push(makeAST(EMatch(PTuple([PVar(updatedTemp), PVar(valueTemp)]), applyCall)));
+											prefix.push(setterCall);
+											dispatchResult = makeAST(EVar(valueTemp));
+										}
+									} else if (isSyntheticReceiver) {
+										dispatchResult = makePersistentReceiverEffect({varId: -1, name: ""}, applyCall, UpdatedReceiverAndValue,
+											CompanionValue, Never, "CallExprBuilder.instanceMethodReceiverAndValueNonLocal");
+									} else {
+										switch (receiverRef.def) {
+											case EVar(receiverVarName):
+												var localVarId = switch (obj.expr) {
+													case TLocal(v): v.id;
+													default: -1;
+												};
+												dispatchResult = makePersistentReceiverEffect({varId: localVarId, name: receiverVarName}, applyCall,
+													UpdatedReceiverAndValue, CompanionValue, Always, "CallExprBuilder.instanceMethodReceiverAndValue");
+											default:
+										}
 									}
 								case PureValue:
 							}

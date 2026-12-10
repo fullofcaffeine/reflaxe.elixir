@@ -100,9 +100,11 @@ defmodule Main do
     v = String.upcase("\#{x}")
     IO.puts(v)
     heading = EReg.new("^\#{1,3} ", "")
-    v = apply(Map.get(heading, :__reflaxe_class__) || Map.get(heading, :__struct__), :match, [heading, "## title"])
+    {heading, reflaxe_receiver_value_0} = apply(Map.get(heading, :__reflaxe_class__) || Map.get(heading, :__struct__), :match, [heading, "## title"])
+    v = reflaxe_receiver_value_0
     IO.puts(v)
-    v = apply(Map.get(heading, :__reflaxe_class__) || Map.get(heading, :__struct__), :match, [heading, "title"])
+    {_heading, reflaxe_receiver_value_1} = apply(Map.get(heading, :__reflaxe_class__) || Map.get(heading, :__struct__), :match, [heading, "title"])
+    v = reflaxe_receiver_value_1
     IO.puts(v)
     buffer = StringBuf.new()
     buffer = apply(Map.get(buffer, :__reflaxe_class__) || Map.get(buffer, :__struct__), :add, [buffer, "\#{b}"])

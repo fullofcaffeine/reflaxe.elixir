@@ -815,7 +815,8 @@ class ReceiverEffectLoweringTransforms {
 				var pairTemps = allocateReceiverPairTemps(state, shouldWriteBack, effect.receiver.name);
 				var updatedName = pairTemps.updatedName;
 				var companionName = pairTemps.companionName;
-				prelude.push(makeASTWithMeta(EMatch(PTuple([PVar(updatedName), PVar(companionName)]), operationValue), preludeMeta, source.pos));
+				var updatedPattern = (!shouldWriteBack && effect.valueProjection == CompanionValue) ? PWildcard : PVar(updatedName);
+				prelude.push(makeASTWithMeta(EMatch(PTuple([updatedPattern, PVar(companionName)]), operationValue), preludeMeta, source.pos));
 				var updatedValue = makeAST(EVar(updatedName));
 				var companionValue = makeAST(EVar(companionName));
 				var finalValue = effectiveUse == Discarded ? makeAST(ENil) : preserveReturnMeta(projectValue(effect.valueProjection, updatedValue,

@@ -49,6 +49,8 @@ class ReceiverReturnConventions {
 				UpdatedReceiverAndValue;
 			case ["", "IntIterator", "next"]:
 				UpdatedReceiverAndValue;
+			case ["", "EReg", "match" | "matchSub"]:
+				UpdatedReceiverAndValue;
 			default:
 				PureValue;
 		}
