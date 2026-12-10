@@ -123,70 +123,6 @@ private final class PrinterSession {
 				};
 				var modulePrinter = new PrinterSession(ctx.withModule(name));
 
-				// Ensure `require Ecto.Query` when Ecto.Query macros are used in the module body
-				inline function needsEctoRequireInBlock(block:ElixirAST):Bool {
-					var needs = false;
-					var has = false;
-					switch (block.def) {
-						case EBlock(stmts) | EDo(stmts):
-							for (s in stmts)
-								switch (s.def) {
-									case ERequire(mod, _): if (mod == "Ecto.Query") has = true;
-									default:
-								}
-							function scan(n:ElixirAST):Void {
-								if (n == null || n.def == null || needs)
-									return;
-								switch (n.def) {
-									case ERemoteCall({def: EVar(m)}, _, _):
-										if (m == "Ecto.Query")
-											needs = true;
-									case ECall(t, _, args):
-										if (t != null)
-											scan(t);
-										for (a in args)
-											scan(a);
-									case EDef(_, _, _, body):
-										scan(body);
-									case EDefp(_, _, _, body):
-										scan(body);
-									case EBlock(es):
-										for (e in es)
-											scan(e);
-									case EIf(c, t, e):
-										scan(c);
-										scan(t);
-										if (e != null)
-											scan(e);
-									case ECase(e, cs):
-										scan(e);
-										for (cl in cs) {
-											if (cl.guard != null)
-												scan(cl.guard);
-											scan(cl.body);
-										}
-									case EBinary(_, l, r):
-										scan(l);
-										scan(r);
-									case EFn(cs):
-										for (cl in cs)
-											scan(cl.body);
-									default:
-								}
-							}
-							for (s in stmts)
-								scan(s);
-						default:
-					}
-					return needs && !has;
-				}
-				// Printer de-semanticization: Ecto.Query require handled by transforms
-
-				// Inject `require Ecto.Query` when remote Ecto.Query macros are present in the body
-				if (needsEctoRequireInBlock(doBlockUnwrapped)) {
-					moduleContent += indentStr(indent + 1) + 'require Ecto.Query\n';
-				}
-
 				// Special-case: if the do-block is a raw block (EBlock with single ERaw),
 				// print its contents directly without extra parentheses or indentation.
 				moduleContent += (switch (doBlockUnwrapped.def) {
@@ -219,74 +155,6 @@ private final class PrinterSession {
 
 				if (attributes.length > 0 && body.length > 0) {
 					result += '\n';
-				}
-
-				// Inject `require Ecto.Query` when remote Ecto.Query macros are present in the body
-				var needsEcto = (function():Bool {
-					// Local helper for EModule body
-					inline function bodyHasEctoRemote(stmts:Array<ElixirAST>):Bool {
-						var found = false;
-						function scan(n:ElixirAST):Void {
-							if (found || n == null || n.def == null)
-								return;
-							switch (n.def) {
-								case ERequire(mod, _): // ignore existing requires for detection
-								case ERemoteCall(mod, _, args):
-									switch (mod.def) {
-										case EVar(m) if (m == 'Ecto.Query'): found = true;
-										default:
-									}
-									if (args != null)
-										for (a in args)
-											scan(a);
-								case ERaw(code):
-									if (code != null && code.indexOf('Ecto.Query.') != -1)
-										found = true;
-								case ECall(t, _, as):
-									if (t != null)
-										scan(t);
-									if (as != null)
-										for (a in as)
-											scan(a);
-								case EBlock(es):
-									for (e in es)
-										scan(e);
-								case EDo(es2):
-									for (e in es2)
-										scan(e);
-								case EIf(c, t, e):
-									scan(c);
-									scan(t);
-									if (e != null)
-										scan(e);
-								case ECase(e, cs):
-									scan(e);
-									for (cl in cs) {
-										if (cl.guard != null)
-											scan(cl.guard);
-										scan(cl.body);
-									}
-								case EBinary(_, l, r):
-									scan(l);
-									scan(r);
-								case EFn(cs):
-									for (cl in cs)
-										scan(cl.body);
-								case EDef(_, _, _, b):
-									scan(b);
-								case EDefp(_, _, _, privateBody):
-									scan(privateBody);
-								default:
-							}
-						}
-						for (s in stmts)
-							scan(s);
-						return found;
-					}
-					return bodyHasEctoRemote(body);
-				})();
-				if (needsEcto) {
-					result += indentStr(indent + 1) + 'require Ecto.Query\n';
 				}
 
 				// Print body
@@ -962,12 +830,6 @@ private final class PrinterSession {
 				 * particularly problematic for inline expansion of standard library
 				 * functions like String.charCodeAt.
 				 */
-				// Special handling for Phoenix function name mappings
-				// Transform assign_multiple to assign (Phoenix.Component only has assign/2)
-				if (funcName == "assign_multiple" && target == null) {
-					funcName = "assign";
-				}
-
 				// Normal function call
 				var argParts:Array<String> = [];
 				for (a in args) {
