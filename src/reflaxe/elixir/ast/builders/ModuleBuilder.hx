@@ -275,8 +275,6 @@ class ModuleBuilder {
 			#if debug_inheritance
 			#end
 
-			// Don't add defstruct for exceptions - defexception handles it automatically
-			// The ElixirASTPrinter will handle the defexception macro when it sees isException metadata
 			// The normalizer must distinguish Haxe exception subclasses from native
 			// exceptions. Emit the existing typed classification, not a field-shape
 			// heuristic or a general reflection registry. This name is runtime-owned.
@@ -288,6 +286,9 @@ class ModuleBuilder {
 				}
 			}
 			fields.unshift(makeAST(EDef("__reflaxe_haxe_exception__", [], null, makeAST(EBoolean(true)))));
+			// Emit structural `defexception [...]` at module construction time instead of
+			// injecting it inside ElixirASTPrinter.
+			fields.unshift(buildDefexceptionNode(moduleMetadata, true));
 		}
 
 		// `@:elixirStruct` is an explicit native-value ABI declaration. Unlike an
@@ -323,16 +324,24 @@ class ModuleBuilder {
 	}
 
 	/**
-	 * Create the defstruct definition for exception classes
-	 * 
-	 * @return AST node representing defstruct with message field
-	 * 
-	 * Generates: `defstruct message: ""`
+	 * Build a structural `defexception [...]` AST declaration for an exception module.
+	 *
+	 * Preserves stable ordering: `:message` first, then core exception fields when
+	 * `includeCoreFields` is true (`:previous`, `:native`, `:stack`), then any
+	 * additional `metadata.instanceFields`.
 	 */
-	static function makeExceptionStructDefinition():ElixirAST {
-		// Create the struct definition with message field
-		// This simulates defexception which creates a struct with message
-		return makeAST(ECall(null, "defstruct", [makeAST(EKeywordList([{key: "message", value: makeAST(EString(""))}]))]));
+	public static function buildDefexceptionNode(metadata:Null<ElixirMetadata>, includeCoreFields:Bool = true):ElixirAST {
+		var exceptionFields:Array<String> = includeCoreFields ? ["message", "previous", "native", "stack"] : ["message"];
+		if (metadata != null && metadata.instanceFields != null) {
+			for (f in metadata.instanceFields) {
+				if (f == null || f.length == 0)
+					continue;
+				if (exceptionFields.indexOf(f) != -1)
+					continue;
+				exceptionFields.push(f);
+			}
+		}
+		return makeAST(ECall(null, "defexception", [makeAST(EList([for (f in exceptionFields) makeAST(EAtom(f))]))]));
 	}
 
 	/**

@@ -123,41 +123,6 @@ private final class PrinterSession {
 				};
 				var modulePrinter = new PrinterSession(ctx.withModule(name));
 
-				// Exception modules: emit `defexception` inside the module.
-				//
-				// NOTE: Some parts of the pipeline represent modules as `EDefmodule` (do-block form).
-				// Preserve the same behavior as the `EModule` printer path by injecting `defexception`
-				// based on module metadata.
-				if (ast.metadata != null && ast.metadata.isException == true) {
-					var hasDefexception = false;
-					switch (doBlockUnwrapped.def) {
-						case EBlock(stmts):
-							for (s in stmts)
-								switch (s.def) {
-									case ECall(_, fn, _) if (fn == "defexception"):
-										hasDefexception = true;
-									case ERaw(code) if (code != null && code.indexOf("defexception") != -1):
-										hasDefexception = true;
-									default:
-								}
-						default:
-					}
-					if (!hasDefexception) {
-						var exceptionFields:Array<String> = ["message"];
-						if (ast.metadata != null && ast.metadata.instanceFields != null) {
-							for (f in ast.metadata.instanceFields) {
-								if (f == null || f.length == 0)
-									continue;
-								if (f == "message")
-									continue;
-								exceptionFields.push(f);
-							}
-						}
-						var fieldsList = exceptionFields.map(f -> ":" + f).join(", ");
-						moduleContent += indentStr(indent + 1) + 'defexception [' + fieldsList + ']\n';
-					}
-				}
-
 				// Ensure `require Ecto.Query` when Ecto.Query macros are used in the module body
 				inline function needsEctoRequireInBlock(block:ElixirAST):Bool {
 					var needs = false;
@@ -244,171 +209,109 @@ private final class PrinterSession {
 				moduleResult;
 
 			case EModule(name, attributes, body):
-				// Check if this is an exception class
-				var isException = ast.metadata != null && ast.metadata.isException == true;
+				var result = 'defmodule ${name} do\n';
+				var modulePrinter = new PrinterSession(ctx.withModule(name));
 
-				if (isException) {
-					// For exceptions, use defmodule with defexception inside
-					// This is the proper Elixir pattern for custom exceptions
-					var result = 'defmodule ${name} do\n';
-					// Include :message plus any additional instance fields so `%{struct | field: ...}`
-					// updates remain valid for exception structs (e.g., CustomException.code).
-					var exceptionFields:Array<String> = ["message", "previous", "native", "stack"];
-					if (ast.metadata != null && ast.metadata.instanceFields != null) {
-						for (f in ast.metadata.instanceFields) {
-							if (f == null || f.length == 0)
-								continue;
-							if (f == "message" || f == "previous" || f == "native" || f == "stack")
-								continue;
-							exceptionFields.push(f);
-						}
-					}
-					// Preserve stable ordering: message first, then core exception fields,
-					// then sorted instance fields (already sorted in metadata).
-					var fieldsList = exceptionFields.map(f -> ":" + f).join(", ");
-					result += indentStr(indent + 1) + 'defexception [' + fieldsList + ']\n';
-					var modulePrinter = new PrinterSession(ctx.withModule(name));
-
-					// Print any other methods (like toString)
-					for (expr in body) {
-						// Skip defstruct calls as defexception handles that
-						//
-						// NOTE: Some stdlib overrides use raw injected module bodies (EBlock([ERaw(...)]))
-						// where the raw string already contains its own indentation. Avoid double-indenting
-						// those raw blocks (match regular module printing behavior).
-						switch (expr.def) {
-							case EBlock(stmts) if (stmts.length == 1):
-								switch (stmts[0].def) {
-									case ERaw(code):
-										var c = code;
-										if (c != null && !StringTools.endsWith(c, "\n"))
-											c += "\n";
-										// Raw code already contains indentation; emit directly.
-										if (c != null && !StringTools.startsWith(StringTools.trim(c), "defstruct")) {
-											result += c;
-										}
-									default:
-										var exprStr = modulePrinter.print(expr, indent + 1);
-										if (!exprStr.startsWith("defstruct")) {
-											result += indentStr(indent + 1) + exprStr + '\n';
-										}
-								}
-							default:
-								var exprStr = modulePrinter.print(expr, indent + 1);
-								if (!exprStr.startsWith("defstruct")) {
-									result += indentStr(indent + 1) + exprStr + '\n';
-								}
-						}
-					}
-
-					result += indentStr(indent) + 'end\n';
-					result;
-				} else {
-					// Regular module
-					var result = 'defmodule ${name} do\n';
-					var modulePrinter = new PrinterSession(ctx.withModule(name));
-
-					// Print attributes
-					for (attr in attributes) {
-						result += indentStr(indent + 1) + modulePrinter.printAttribute(attr) + '\n';
-					}
-
-					if (attributes.length > 0 && body.length > 0) {
-						result += '\n';
-					}
-
-					// Inject `require Ecto.Query` when remote Ecto.Query macros are present in the body
-					var needsEcto = (function():Bool {
-						// Local helper for EModule body
-						inline function bodyHasEctoRemote(stmts:Array<ElixirAST>):Bool {
-							var found = false;
-							function scan(n:ElixirAST):Void {
-								if (found || n == null || n.def == null)
-									return;
-								switch (n.def) {
-									case ERequire(mod, _): // ignore existing requires for detection
-									case ERemoteCall(mod, _, args):
-										switch (mod.def) {
-											case EVar(m) if (m == 'Ecto.Query'): found = true;
-											default:
-										}
-										if (args != null)
-											for (a in args)
-												scan(a);
-									case ERaw(code):
-										if (code != null && code.indexOf('Ecto.Query.') != -1)
-											found = true;
-									case ECall(t, _, as):
-										if (t != null)
-											scan(t);
-										if (as != null)
-											for (a in as)
-												scan(a);
-									case EBlock(es):
-										for (e in es)
-											scan(e);
-									case EDo(es2):
-										for (e in es2)
-											scan(e);
-									case EIf(c, t, e):
-										scan(c);
-										scan(t);
-										if (e != null)
-											scan(e);
-									case ECase(e, cs):
-										scan(e);
-										for (cl in cs) {
-											if (cl.guard != null)
-												scan(cl.guard);
-											scan(cl.body);
-										}
-									case EBinary(_, l, r):
-										scan(l);
-										scan(r);
-									case EFn(cs):
-										for (cl in cs)
-											scan(cl.body);
-									case EDef(_, _, _, b):
-										scan(b);
-									case EDefp(_, _, _, privateBody):
-										scan(privateBody);
-									default:
-								}
-							}
-							for (s in stmts)
-								scan(s);
-							return found;
-						}
-						return bodyHasEctoRemote(body);
-					})();
-					if (needsEcto) {
-						result += indentStr(indent + 1) + 'require Ecto.Query\n';
-					}
-
-					// Print body
-					for (expr in body) {
-						if (expr.metadata?.blankLineBefore == true && !result.endsWith("\n\n"))
-							result += "\n";
-						// Unwrap raw EBlock([ERaw(...)]) bodies to avoid stray parentheses and double indentation
-						switch (expr.def) {
-							case EBlock(stmts) if (stmts.length == 1):
-								switch (stmts[0].def) {
-									case ERaw(code):
-										var c = code;
-										if (!StringTools.endsWith(c, "\n"))
-											c += "\n";
-										result += c; // code already contains its own indentation
-									default:
-										result += indentStr(indent + 1) + modulePrinter.print(expr, indent + 1) + '\n';
-								}
-							default:
-								result += indentStr(indent + 1) + modulePrinter.print(expr, indent + 1) + '\n';
-						}
-					}
-
-					result += indentStr(indent) + 'end\n';
-					result;
+				// Print attributes
+				for (attr in attributes) {
+					result += indentStr(indent + 1) + modulePrinter.printAttribute(attr) + '\n';
 				}
+
+				if (attributes.length > 0 && body.length > 0) {
+					result += '\n';
+				}
+
+				// Inject `require Ecto.Query` when remote Ecto.Query macros are present in the body
+				var needsEcto = (function():Bool {
+					// Local helper for EModule body
+					inline function bodyHasEctoRemote(stmts:Array<ElixirAST>):Bool {
+						var found = false;
+						function scan(n:ElixirAST):Void {
+							if (found || n == null || n.def == null)
+								return;
+							switch (n.def) {
+								case ERequire(mod, _): // ignore existing requires for detection
+								case ERemoteCall(mod, _, args):
+									switch (mod.def) {
+										case EVar(m) if (m == 'Ecto.Query'): found = true;
+										default:
+									}
+									if (args != null)
+										for (a in args)
+											scan(a);
+								case ERaw(code):
+									if (code != null && code.indexOf('Ecto.Query.') != -1)
+										found = true;
+								case ECall(t, _, as):
+									if (t != null)
+										scan(t);
+									if (as != null)
+										for (a in as)
+											scan(a);
+								case EBlock(es):
+									for (e in es)
+										scan(e);
+								case EDo(es2):
+									for (e in es2)
+										scan(e);
+								case EIf(c, t, e):
+									scan(c);
+									scan(t);
+									if (e != null)
+										scan(e);
+								case ECase(e, cs):
+									scan(e);
+									for (cl in cs) {
+										if (cl.guard != null)
+											scan(cl.guard);
+										scan(cl.body);
+									}
+								case EBinary(_, l, r):
+									scan(l);
+									scan(r);
+								case EFn(cs):
+									for (cl in cs)
+										scan(cl.body);
+								case EDef(_, _, _, b):
+									scan(b);
+								case EDefp(_, _, _, privateBody):
+									scan(privateBody);
+								default:
+							}
+						}
+						for (s in stmts)
+							scan(s);
+						return found;
+					}
+					return bodyHasEctoRemote(body);
+				})();
+				if (needsEcto) {
+					result += indentStr(indent + 1) + 'require Ecto.Query\n';
+				}
+
+				// Print body
+				for (expr in body) {
+					if (expr.metadata?.blankLineBefore == true && !result.endsWith("\n\n"))
+						result += "\n";
+					// Unwrap raw EBlock([ERaw(...)]) bodies to avoid stray parentheses and double indentation
+					switch (expr.def) {
+						case EBlock(stmts) if (stmts.length == 1):
+							switch (stmts[0].def) {
+								case ERaw(code):
+									var c = code;
+									if (!StringTools.endsWith(c, "\n"))
+										c += "\n";
+									result += c; // code already contains its own indentation
+								default:
+									result += indentStr(indent + 1) + modulePrinter.print(expr, indent + 1) + '\n';
+							}
+						default:
+							result += indentStr(indent + 1) + modulePrinter.print(expr, indent + 1) + '\n';
+					}
+				}
+
+				result += indentStr(indent) + 'end\n';
+				result;
 
 			default:
 				printNode(ast.def, indent, ast.metadata);
@@ -1172,11 +1075,11 @@ private final class PrinterSession {
 						}
 					}
 				} else {
-					// `defstruct` is a Kernel macro whose idiomatic declaration form omits
-					// call parentheses. Keeping this target-syntax rule in the printer lets
-					// structured AST builders emit native structs without raw Elixir text.
-					if (funcName == "defstruct")
-						'defstruct ' + argStr
+					// `defstruct` and `defexception` are Kernel macros whose idiomatic declaration
+					// form omits call parentheses. Keeping this target-syntax rule in the printer
+					// lets structured AST builders emit native structs/exceptions without raw text.
+					if (funcName == "defstruct" || funcName == "defexception")
+						funcName + ' ' + argStr
 					else
 						printCallWithStructuredArgs(funcName, args, argParts, indent);
 				}

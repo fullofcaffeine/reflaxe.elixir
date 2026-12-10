@@ -172,6 +172,8 @@ class KernelImportExceptThenTransforms {
 				true;
 			case EAlias(_, _) | EImport(_, _, _, _) | ERequire(_, _) | EUse(_, _):
 				true;
+			case ECall(null, "defexception", _):
+				true;
 			default:
 				false;
 		};
