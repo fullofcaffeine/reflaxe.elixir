@@ -171,10 +171,20 @@ attribution is preserved.
 
 ## Slice 7: structural interpolation
 
-Add a closed interpolated-string AST form whose parts are literals or child `ElixirAST` expressions.
-Migrate the string-concatenation pass, printer, traversal, equality, variable-use/scope analysis,
-binder repair, loop restoration, and IIFE legalization. Delete interpolation token scanners only
-after structural coverage is proven. Preserve exact source behavior and idiomatic target output.
+`ElixirASTDef` now includes `EInterpolatedString(parts:Array<EInterpolationPart>)` (`Literal(text)`
+and `Expr(expr)`). `stringInterpolationPass` flattens `StringConcat` chains left-to-right, merges
+adjacent literal parts, and emits `EInterpolatedString` instead of `ERaw` (zero
+`StructuralInterpolation` `ERaw` debt on compiled output). The fused traversal engine, shallow
+equality, structural digest, `OptimizedVarUseAnalyzer`, `VariableUsageCollector`, `ScopedVarRewriter`,
+`UnusedDefpPrune`, `ControlFlowStateHoistTransforms`, `TrivialIIFEUnwrapTransforms`,
+`ShadowedInitAssignPruneTransforms`, `KnownStringLengthFieldRewriteTransforms`,
+`ReceiverEffectLoweringTransforms`, `InlineUnderscoreTempUsedOnceTransforms`,
+`ClosureUnusedAssignmentDiscardTransforms`, `EFnArgCleanupTransforms`,
+`DefParamUsedBaseNamePromotionFinalTransforms`, and `HygieneTransforms` handle
+`EInterpolatedString` structurally. `InterpolateIIFEWrapTransforms` owns structural IIFE wrapping
+for multi-statement/assignment `Expr` parts (by inspecting AST nodes, never printed text), while
+`ElixirASTPrinter` alone owns quoting, coalesced literal escaping, literal `\#{`, and `#{child}`
+emission.
 
 ## Slice 8: printer policy and closed local plans
 

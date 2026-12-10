@@ -4,14 +4,17 @@ package reflaxe.elixir.ast.transformers;
 import reflaxe.elixir.ast.ElixirAST;
 import reflaxe.elixir.ast.ElixirAST.makeASTWithMeta;
 import reflaxe.elixir.ast.ElixirASTTransformer;
+import reflaxe.elixir.ast.SemanticLegality;
 
 /**
 	* InterpolateJoinArgSanitizeTransforms
 	*
 	* WHAT
-	* - Sanitizes ERaw strings containing Elixir string interpolation with
-	*   Enum.join(<multi-statement block>, sep) inside #{...}. Wraps the first
-	*   argument in an IIFE: Enum.join((fn -> <block> end).(), sep).
+	* - Raw-authority / legacy-EString compatibility pass: sanitizes explicit
+	*   raw-authority ERaw nodes and legacy EString literals containing Elixir
+	*   string interpolation with Enum.join(<multi-statement block>, sep) inside
+	*   #{...}. Compiler-owned interpolation uses structural EInterpolatedString
+	*   (handled by InterpolateIIFEWrapTransforms) and is never text-scanned here.
 	*
 	* WHY
 	* - After StringInterpolation, complex list-building expressions may appear
@@ -32,7 +35,7 @@ class InterpolateJoinArgSanitizeTransforms {
 	public static function pass(ast:ElixirAST):ElixirAST {
 		return ElixirASTTransformer.transformNode(ast, function(n:ElixirAST):ElixirAST {
 			return switch (n.def) {
-				case ERaw(code) if (code != null && code.indexOf("#{") != -1 && code.indexOf("Enum.join(") != -1):
+				case ERaw(code) if (isAuthorizedRaw(n) && code != null && code.indexOf("#{") != -1 && code.indexOf("Enum.join(") != -1):
 					var updated = sanitizeRaw(code);
 					if (updated != code) makeASTWithMeta(ERaw(updated), n.metadata, n.pos) else n;
 				case EString(value) if (value != null && value.indexOf("#{") != -1 && value.indexOf("Enum.join(") != -1):
@@ -42,6 +45,14 @@ class InterpolateJoinArgSanitizeTransforms {
 					n;
 			}
 		});
+	}
+
+	static function isAuthorizedRaw(node:ElixirAST):Bool {
+		var info = node != null && node.metadata != null ? node.metadata.rawAuthority : null;
+		return switch (SemanticLegality.classifyRawAuthority(info).classId) {
+			case ExplicitUserInjection | ValidatedExternalSource | MigrationDebt: true;
+			case InvalidOrdinaryLowering | UnclassifiedLegacy: false;
+		};
 	}
 
 	static function sanitizeRaw(src:String):String {

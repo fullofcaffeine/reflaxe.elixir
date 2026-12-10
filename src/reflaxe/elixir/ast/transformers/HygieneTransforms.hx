@@ -694,6 +694,18 @@ class HygieneTransforms {
 				#if debug_hygiene
 				#end
 
+			case EInterpolatedString(parts):
+				if (parts != null) {
+					for (part in parts) {
+						switch (part) {
+							case Literal(_):
+							case Expr(partExpr):
+								state.currentContext = Expr;
+								traverseWithContext(partExpr, state, allBindings);
+						}
+					}
+				}
+
 			default:
 				// For other node types, traverse children if they exist
 				// This is a simplified catch-all

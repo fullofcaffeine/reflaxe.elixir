@@ -140,7 +140,7 @@ defmodule StringUtils do
     apply(Map.get(reflaxe_dispatch_receiver_node_3, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_3, :__struct__), :replace, [reflaxe_dispatch_receiver_node_3, text, " "])
   end
   defp normalize_case(text) do
-    "#{String.upcase(StringTools.haxe_char_at(text, 0))}#{(fn -> String.downcase(
+    "#{String.upcase(StringTools.haxe_char_at(text, 0))}#{String.downcase(
       (fn ->
          reflaxe_string_source = text
          reflaxe_string_length = StringTools.haxe_length(reflaxe_string_source)
@@ -148,7 +148,7 @@ defmodule StringUtils do
          reflaxe_string_count = (reflaxe_string_length - reflaxe_string_start)
          StringTools.haxe_unit_part(reflaxe_string_source, StringTools.haxe_unit_index(reflaxe_string_source), reflaxe_string_start, reflaxe_string_count)
        end).()
-    ) end).()}"
+    )}"
   end
   defp is_valid_email_format(email) do
     at_index = StringTools.haxe_index_of(email, "@", 0)

@@ -3412,16 +3412,15 @@ class ElixirASTTransformer {
 	 * HOW: Finds string concatenation chains, legalizes each typed expression for its target
 	 * representation, and replaces the chain with an interpolated string
 	 *
-	 * Interpolation is an early AST-to-source boundary: once an expression is embedded in ERaw,
-	 * later semantic passes cannot inspect it. Legalize only the expression being serialized here;
-	 * running the same lowering over the whole tree would erase patterns still needed by reducer
-	 * and guard normalization.
-	 * 
+	 * Keeps compiler-owned string interpolation structural (`EInterpolatedString`) so later
+	 * analyzers, rewriters, and hygiene passes can inspect and transform embedded expressions
+	 * directly while `ElixirASTPrinter` alone owns quoting and escaping.
+	 *
 	 * NOTE: We use a custom traversal instead of transformNode to avoid recursive transformation
 	 */
 	static function stringInterpolationPass(ast:ElixirAST):ElixirAST {
-		// Raw interpolation must not hide bindings from later scope and hygiene passes.
-		// Keep complex operands structured; the printer can emit their concatenation.
+		// Keep binding-introducing operands as explicit StringConcat so enclosing scope passes
+		// see their exact block/case/match structure without flattening across boundaries.
 		function containsBindingScope(node:ElixirAST):Bool {
 			if (node == null)
 				return false;
@@ -3451,7 +3450,17 @@ class ElixirASTTransformer {
 					var fullNodeStr = ElixirASTPrinter.printAST(node);
 					#end
 					// Collect all parts of the concatenation chain
-					var parts = [];
+					var parts:Array<{isString:Bool, value:Null<String>, expr:Null<ElixirAST>}> = [];
+
+					function pushLiteral(text:String):Void {
+						if (text == null)
+							return;
+						var last = parts.length > 0 ? parts[parts.length - 1] : null;
+						if (last != null && last.isString)
+							last.value += text;
+						else
+							parts.push({isString: true, value: text, expr: null});
+					}
 
 					function collectParts(expr:ElixirAST) {
 						switch (expr.def) {
@@ -3461,11 +3470,14 @@ class ElixirASTTransformer {
 							case EString(s) | EStringLiteral(s):
 								// Join neighbouring literal text first. Escaping each piece alone
 								// would let `"a#" + "{" + v` meet as a live `#{` in the output.
-								var last = parts.length > 0 ? parts[parts.length - 1] : null;
-								if (last != null && last.isString)
-									last.value += s;
-								else
-									parts.push({isString: true, value: s, expr: null});
+								pushLiteral(s);
+							case EInterpolatedString(innerParts) if (innerParts != null):
+								for (innerPart in innerParts) {
+									switch (innerPart) {
+										case Literal(text): pushLiteral(text);
+										case Expr(innerExpr): parts.push({isString: false, value: null, expr: innerExpr});
+									}
+								}
 							default:
 								parts.push({isString: false, value: null, expr: expr});
 						}
@@ -3479,38 +3491,38 @@ class ElixirASTTransformer {
 
 					// Check if we should convert to interpolation
 					var hasNonString = false;
-					var hasEmptyString = false;
 					for (part in parts) {
 						if (!part.isString) {
 							hasNonString = true;
-						} else if (part.value == "") {
-							hasEmptyString = true;
+							break;
 						}
 					}
 
 					// Only convert if we have non-string parts and multiple parts
 					if (hasNonString && parts.length > 1) {
-						// Build interpolated string
-						var result = '"';
-						inline function escapeInterpolationLiteral(value:String):String {
-							// The pass emits ERaw containing a double-quoted Elixir string. Literal
-							// control characters must stay escaped inside that one-line source
-							// representation; otherwise printer indentation becomes runtime data.
-							return value.replace('\\', '\\\\')
-								.replace('"', '\\"')
-								.replace('\n', '\\n')
-								.replace('\r', '\\r')
-								.replace('\t', '\\t')
-								.replace('#{', '\\#{');
+						// Build structural interpolated string (quoting/escaping belongs to ElixirASTPrinter).
+						var structuralParts:Array<reflaxe.elixir.ast.ElixirAST.EInterpolationPart> = [];
+
+						function appendLiteral(text:String):Void {
+							if (text == null || text.length == 0)
+								return;
+							var lastIdx = structuralParts.length - 1;
+							if (lastIdx >= 0) {
+								switch (structuralParts[lastIdx]) {
+									case Literal(prev):
+										structuralParts[lastIdx] = Literal(prev + text);
+										return;
+									default:
+								}
+							}
+							structuralParts.push(Literal(text));
 						}
 
 						for (i in 0...parts.length) {
 							var part = parts[i];
 							if (part.isString) {
-								// Add literal string part (escape special characters)
-								result += escapeInterpolationLiteral(part.value);
+								appendLiteral(part.value);
 							} else {
-								// Add interpolated expression
 								// First recursively transform the expression
 								var transformedExpr = transform(part.expr);
 								transformedExpr = reflaxe.elixir.ast.transformers.ListIndexAccessToEnumAtTransforms.transformPass(transformedExpr);
@@ -3518,7 +3530,6 @@ class ElixirASTTransformer {
 								// Strip unnecessary .to_string() calls since Elixir auto-converts in interpolation
 								var exprToInterpolate = switch (transformedExpr.def) {
 									case ECall(target, "to_string", []) if (target != null):
-										// Remove the .to_string() wrapper, use the target directly
 										target;
 									default:
 										transformedExpr;
@@ -3549,70 +3560,40 @@ class ElixirASTTransformer {
 									return transformNode(n, function(x:ElixirAST):ElixirAST {
 										return switch (x.def) {
 											case ECall(t, name, args):
+												var argsChanged = false;
 												var newArgs = [];
 												for (a in args)
 													switch (a.def) {
 														case EBlock(sts) if (sts != null && sts.length > 1):
+															argsChanged = true;
 															newArgs.push(makeAST(ECall(makeAST(EFn([{args: [], guard: null, body: a}])), "", [])));
 														default:
 															newArgs.push(a);
 													}
-												if (newArgs != args) makeAST(ECall(t, name, newArgs)) else x;
+												argsChanged ? makeASTWithMeta(ECall(t, name, newArgs), x.metadata, x.pos) : x;
 											case ERemoteCall(mod, fname, rargs):
+												var remoteArgsChanged = false;
 												var newRArgs = [];
-												for (a2 in rargs)
-													switch (a2.def) {
-														case EBlock(sts2) if (sts2 != null && sts2.length > 1):
-															newRArgs.push(makeAST(ECall(makeAST(EFn([{args: [], guard: null, body: a2}])), "", [])));
+												for (argItem in rargs)
+													switch (argItem.def) {
+														case EBlock(blockStmts) if (blockStmts != null && blockStmts.length > 1):
+															remoteArgsChanged = true;
+															newRArgs.push(makeAST(ECall(makeAST(EFn([{args: [], guard: null, body: argItem}])), "", [])));
 														default:
-															newRArgs.push(a2);
+															newRArgs.push(argItem);
 													}
-												if (newRArgs != rargs) makeAST(ERemoteCall(mod, fname, newRArgs)) else x;
+												remoteArgsChanged ? makeASTWithMeta(ERemoteCall(mod, fname, newRArgs), x.metadata, x.pos) : x;
 											default:
 												x;
 										}
 									});
 								}
-								// Avoid wrapping trivial expressions (vars, literals, simple field chains)
-								function isTrivialForInterpolation(x:ElixirAST, depth:Int = 0):Bool {
-									if (x == null || depth > 4)
-										return false;
-									return switch (x.def) {
-										case EVar(_): true;
-										case EInteger(_) | EFloat(_) | EBoolean(_) | ENil | EString(_) | EStringLiteral(_) | EAtom(_): true;
-										case EField(obj, _): isTrivialForInterpolation(obj, depth + 1);
-										default: false;
-									}
-								}
-								function isIifeCall(x:ElixirAST):Bool {
-									if (x == null)
-										return false;
-									return switch (x.def) {
-										case ECall({def: EFn(_)}, "", []): true;
-										default: false;
-									}
-								}
 								var sanitizedExpr = sanitizeForInterpolation(exprToInterpolate);
-								var exprStr = ElixirASTPrinter.printAST(sanitizedExpr);
-								var trivial = isTrivialForInterpolation(sanitizedExpr);
-								// Only wrap when non-trivial and the printed expression clearly spans multiple
-								// statements or contains a standalone assignment (not a comparison).
-								var needsWrapIife = !trivial
-									&& !isIifeCall(sanitizedExpr)
-									&& ((exprStr.indexOf('\n') != -1) || (exprStr.indexOf(' = ') != -1 && exprStr.indexOf('==') == -1));
-								var printable = needsWrapIife ? '(fn -> ' + exprStr + ' end).()' : exprStr;
-								result += '#{' + printable + '}';
+								structuralParts.push(Expr(sanitizedExpr));
 							}
 						}
 
-						result += '"';
-
-						#if debug_string_interpolation
-						#end
-
-						// Return raw interpolated string with explicit migration-debt authority.
-						return makeRawAST(result, MigrationDebt(SemanticLegality.PRODUCER_STRING_INTERPOLATION, "haxe.elixir.codex-75i.2"), node.pos,
-							node.metadata);
+						return makeASTWithMeta(EInterpolatedString(structuralParts), node.metadata, node.pos);
 					}
 
 				default:
@@ -3639,6 +3620,16 @@ class ElixirASTTransformer {
 				// For other binary operations that aren't StringConcat, transform children
 				case EBinary(op, left, right) if (op != StringConcat):
 					makeASTWithMeta(EBinary(op, transform(left), transform(right)), node.metadata, node.pos);
+
+				case EInterpolatedString(parts) if (parts != null):
+					var transformedParts:Array<reflaxe.elixir.ast.ElixirAST.EInterpolationPart> = [];
+					for (part in parts) {
+						switch (part) {
+							case Literal(_): transformedParts.push(part);
+							case Expr(partExpr): transformedParts.push(Expr(transform(partExpr)));
+						}
+					}
+					makeASTWithMeta(EInterpolatedString(transformedParts), node.metadata, node.pos);
 
 				// Transform function calls (e.g., Log.trace with string concatenation arguments)
 				case ECall(target, method, args):
@@ -5711,6 +5702,29 @@ class ElixirASTTransformer {
 				var newBody = transformChild(body, transformer, isBoundary);
 				newBody != body ? makeASTWithMeta(EDefmodule(name, newBody), ast.metadata, ast.pos) : ast;
 
+			case EInterpolatedString(parts):
+				if (parts == null) {
+					ast;
+				} else {
+					var changed = false;
+					var newParts = parts;
+					for (i in 0...parts.length) {
+						switch (parts[i]) {
+							case Literal(_):
+							case Expr(expr):
+								var newExpr = transformChild(expr, transformer, isBoundary);
+								if (newExpr != expr) {
+									if (!changed) {
+										newParts = parts.copy();
+										changed = true;
+									}
+									newParts[i] = Expr(newExpr);
+								}
+						}
+					}
+					changed ? makeASTWithMeta(EInterpolatedString(newParts), ast.metadata, ast.pos) : ast;
+				}
+
 			case EAtom(_) | EString(_) | EStringLiteral(_) | EInteger(_) | EFloat(_) | EBoolean(_) | ENil | ECharlist(_) | EVar(_) | EUnderscore |
 				EAlias(_, _) | EImport(_, _, _, _) | ERequire(_, _) | EModuledoc(_) | EDoc(_) | ESpec(_) | ETypeDef(_, _) | ESigil(_, _, _) | EAssign(_):
 				ast;
@@ -6666,6 +6680,15 @@ class ElixirASTTransformer {
 					// renames a parameter that a template reads. When the literal stays plain
 					// text, the cost is an Elixir "unused variable" warning at most.
 					markUsedNamesInTemplateString(text);
+				case EInterpolatedString(parts):
+					if (parts != null) {
+						for (part in parts) {
+							switch (part) {
+								case Literal(_):
+								case Expr(expr): markUsedVars(expr);
+							}
+						}
+					}
 				case EVar(name):
 					if (paramNames.exists(name)) {
 						paramNames.set(name, true); // Mark as used

@@ -149,6 +149,15 @@ typedef ReceiverEffectData = {
 	@:optional var producer:String;
 }
 
+/** One part of a structural `EInterpolatedString` node. */
+enum EInterpolationPart {
+	/** Plain literal text; the printer owns quoting and escaping (`\\`, `\"`, `\#{`, etc.). */
+	Literal(text:String);
+
+	/** Embedded Elixir AST expression interpolated inside `#{...}`. */
+	Expr(expr:ElixirAST);
+}
+
 // ============================================================================
 // Core AST Definition
 // ============================================================================
@@ -297,6 +306,9 @@ enum ElixirASTDef {
 
 	/** Literal binary data: target interpolation delimiters have no code meaning. */
 	EStringLiteral(value:String);
+
+	/** Structural interpolated string whose literal text and child expressions stay AST until printing. */
+	EInterpolatedString(parts:Array<EInterpolationPart>);
 
 	/** Integer literal */
 	EInteger(value:Int);

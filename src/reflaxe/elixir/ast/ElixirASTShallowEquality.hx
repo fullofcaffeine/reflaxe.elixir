@@ -247,6 +247,35 @@ class ElixirASTShallowEquality {
 					case EStringLiteral(otherValue): value == otherValue;
 					default: false;
 				}
+			case EInterpolatedString(parts): switch (right) {
+					case EInterpolatedString(otherParts):
+						if (parts == otherParts) {
+							true;
+						} else if (parts == null || otherParts == null || parts.length != otherParts.length) {
+							false;
+						} else {
+							var same = true;
+							for (index in 0...parts.length) {
+								switch [parts[index], otherParts[index]] {
+									case [Literal(leftText), Literal(rightText)]:
+										if (leftText != rightText) {
+											same = false;
+											break;
+										}
+									case [Expr(leftExpr), Expr(rightExpr)]:
+										if (leftExpr != rightExpr) {
+											same = false;
+											break;
+										}
+									default:
+										same = false;
+										break;
+								}
+							}
+							same;
+						}
+					default: false;
+				}
 			case EInteger(value): switch (right) {
 					case EInteger(otherValue): value == otherValue;
 					default: false;

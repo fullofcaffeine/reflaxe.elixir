@@ -146,8 +146,9 @@ class OptimizedVarUseAnalyzer {
 				addName(out, v);
 			case ERaw(code):
 				if (code != null) {
-					// Special-case raw string literals produced by StringInterpolationPass (ERaw("\"...#{...}...\"")).
-					// Treat them like EString: only interpolation contents represent variable uses.
+					// For explicit raw-authority double-quoted string literals (e.g., __elixir__("\"...#{...}...\"")),
+					// only interpolation contents represent variable uses. Compiler-owned interpolation uses
+					// structural EInterpolatedString instead of ERaw.
 					if (looksLikeDoubleQuotedStringLiteral(code)) {
 						for (t in tokenizeInterpolations(stripOuterQuotes(code)))
 							addName(out, t);
@@ -160,6 +161,13 @@ class OptimizedVarUseAnalyzer {
 				if (str != null)
 					for (t in tokenizeInterpolations(str))
 						addName(out, t);
+			case EInterpolatedString(parts):
+				if (parts != null)
+					for (part in parts)
+						switch (part) {
+							case Literal(_):
+							case Expr(expr): collectVars(expr, out);
+						}
 			// Match operator: LHS is a pattern binder; only RHS can reference vars.
 			case EBinary(Match, _left, rhs):
 				collectVars(rhs, out);
@@ -433,6 +441,13 @@ class OptimizedVarUseAnalyzer {
 				if (str != null)
 					for (t in tokenizeInterpolations(str))
 						addExact(out, t);
+			case EInterpolatedString(parts):
+				if (parts != null)
+					for (part in parts)
+						switch (part) {
+							case Literal(_):
+							case Expr(expr): collectVarsExact(expr, out);
+						}
 			case EBinary(Match, _left, rhs):
 				collectVarsExact(rhs, out);
 			case EBinary(_, l, r):

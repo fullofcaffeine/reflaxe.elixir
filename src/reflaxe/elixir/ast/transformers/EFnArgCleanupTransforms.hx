@@ -127,7 +127,15 @@ class EFnArgCleanupTransforms {
 				case EFn(clauses):
 					for (cl in clauses)
 						visit(cl.body);
+				case EInterpolatedString(parts):
+					if (parts != null)
+						for (part in parts)
+							switch (part) {
+								case Literal(_):
+								case Expr(partExpr): visit(partExpr);
+							}
 				default:
+					ElixirASTTransformer.iterateAST(n, visit);
 			}
 		}
 		visit(body);

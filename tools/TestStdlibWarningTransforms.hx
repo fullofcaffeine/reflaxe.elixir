@@ -736,9 +736,9 @@ class TestStdlibWarningTransforms {
 		}
 		var simple = makeAST(EBinary(StringConcat, makeAST(EString("value: ")), makeAST(EVar("value"))));
 		switch (ElixirASTTransformer.alias_stringInterpolationPass(simple).def) {
-			case ERaw(_):
+			case EInterpolatedString([Literal("value: "), Expr({def: EVar("value")})]):
 			default:
-				fail("simple interpolation should retain its existing representation");
+				fail("simple interpolation should produce a structural EInterpolatedString");
 		}
 		// A binding need not have a surrounding closure or block to require hygiene.
 		for (operand in [binding, makeAST(EBinary(Match, makeAST(EVar("items")), makeAST(EList([]))))]) {

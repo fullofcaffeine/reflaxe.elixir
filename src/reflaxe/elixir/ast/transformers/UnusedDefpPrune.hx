@@ -314,7 +314,15 @@ class UnusedDefpPrune {
 						visit(afterClause.timeout);
 						visit(afterClause.body);
 					}
+				case EInterpolatedString(parts):
+					if (parts != null)
+						for (part in parts)
+							switch (part) {
+								case Literal(_):
+								case Expr(expr): visit(expr);
+							}
 				default:
+					ElixirASTTransformer.iterateAST(e, visit);
 			}
 		}
 		for (s in stmts)

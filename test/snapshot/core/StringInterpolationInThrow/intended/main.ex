@@ -123,4 +123,10 @@ defmodule Main do
         end)
     end)
   end
+  defp process_data(data) do
+    %{processed: true, original: data}
+  end
+  defp format_data(data) do
+    Reflaxe.Elixir.HaxeFloat.to_string(data)
+  end
 end

@@ -364,6 +364,19 @@ class ControlFlowStateHoistTransforms {
 					newSegments.push(rebuilt);
 				}
 				makeASTWithMeta(EBitstring(newSegments), node.metadata, node.pos);
+			case EInterpolatedString(parts):
+				if (parts == null) {
+					node;
+				} else {
+					var newParts:Array<EInterpolationPart> = [];
+					for (part in parts) {
+						switch (part) {
+							case Literal(_): newParts.push(part);
+							case Expr(partExpr): newParts.push(Expr(rewriteInScope(partExpr, bound, true)));
+						}
+					}
+					makeASTWithMeta(EInterpolatedString(newParts), node.metadata, node.pos);
+				}
 			case ESend(target, message):
 				makeASTWithMeta(ESend(rewriteInScope(target, bound, true), rewriteInScope(message, bound, true)), node.metadata, node.pos);
 			case ERaise(exception, attributes):
@@ -976,6 +989,27 @@ class ControlFlowStateHoistTransforms {
 					return expr;
 				return makeASTWithMeta(ERange(rewritten[0], rewritten[1], exclusive, step != null ? rewritten[2] : null), expr.metadata, expr.pos);
 
+			case EInterpolatedString(parts):
+				if (parts == null)
+					return expr;
+				var items:Array<ElixirAST> = [];
+				for (part in parts)
+					switch (part) {
+						case Literal(_):
+						case Expr(partExpr): items.push(partExpr);
+					}
+				var rewritten = liftExprList(items, bound, liveAfter, prelude);
+				if (rewritten == null)
+					return expr;
+				var rebuiltParts:Array<EInterpolationPart> = [];
+				var cursor = 0;
+				for (part in parts)
+					switch (part) {
+						case Literal(_): rebuiltParts.push(part);
+						case Expr(_): rebuiltParts.push(Expr(rewritten[cursor++]));
+					}
+				return makeASTWithMeta(EInterpolatedString(rebuiltParts), expr.metadata, expr.pos);
+
 			case EBitstring(segments):
 				var items:Array<ElixirAST> = [];
 				var hasSize:Array<Bool> = [];
@@ -1174,6 +1208,15 @@ class ControlFlowStateHoistTransforms {
 				willLiftList([base].concat([for (f in fields) f.value]), bound, liveAfter);
 			case ERange(start, end, _, step):
 				willLiftList(step != null ? [start, end, step] : [start, end], bound, liveAfter);
+			case EInterpolatedString(parts):
+				var items:Array<ElixirAST> = [];
+				if (parts != null)
+					for (part in parts)
+						switch (part) {
+							case Literal(_):
+							case Expr(partExpr): items.push(partExpr);
+						}
+				willLiftList(items, bound, liveAfter);
 			case EBitstring(segments):
 				var items:Array<ElixirAST> = [];
 				for (seg in segments) {
@@ -1386,6 +1429,30 @@ class ControlFlowStateHoistTransforms {
 				var cleanItems = extractInlineSimpleMatchList(items, prelude);
 				cleanItems == null ? expr : makeASTWithMeta(ERange(cleanItems[0], cleanItems[1], exclusive, step != null ? cleanItems[2] : null),
 					expr.metadata, expr.pos);
+			case EInterpolatedString(parts):
+				if (parts == null) {
+					expr;
+				} else {
+					var items:Array<ElixirAST> = [];
+					for (part in parts)
+						switch (part) {
+							case Literal(_):
+							case Expr(partExpr): items.push(partExpr);
+						}
+					var cleanItems = extractInlineSimpleMatchList(items, prelude);
+					if (cleanItems == null) {
+						expr;
+					} else {
+						var rebuiltParts:Array<EInterpolationPart> = [];
+						var cursor = 0;
+						for (part in parts)
+							switch (part) {
+								case Literal(_): rebuiltParts.push(part);
+								case Expr(_): rebuiltParts.push(Expr(cleanItems[cursor++]));
+							}
+						makeASTWithMeta(EInterpolatedString(rebuiltParts), expr.metadata, expr.pos);
+					}
+				}
 			case EBitstring(segments):
 				var items:Array<ElixirAST> = [];
 				var hasSize:Array<Bool> = [];
@@ -1500,6 +1567,19 @@ class ControlFlowStateHoistTransforms {
 			case EStructUpdate(base, fields): containsInlineSimpleMatch(base) || containsInlineSimpleMatchInList([for (f in fields) f.value]);
 			case ERange(start, end, _, step): containsInlineSimpleMatch(start) || containsInlineSimpleMatch(end) || (step != null
 					&& containsInlineSimpleMatch(step));
+			case EInterpolatedString(parts):
+				var hit = false;
+				if (parts != null)
+					for (part in parts)
+						switch (part) {
+							case Literal(_):
+							case Expr(partExpr):
+								if (containsInlineSimpleMatch(partExpr)) {
+									hit = true;
+									break;
+								}
+						}
+				hit;
 			case EBitstring(segments):
 				var hit = false;
 				for (seg in segments) {

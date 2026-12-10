@@ -2034,6 +2034,39 @@ class ElixirASTPrinter {
 			case EStringLiteral(value):
 				'"' + escapeString(value).replace("#{", "\\#{") + '"';
 
+			case EInterpolatedString(parts):
+				var buf = new StringBuf();
+				buf.add('"');
+				if (parts != null) {
+					var literalRun:StringBuf = null;
+					var flushLiteralRun = function():Void {
+						if (literalRun != null) {
+							buf.add(escapeString(literalRun.toString()).replace("#{", "\\#{"));
+							literalRun = null;
+						}
+					};
+					for (part in parts) {
+						switch (part) {
+							case Literal(text):
+								if (text != null && text.length > 0) {
+									if (literalRun == null)
+										literalRun = new StringBuf();
+									literalRun.add(text);
+								}
+							case Expr(expr):
+								flushLiteralRun();
+								if (expr != null) {
+									buf.add('#{');
+									buf.add(print(expr, 0));
+									buf.add('}');
+								}
+						}
+					}
+					flushLiteralRun();
+				}
+				buf.add('"');
+				buf.toString();
+
 			case EString(value):
 				// Sanitize interpolated strings that contain Enum.join(<multi-stmt>, sep)
 				// by wrapping the first argument in an IIFE to ensure valid syntax.

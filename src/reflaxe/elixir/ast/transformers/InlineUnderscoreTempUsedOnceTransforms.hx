@@ -219,7 +219,15 @@ class InlineUnderscoreTempUsedOnceTransforms {
 				case EAccess(objectExpr, key):
 					walk(objectExpr);
 					walk(key);
+				case EInterpolatedString(parts):
+					if (parts != null)
+						for (part in parts)
+							switch (part) {
+								case Literal(_):
+								case Expr(partExpr): walk(partExpr);
+							}
 				default:
+					ElixirASTTransformer.iterateAST(n, walk);
 			}
 		}
 		walk(node);

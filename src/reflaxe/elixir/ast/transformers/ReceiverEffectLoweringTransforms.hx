@@ -531,6 +531,25 @@ class ReceiverEffectLoweringTransforms {
 					newPairs.push({key: pair.key, value: plan.value});
 				}
 				{prelude: prelude, value: makeASTWithMeta(EKeywordList(newPairs), node.metadata, node.pos)};
+			case EInterpolatedString(parts):
+				var prelude:Array<ElixirAST> = [];
+				var currentBound = cloneBound(bound);
+				var newParts:Array<EInterpolationPart> = [];
+				if (parts != null) {
+					for (part in parts) {
+						switch (part) {
+							case Literal(_):
+								newParts.push(part);
+							case Expr(partExpr):
+								var partPlan = lowerExpression(partExpr, Value, currentBound, state);
+								addBoundFromStatements(partPlan.prelude, currentBound);
+								addTopLevelBindings(partPlan.value, currentBound);
+								prelude = prelude.concat(partPlan.prelude);
+								newParts.push(Expr(partPlan.value));
+						}
+					}
+				}
+				{prelude: prelude, value: makeASTWithMeta(EInterpolatedString(newParts), node.metadata, node.pos)};
 			case EBitstring(segments):
 				var prelude:Array<ElixirAST> = [];
 				var currentBound = cloneBound(bound);

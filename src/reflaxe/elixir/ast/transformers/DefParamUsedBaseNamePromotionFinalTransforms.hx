@@ -224,7 +224,15 @@ class DefParamUsedBaseNamePromotionFinalTransforms {
 							walk(cl.guard);
 						walk(cl.body);
 					}
+				case EInterpolatedString(parts):
+					if (parts != null)
+						for (part in parts)
+							switch (part) {
+								case Literal(_):
+								case Expr(partExpr): walk(partExpr);
+							}
 				default:
+					ElixirASTTransformer.iterateAST(x, walk);
 			}
 		}
 		walk(body);
