@@ -207,7 +207,7 @@ ownership is distributed across
 Other types already use dedicated state, but the implementation boundary matters:
 
 - [`Bytes`](../../std/elixir/_std/haxe/io/Bytes.hx),
-  [`Vector`](../../std/elixir/_std/haxe/ds/Vector.hx), iterators, `EReg`, and
+  [`Vector`](../../std/elixir/_std/haxe/ds/Vector.hx), iterators, and
   [`Xml`](../../std/elixir/_std/Xml.hx) store state under process-dictionary keys;
 - sockets, HTTP, timers, thread utilities, and other handles also use `make_ref` or process-local
   state in several overrides; and

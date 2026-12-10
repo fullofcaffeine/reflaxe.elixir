@@ -13,11 +13,11 @@ defmodule StringIterator do
     Process.get(state_key(struct), struct.offset)
   end
   def has_next(struct) do
-    String.at(struct.s, current_offset(struct)) != nil
+    not Kernel.is_nil(StringTools.haxe_char_code_at(struct.s, current_offset(struct)))
   end
   def next(struct) do
     index = current_offset(struct)
     Process.put(state_key(struct), index + 1)
-    Enum.at(String.to_charlist(struct.s), index)
+    StringTools.fast_code_at(struct.s, index)
   end
 end

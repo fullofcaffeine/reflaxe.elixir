@@ -35,6 +35,45 @@ defmodule Main do
     {_, reflaxe_receiver_value_1} = apply(Map.get(reflaxe_dispatch_receiver_node_0, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_0, :__struct__), :match, [reflaxe_dispatch_receiver_node_0, text])
     reflaxe_receiver_value_1
   end
+  def discarded_statement_match(text) do
+    rx = EReg.new("id=([0-9]+)", "")
+    {rx, _} = apply(Map.get(rx, :__reflaxe_class__) || Map.get(rx, :__struct__), :match, [rx, text])
+    reflaxe_dispatch_receiver_node_1 = EReg.new("ignored", "")
+    apply(Map.get(reflaxe_dispatch_receiver_node_1, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_1, :__struct__), :match, [reflaxe_dispatch_receiver_node_1, text])
+    apply(Map.get(rx, :__reflaxe_class__) || Map.get(rx, :__struct__), :matched, [rx, 1])
+  end
+  def short_circuit_static_preserves_prior_match(run_second, second_text) do
+    reflaxe_dispatch_receiver_node_2 = Main.static_pair()
+    {reflaxe_static_updated_node_3, reflaxe_static_value_node_3} = apply(Map.get(reflaxe_dispatch_receiver_node_2, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_2, :__struct__), :match, [reflaxe_dispatch_receiver_node_2, "old=1"])
+    Main.static_pair(reflaxe_static_updated_node_3)
+    _ = reflaxe_static_value_node_3
+    matched_second = run_second and (fn ->
+      reflaxe_dispatch_receiver_node_4 = Main.static_pair()
+      {reflaxe_static_updated_node_5, reflaxe_static_value_node_5} = apply(Map.get(reflaxe_dispatch_receiver_node_4, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_4, :__struct__), :match, [reflaxe_dispatch_receiver_node_4, second_text])
+      Main.static_pair(reflaxe_static_updated_node_5)
+      reflaxe_static_value_node_5
+    end).()
+    Reflaxe.Elixir.HaxeFloat.to_string(matched_second) <> "|" <> (fn ->
+      reflaxe_dispatch_receiver_node_6 = Main.static_pair()
+      apply(Map.get(reflaxe_dispatch_receiver_node_6, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_6, :__struct__), :matched, [reflaxe_dispatch_receiver_node_6, 1])
+    end).() <> ":" <> (fn ->
+      reflaxe_dispatch_receiver_node_7 = Main.static_pair()
+      apply(Map.get(reflaxe_dispatch_receiver_node_7, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_7, :__struct__), :matched, [reflaxe_dispatch_receiver_node_7, 2])
+    end).()
+  end
+  def compare_static_matches(a, b) do
+    reflaxe_dispatch_receiver_node_8 = Main.static_pair()
+    {reflaxe_static_updated_node_9, reflaxe_static_value_node_9} = apply(Map.get(reflaxe_dispatch_receiver_node_8, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_8, :__struct__), :match, [reflaxe_dispatch_receiver_node_8, a])
+    Main.static_pair(reflaxe_static_updated_node_9)
+    reflaxe_dispatch_receiver_node_10 = Main.static_pair()
+    {reflaxe_static_updated_node_11, reflaxe_static_value_node_11} = apply(Map.get(reflaxe_dispatch_receiver_node_10, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_10, :__struct__), :match, [reflaxe_dispatch_receiver_node_10, b])
+    Main.static_pair(reflaxe_static_updated_node_11)
+    reflaxe_static_value_node_9 == reflaxe_static_value_node_11
+  end
+  def instance_field_match(text) do
+    box = MatcherBox.new()
+    apply(Map.get(box, :__reflaxe_class__) || Map.get(box, :__struct__), :match_and_extract, [box, text])
+  end
   def scan_all_local(text) do
     rx = EReg.new("([a-z]+)=([0-9]+)", "")
     out = []
@@ -73,18 +112,18 @@ defmodule Main do
     {out, _offset} = Enum.reduce_while(Stream.iterate(0, fn n -> n + 1 end), {out, offset}, fn _, {acc_out, acc_offset} ->
       try do
         if (acc_offset < StringTools.haxe_length(text)) do
-          reflaxe_dispatch_receiver_node_1 = Main.static_pair()
-          {reflaxe_static_updated_node_2, reflaxe_static_value_node_2} = apply(Map.get(reflaxe_dispatch_receiver_node_1, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_1, :__struct__), :match_sub, [reflaxe_dispatch_receiver_node_1, text, acc_offset, -1])
-          Main.static_pair(reflaxe_static_updated_node_2)
-          if (reflaxe_static_value_node_2) do
-            reflaxe_dispatch_receiver_node_3 = Main.static_pair()
-            pos = apply(Map.get(reflaxe_dispatch_receiver_node_3, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_3, :__struct__), :matched_pos, [reflaxe_dispatch_receiver_node_3])
+          reflaxe_dispatch_receiver_node_12 = Main.static_pair()
+          {reflaxe_static_updated_node_13, reflaxe_static_value_node_13} = apply(Map.get(reflaxe_dispatch_receiver_node_12, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_12, :__struct__), :match_sub, [reflaxe_dispatch_receiver_node_12, text, acc_offset, -1])
+          Main.static_pair(reflaxe_static_updated_node_13)
+          if (reflaxe_static_value_node_13) do
+            reflaxe_dispatch_receiver_node_14 = Main.static_pair()
+            pos = apply(Map.get(reflaxe_dispatch_receiver_node_14, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_14, :__struct__), :matched_pos, [reflaxe_dispatch_receiver_node_14])
             acc_out = [(fn ->
-              reflaxe_dispatch_receiver_node_4 = Main.static_pair()
-              apply(Map.get(reflaxe_dispatch_receiver_node_4, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_4, :__struct__), :matched, [reflaxe_dispatch_receiver_node_4, 1])
+              reflaxe_dispatch_receiver_node_15 = Main.static_pair()
+              apply(Map.get(reflaxe_dispatch_receiver_node_15, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_15, :__struct__), :matched, [reflaxe_dispatch_receiver_node_15, 1])
             end).() <> ":" <> (fn ->
-              reflaxe_dispatch_receiver_node_5 = Main.static_pair()
-              apply(Map.get(reflaxe_dispatch_receiver_node_5, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_5, :__struct__), :matched, [reflaxe_dispatch_receiver_node_5, 2])
+              reflaxe_dispatch_receiver_node_16 = Main.static_pair()
+              apply(Map.get(reflaxe_dispatch_receiver_node_16, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_16, :__struct__), :matched, [reflaxe_dispatch_receiver_node_16, 2])
             end).() <> "@" <> Reflaxe.Elixir.HaxeFloat.to_string(pos.pos) | acc_out]
             acc_offset = pos.pos + pos.len
             {:cont, {acc_out, acc_offset}}
@@ -108,12 +147,20 @@ defmodule Main do
     Enum.join(out, ",")
   end
   def replace_once(text) do
-    reflaxe_dispatch_receiver_node_6 = EReg.new("([0-9]+)", "")
-    apply(Map.get(reflaxe_dispatch_receiver_node_6, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_6, :__struct__), :replace, [reflaxe_dispatch_receiver_node_6, text, "[$1]"])
+    reflaxe_dispatch_receiver_node_17 = EReg.new("([0-9]+)", "")
+    apply(Map.get(reflaxe_dispatch_receiver_node_17, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_17, :__struct__), :replace, [reflaxe_dispatch_receiver_node_17, text, "[$1]"])
+  end
+  def replace_all(text) do
+    reflaxe_dispatch_receiver_node_18 = EReg.new("([0-9]+)", "g")
+    apply(Map.get(reflaxe_dispatch_receiver_node_18, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_18, :__struct__), :replace, [reflaxe_dispatch_receiver_node_18, text, "[$1]"])
   end
   def map_once(text) do
-    reflaxe_dispatch_receiver_node_7 = EReg.new("([a-z]+)", "")
-    apply(Map.get(reflaxe_dispatch_receiver_node_7, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_7, :__struct__), :map, [reflaxe_dispatch_receiver_node_7, text, fn e -> "<" <> apply(Map.get(e, :__reflaxe_class__) || Map.get(e, :__struct__), :matched, [e, 1]) <> "@" <> Reflaxe.Elixir.HaxeFloat.to_string(apply(Map.get(e, :__reflaxe_class__) || Map.get(e, :__struct__), :matched_pos, [e]).pos) <> ">" end])
+    reflaxe_dispatch_receiver_node_19 = EReg.new("([a-z]+)", "")
+    apply(Map.get(reflaxe_dispatch_receiver_node_19, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_19, :__struct__), :map, [reflaxe_dispatch_receiver_node_19, text, fn e -> "<" <> apply(Map.get(e, :__reflaxe_class__) || Map.get(e, :__struct__), :matched, [e, 1]) <> "@" <> Reflaxe.Elixir.HaxeFloat.to_string(apply(Map.get(e, :__reflaxe_class__) || Map.get(e, :__struct__), :matched_pos, [e]).pos) <> ">" end])
+  end
+  def map_all(text) do
+    reflaxe_dispatch_receiver_node_20 = EReg.new("([a-z]+)", "g")
+    apply(Map.get(reflaxe_dispatch_receiver_node_20, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_20, :__struct__), :map, [reflaxe_dispatch_receiver_node_20, text, fn e -> "<" <> apply(Map.get(e, :__reflaxe_class__) || Map.get(e, :__struct__), :matched, [e, 1]) <> "@" <> Reflaxe.Elixir.HaxeFloat.to_string(apply(Map.get(e, :__reflaxe_class__) || Map.get(e, :__struct__), :matched_pos, [e]).pos) <> ">" end])
   end
   def cleared_after_failed_match() do
     rx = EReg.new("([a-z]+)", "")
@@ -150,13 +197,27 @@ defmodule Main do
     IO.puts(v)
     v = "#{Reflaxe.Elixir.HaxeFloat.to_string(ephemeral_match("a/data/b"))},#{Reflaxe.Elixir.HaxeFloat.to_string(ephemeral_match("safe/path"))}"
     IO.puts(v)
+    v = discarded_statement_match("k id=77 z")
+    IO.puts(v)
+    v = short_circuit_static_preserves_prior_match(false, "new=2")
+    IO.puts(v)
+    v = short_circuit_static_preserves_prior_match(true, "new=2")
+    IO.puts(v)
+    v = "#{Reflaxe.Elixir.HaxeFloat.to_string(compare_static_matches("a=1", "b=2"))},#{Reflaxe.Elixir.HaxeFloat.to_string(compare_static_matches("a=1", "nope"))}"
+    IO.puts(v)
+    v = instance_field_match("x box=ok9 y")
+    IO.puts(v)
     v = scan_all_local("a=1 b=22 c=333")
     IO.puts(v)
     v = scan_all_static("x=9 y=88")
     IO.puts(v)
     v = replace_once("k=12 m=34")
     IO.puts(v)
+    v = replace_all("k=12 m=34")
+    IO.puts(v)
     v = map_once("12abc34def")
+    IO.puts(v)
+    v = map_all("12abc34def")
     IO.puts(v)
     v = cleared_after_failed_match()
     IO.puts(v)
