@@ -203,7 +203,15 @@ analyzers/walkers (`OptimizedVarUseAnalyzer`, `VariableUsageCollector`, `UnusedD
 visit embedded `Expr` parts structurally. `InterpolateIIFEWrapTransforms` owns structural IIFE
 wrapping for multi-statement/assignment `Expr` parts (by inspecting AST nodes, never printed text),
 while `ElixirASTPrinter` alone owns quoting, coalesced literal escaping, literal `\#{`, and
-`#{child}` emission. The other bullets remain reviewed debt, not claims that every later
+`#{child}` emission. Printer semantic de-coupling has also shipped (`haxe.elixir.codex-75i.11`):
+`ElixirASTPrinter` is now a stateless facade over an immutable `PrintContext` (zero mutable static
+`loopIdCounter`, `sourceMapMarkerEmitter`, `currentModuleName`, or `observedAppPrefix` fields),
+`defexception` declarations are constructed upstream by `ModuleBuilder.buildDefexceptionNode` and
+`StdHaxeRuntimeOverrideTransforms`, duplicate print-time `require Ecto.Query`, `assign_multiple`,
+`while_loop`, `changeset`, `Ecto.Query.from`, `Repo`/`Presence`/struct qualification, and
+`Phoenix.Component` text rewrites are removed (zero `PhoenixMapper`/`ElixirCompiler` references in
+the printer), and `applyIdiomaticEnumTransformation` now lives in `IdiomaticEnumReplayTransforms`
+rather than `ElixirAST.hx`. The other bullets remain reviewed debt, not claims that every later
 architecture slice has shipped.
 
 The existing generated pass inventory freezes pass order and count. Each implementation slice adds
