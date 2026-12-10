@@ -250,16 +250,12 @@ class ElixirOutputIterator {
 
 			// Convert AST to string using an immutable per-module PrintContext
 			var sourceMapMarkers:Null<SourceMapMarkers> = null;
-			var explicitAppPrefix:Null<String> = null;
 			#if macro
 			if (compiler.sourceMapOutputEnabled) {
 				sourceMapMarkers = new SourceMapMarkers();
 			}
-			if (Context.defined("app_name")) {
-				explicitAppPrefix = reflaxe.elixir.PhoenixMapper.getAppModuleName();
-			}
 			#end
-			var printContext = PrintContext.create(sourceMapMarkers != null ? sourceMapMarkers.emit : null, null, explicitAppPrefix);
+			var printContext = PrintContext.create(sourceMapMarkers != null ? sourceMapMarkers.emit : null);
 			var printerStarted = compiler.phaseTimings.start();
 			var output = ElixirASTPrinter.printWithContext(transformedAST, printContext, 0);
 			compiler.phaseTimings.finish("printer", printerStarted);

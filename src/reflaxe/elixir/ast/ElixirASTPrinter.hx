@@ -706,20 +706,7 @@ private final class PrinterSession {
 				].join(', ') + '}';
 
 			case EStruct(module, fields):
-				// Qualify bare struct module with <App> prefix when inside <App>Web.*
-				var qualifiedModule = (function() {
-					if (module.indexOf('.') != -1)
-						return module;
-					inline function appPrefix():Null<String> {
-						if (ctx.currentModuleName == null)
-							return null;
-						var idx = ctx.currentModuleName.indexOf("Web");
-						return idx > 0 ? ctx.currentModuleName.substring(0, idx) : null;
-					}
-					var p = appPrefix();
-					return (p != null ? p + '.' + module : module);
-				})();
-				'%' + qualifiedModule + '{' + [
+				'%' + module + '{' + [
 					for (f in fields) {
 						var value = f.value;
 
@@ -903,30 +890,10 @@ private final class PrinterSession {
 									// If expressions with else branches need parentheses too
 									'(' + print(target, indent) + ') |> Kernel.' + funcName;
 								default:
-									// Regular expressions can be method call targets directly
-									// Qualify bare Repo.* to <App>.Repo.* within <App>Web modules
+									// Regular expressions can be method call targets directly.
+									// Module qualification is owned by upstream AST passes, not the printer.
 									var modStr = switch (target.def) {
-										case EVar(name) if (name == "Repo"):
-											var idx = (ctx.currentModuleName != null) ? ctx.currentModuleName.indexOf("Web") : -1;
-											if (idx > 0) ctx.currentModuleName.substring(0, idx) + ".Repo" else {
-												if (ctx.appPrefix != null)
-													ctx.appPrefix + ".Repo"
-												else {
-													try {
-														var app = reflaxe.elixir.PhoenixMapper.getAppModuleName();
-														if (app != null && app.length > 0)
-															app + ".Repo"
-														else
-															name;
-													} catch (e) {
-														name;
-													}
-												}
-											};
 										case EVar(name):
-											// Avoid print-time module qualification heuristics.
-											// Module qualification must be handled by AST passes that can validate
-											// whether the qualified module actually exists.
 											name;
 										default:
 											print(target, indent);
@@ -3083,109 +3050,15 @@ private final class PrinterSession {
 	}
 
 	/**
-	 * Print a module reference with context-aware qualification rules
-	 * - Qualify bare Repo.* to <App>.Repo inside <App>Web.* modules
-	 * - Preserve exact target modules carried from typed `@:native` declarations
+	 * Print a module reference, honoring explicit typed `@:native` module metadata
+	 * without applying print-time name heuristics.
 	 */
 	function printQualifiedModule(module:ElixirAST, ?callMetadata:ElixirMetadata):String {
-		// Static-call construction records the exact external ABI on the module target.
-		// Consult that semantic marker before any name-based app qualification: a bare
-		// external module such as `LiveReact` is not an application-local `App.LiveReact`.
 		if (callMetadata != null && callMetadata.nativeModule != null)
 			return callMetadata.nativeModule;
 		if (module.metadata != null && module.metadata.nativeModule != null)
 			return module.metadata.nativeModule;
-
-		// Compute app prefix from current module name (e.g., TodoAppWeb.* -> TodoApp)
-		inline function currentAppPrefix():Null<String> {
-			if (ctx.currentModuleName == null)
-				return null;
-			var idx = ctx.currentModuleName.indexOf("Web");
-			return idx > 0 ? ctx.currentModuleName.substring(0, idx) : null;
-		}
-
-		switch (module.def) {
-			case EVar(name) if (name == "Repo"):
-				var prefix = currentAppPrefix();
-				if (prefix != null)
-					return prefix + ".Repo";
-				if (ctx.appPrefix != null)
-					return ctx.appPrefix + ".Repo";
-				try {
-					var app = reflaxe.elixir.PhoenixMapper.getAppModuleName();
-					if (app != null && app.length > 0)
-						return app + ".Repo";
-				} catch (e) {}
-				return name;
-			case EVar(name) if (name == "Presence"):
-				var prefix = currentAppPrefix();
-				if (prefix != null)
-					return prefix + "Web.Presence";
-				else
-					return name;
-			case EVar(n):
-				// Never qualify standard/framework modules
-				if (reflaxe.elixir.ast.StdModuleWhitelist.isWhitelistedQualified(n)) {
-					return print(module, 0);
-				}
-				inline function isSingleSegmentCamelRoot(name:String):Bool {
-					if (name == null || name.length == 0)
-						return false;
-					return name.indexOf(".") == -1
-						&& name.charAt(0).toUpperCase() == name.charAt(0)
-						&& name.charAt(0).toLowerCase() != name.charAt(0);
-				}
-				// In <App>Web.* modules, qualify single-segment CamelCase roots to <App>.<Name>
-				if (ctx.currentModuleName != null && ctx.currentModuleName.indexOf("Web") != -1) {
-					var idx = ctx.currentModuleName.indexOf("Web");
-					var app = idx > 0 ? ctx.currentModuleName.substring(0, idx) : null;
-					// Do not qualify the application web module itself (e.g., TodoAppWeb)
-					if (app != null && (n == app + "Web")) {
-						return n;
-					}
-					if (app != null && isSingleSegmentCamelRoot(n)) {
-						var candidate = app + "." + n;
-						if (reflaxe.elixir.ElixirCompiler.isModuleKnown(candidate))
-							return candidate;
-					}
-				}
-				// In <App>.* (non-Web) modules, qualify single-segment CamelCase roots to <App>.<Name>.
-				//
-				// IMPORTANT:
-				// - Do not apply this heuristic for arbitrary dotted namespaces (e.g. Sys.IO.*).
-				// - Only apply when we have an explicit Phoenix app prefix and it matches the
-				//   current module's first segment.
-				//
-				// This prevents undefined module warnings for app-local helper modules (e.g., UserChangeset)
-				// without requiring cross-module registry knowledge, while keeping stdlib namespaces safe.
-				if (ctx.appPrefix != null && ctx.currentModuleName != null && ctx.currentModuleName.indexOf(".") != -1) {
-					var dot = ctx.currentModuleName.indexOf(".");
-					var appPrefix = dot > 0 ? ctx.currentModuleName.substring(0, dot) : null;
-					if (appPrefix != null && appPrefix == ctx.appPrefix && isSingleSegmentCamelRoot(n) && n != appPrefix && n != appPrefix + "Web") {
-						var candidate = appPrefix + "." + n;
-						if (reflaxe.elixir.ElixirCompiler.isModuleKnown(candidate))
-							return candidate;
-					}
-				}
-				// Outside Web.* modules, conservatively qualify well-known Phoenix Web modules
-				// e.g., TodoLive, HTML, CoreComponents, Layouts → <App>Web.<Name>
-				inline function isPhoenixWebRoot(name:String):Bool {
-					return name == "Routes" || name == "Gettext" || name == "HTML" || name == "CoreComponents" || name == "Components" || name == "Layouts"
-						|| StringTools.endsWith(name, "Live");
-				}
-				var appPrefix = ctx.appPrefix;
-				if (appPrefix == null && ctx.currentModuleName != null) {
-					var idx2 = ctx.currentModuleName.indexOf("Web");
-					if (idx2 > 0)
-						appPrefix = ctx.currentModuleName.substring(0, idx2);
-				}
-				if (appPrefix != null && isSingleSegmentCamelRoot(n) && isPhoenixWebRoot(n)) {
-					return appPrefix + "Web." + n;
-				}
-				return print(module, 0);
-			default:
-				return print(module, 0);
-		}
+		return print(module, 0);
 	}
 
 	/**
