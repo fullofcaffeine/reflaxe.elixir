@@ -119,4 +119,71 @@ for bad <- [<<0xFF, "a">>, <<0xE4, 0xB8>>] do
   end
 end
 
-IO.puts("PASS: EReg UTF mode matches Haxe interpreter across CJK, emoji, accents, multiline anchors, and rejects invalid UTF-8")
+# Zero BEAM Process Dictionary state (prevents unbounded GenServer/Channel leaks):
+# 1. Matching 200 distinct temporary EReg instances must add zero keys to the
+#    process dictionary and retain exact match state on every returned struct.
+task =
+  Task.async(fn ->
+    initial_keys = Process.info(self(), :dictionary) |> elem(1) |> Keyword.keys() |> MapSet.new()
+
+    regexes =
+      for i <- 1..200 do
+        r = EReg.new("item-(\\d+)", "")
+        {r, matched?} = EReg.match(r, "prefix item-#{i} suffix")
+        unless matched?, do: raise("expected match for #{i}")
+        {i, r}
+      end
+
+    final_dict = Process.info(self(), :dictionary) |> elem(1)
+    added_keys = final_dict |> Keyword.keys() |> MapSet.new() |> MapSet.difference(initial_keys)
+
+    unless added_keys == MapSet.new([]) do
+      raise("expected zero keys added to process dictionary, got #{inspect(MapSet.to_list(added_keys))}")
+    end
+
+    unless Process.get(:reflaxe_ereg_states) == nil do
+      raise("expected :reflaxe_ereg_states to be unused, got #{inspect(Process.get(:reflaxe_ereg_states))}")
+    end
+
+    # All 200 regex structs retain exact match state with no eviction cap.
+    for {i, r} <- regexes do
+      unless EReg.matched(r, 1) == Integer.to_string(i) do
+        raise("expected retained capture #{i}, got #{inspect(EReg.matched(r, 1))}")
+      end
+    end
+
+    # 2. Failed match clears match_state on the returned struct and leaves process dict untouched.
+    r_one = EReg.new("hello", "")
+    {r_one, true} = EReg.match(r_one, "hello world")
+    {r_one, false} = EReg.match(r_one, "goodbye")
+
+    cleared =
+      try do
+        EReg.matched(r_one, 0)
+        :still_present
+      rescue
+        Reflaxe.Elixir.HaxeThrow -> :cleared
+      end
+
+    unless cleared == :cleared do
+      raise("expected failed match to clear match_state, got #{inspect(cleared)}")
+    end
+
+    # 3. Global replace with 100 temporary EReg instances leaves zero process-dict state.
+    for i <- 1..100 do
+      out = EReg.replace(EReg.new("a", "g"), "a#{i}a", "b")
+      unless out == "b#{i}b", do: raise("unexpected replace result #{inspect(out)}")
+    end
+
+    after_keys = Process.info(self(), :dictionary) |> elem(1) |> Keyword.keys() |> MapSet.new()
+
+    unless MapSet.difference(after_keys, initial_keys) == MapSet.new([]) do
+      raise("expected zero process-dict keys after replace loop")
+    end
+
+    :ok
+  end)
+
+:ok = Task.await(task, 10_000)
+
+IO.puts("PASS: EReg UTF mode matches Haxe interpreter across CJK, emoji, accents, multiline anchors, rejects invalid UTF-8, and uses zero BEAM process-dictionary state")

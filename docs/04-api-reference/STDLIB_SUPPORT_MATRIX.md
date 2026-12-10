@@ -181,19 +181,20 @@ if (words.match("One TWO")) {
 ```
 
 The generated runtime delegates pattern compilation and matching to BEAM
-`Regex`, while retaining the last Haxe match state under a reference unique to
-the `EReg` value:
+`Regex`, while storing the last Haxe match state directly on the `%EReg{}`
+struct (`match_state`) and threading the updated struct through persistent
+receiver-effect lowering:
 
 ```elixir
-regex = Regex.compile!(pattern, "i")
-indices = Regex.run(regex, subject, return: :index)
-Process.put({:reflaxe_ereg, ref}, match_state)
+regex = Regex.compile!(pattern, "iu")
+indices = Regex.run(regex, subject, return: :index, offset: offset_b)
+# Returned as {%EReg{struct | match_state: match_state}, true} with zero
+# Process.put/get/delete usage so long-lived GenServers and Phoenix Channels
+# never accumulate process-dictionary state.
 ```
 
-Call `match` / `matchSub` and the subsequent `matched*` methods in the same BEAM
-process. This is the natural request/process boundary for Phoenix and OTP code;
-last-match state is intentionally process-local rather than shared mutable
-state across processes.
+Because match state lives directly on the immutable `%EReg{}` value, there is
+no process-dictionary eviction cap and no hidden per-process mutable state.
 
 `haxe.*`:
 - `haxe.CallStack` (BEAM stack capture/formatting)
