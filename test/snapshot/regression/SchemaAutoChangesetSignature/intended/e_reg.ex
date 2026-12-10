@@ -1,4 +1,5 @@
 defmodule EReg do
+  @max_state_entries 32
   defstruct regex: nil, global: false, cap_count: 0, ref: nil
   def new(pattern, options) do
     opts = if Kernel.is_nil(options), do: "", else: options
@@ -21,7 +22,7 @@ defmodule EReg do
     offset_b = byte_size(unit_slice(subject, 0, pos_g))
     indices = Regex.run(struct.regex, prefix, [return: :index, offset: offset_b])
     if indices == nil do
-      Process.delete({:reflaxe_ereg, struct.ref})
+      delete_state(struct.ref)
       false
     else
       expected = struct.cap_count + 1
@@ -36,29 +37,29 @@ defmodule EReg do
           {p, l} when is_integer(p) and p >= 0 -> binary_part(subject, p, l)
           _ -> nil
         end)
-      Process.put({:reflaxe_ereg, struct.ref}, %{subject: subject, matches: matches, pos: mpos_g, len: mlen_g, byte_pos: mpos_b, byte_len: mlen_b})
+      put_state(struct.ref, %{subject: subject, matches: matches, pos: mpos_g, len: mlen_g, byte_pos: mpos_b, byte_len: mlen_b})
       true
     end
   end
   def matched(struct, n) do
-    state = Process.get({:reflaxe_ereg, struct.ref})
+    state = get_state(struct.ref)
     if state == nil, do: haxe_throw("EReg::matched")
     matches = state.matches
     if n >= 0 and n < length(matches), do: Enum.at(matches, n), else: haxe_throw("EReg::matched")
   end
   def matched_left(struct) do
-    state = Process.get({:reflaxe_ereg, struct.ref})
+    state = get_state(struct.ref)
     if state == nil, do: haxe_throw("No string matched")
     binary_part(state.subject, 0, state.byte_pos)
   end
   def matched_right(struct) do
-    state = Process.get({:reflaxe_ereg, struct.ref})
+    state = get_state(struct.ref)
     if state == nil, do: haxe_throw("No string matched")
     start = state.byte_pos + state.byte_len
     binary_part(state.subject, start, byte_size(state.subject) - start)
   end
   def matched_pos(struct) do
-    state = Process.get({:reflaxe_ereg, struct.ref})
+    state = get_state(struct.ref)
     if state == nil, do: haxe_throw("No string matched")
     %{pos: state.pos, len: state.len}
   end
@@ -99,7 +100,7 @@ defmodule EReg do
     case parts do
       [] -> ""
       [head | tail] ->
-        state = Process.get({:reflaxe_ereg, struct.ref})
+        state = get_state(struct.ref)
         matches = if state == nil, do: [], else: state.matches
         build_replace_tail(struct, matches, tail, [head])
     end
@@ -164,5 +165,45 @@ defmodule EReg do
   defp unit_drop(<<_::utf8, rest::binary>>, n), do: unit_drop(rest, n - 1)
   defp unit_drop(<<_, rest::binary>>, n), do: unit_drop(rest, n - 1)
   defp unit_drop(<<>>, _n), do: <<>>
+  defp put_state(ref, state) do
+    {order, states} =
+      case Process.get(:reflaxe_ereg_states) do
+        {existing_order, existing_states} -> {existing_order, existing_states}
+        _ -> {[], %{}}
+      end
+    order = [ref | List.delete(order, ref)]
+    states = Map.put(states, ref, state)
+    {order, states} =
+      if length(order) > @max_state_entries do
+        {keep, drop} = Enum.split(order, @max_state_entries)
+        {keep, Map.drop(states, drop)}
+      else
+        {order, states}
+      end
+    Process.put(:reflaxe_ereg_states, {order, states})
+  end
+  defp get_state(ref) do
+    case Process.get(:reflaxe_ereg_states) do
+      {_order, states} -> Map.get(states, ref)
+      _ -> nil
+    end
+  end
+  defp delete_state(ref) do
+    case Process.get(:reflaxe_ereg_states) do
+      {order, states} ->
+        if Map.has_key?(states, ref) do
+          next_order = List.delete(order, ref)
+          next_states = Map.delete(states, ref)
+          if map_size(next_states) == 0 do
+            Process.delete(:reflaxe_ereg_states)
+          else
+            Process.put(:reflaxe_ereg_states, {next_order, next_states})
+          end
+        else
+          :ok
+        end
+      _ -> :ok
+    end
+  end
   defp haxe_throw(value), do: raise(Reflaxe.Elixir.HaxeThrow, [value: value])
 end
