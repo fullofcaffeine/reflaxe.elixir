@@ -191,12 +191,16 @@ defmodule EReg do
   defp delete_state(ref) do
     case Process.get(:reflaxe_ereg_states) do
       {order, states} ->
-        next_order = List.delete(order, ref)
-        next_states = Map.delete(states, ref)
-        if map_size(next_states) == 0 do
-          Process.delete(:reflaxe_ereg_states)
+        if Map.has_key?(states, ref) do
+          next_order = List.delete(order, ref)
+          next_states = Map.delete(states, ref)
+          if map_size(next_states) == 0 do
+            Process.delete(:reflaxe_ereg_states)
+          else
+            Process.put(:reflaxe_ereg_states, {next_order, next_states})
+          end
         else
-          Process.put(:reflaxe_ereg_states, {next_order, next_states})
+          :ok
         end
       _ -> :ok
     end

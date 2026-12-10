@@ -61,13 +61,13 @@
 		"phoenix_hx_todo/postgrex_types.ex"
 	],
 	"protocol": "reflaxe-elixir/generated-output",
-	"id": 117,
+	"id": 118,
 	"wasCached": false,
 	"version": 2,
 	"ownedFiles": [
 		{
 			"path": "e_reg.ex",
-			"sha256": "284a60161afa99f1f2bfc2c9514fbf7ab223270d3d2fc2132ea84d9078c67e69"
+			"sha256": "19cbcaaa8f692b0841400889cbf09841ac3c8b3d54014c5fbb29ea4806fd1205"
 		},
 		{
 			"path": "ecto/changeset_action.ex",
@@ -302,5 +302,5 @@
 			"sha256": "e7acdd2dd82ac10e83c993f8cd6be926dc8a5d627c368ad0eaa0e4a608929138"
 		}
 	],
-	"generation": "a82386cc58285d10aa7c3003815f80ad801050f23818a849eb1337989b388edd"
+	"generation": "6d1b91b5d5b46510ccfdbca4aac1821160d481066fc1a740ccc21a87032daba5"
 }
