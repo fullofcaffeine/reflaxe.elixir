@@ -3,7 +3,7 @@
   "mode": "transparent-groups-scoped",
   "effectivePassCount": 558,
   "maxRecordsPerModule": 559,
-  "effectiveOrderSha256": "7aa38994d941634374783a232e8d075d97529c29e9da9365fe030667c15d2573",
+  "effectiveOrderSha256": "a3aaff4f07ff4ce0cce667cb3154225e93894da6950e10fde91547e3a7efeb7f",
   "phaseOrder": [
     "bootstrap",
     "framework-annotations",
@@ -28,7 +28,7 @@
       "scope": "core",
       "fixture": "test/snapshot/core/basic_syntax",
       "module": "Main",
-      "expectedPassCount": 391,
+      "expectedPassCount": 390,
       "referenceTotalMs": 613.29,
       "referenceSlowestPasses": [
         {
@@ -52,13 +52,13 @@
           "ms": 7.03
         }
       ],
-      "expectedSkippedCount": 167
+      "expectedSkippedCount": 168
     },
     {
       "scope": "stdlib",
       "fixture": "test/snapshot/stdlib/stdlib_externs",
       "module": "AgentRef_Impl_",
-      "expectedPassCount": 365,
+      "expectedPassCount": 364,
       "referenceTotalMs": 65.79,
       "referenceSlowestPasses": [
         {
@@ -82,7 +82,7 @@
           "ms": 0.8
         }
       ],
-      "expectedSkippedCount": 193
+      "expectedSkippedCount": 194
     },
     {
       "scope": "phoenix",
@@ -208,7 +208,7 @@
       "scope": "exunit",
       "fixture": "test/snapshot/exunit/exunit_comprehensive",
       "module": "Main",
-      "expectedPassCount": 396,
+      "expectedPassCount": 395,
       "referenceTotalMs": 662.67,
       "referenceSlowestPasses": [
         {
@@ -232,13 +232,13 @@
           "ms": 9.83
         }
       ],
-      "expectedSkippedCount": 162
+      "expectedSkippedCount": 163
     },
     {
       "scope": "mix",
       "fixture": "test/snapshot/core/mix_task_annotation",
       "module": "Mix.Tasks.Haxe.Example",
-      "expectedPassCount": 361,
+      "expectedPassCount": 360,
       "referenceTotalMs": 407.97,
       "referenceSlowestPasses": [
         {
@@ -262,7 +262,7 @@
           "ms": 3.83
         }
       ],
-      "expectedSkippedCount": 197
+      "expectedSkippedCount": 198
     }
   ]
 }

@@ -380,7 +380,7 @@ Effective pass count: **558**
 | 370 | `TrailingTempReturnSimplify` | `final-hygiene` | `core` | `final-hygiene.core` | source order | Replace trailing temp returns with the rhs expression |
 | 371 | `DefTrailingAssignedVarReturn` | `final-hygiene` | `core` | `final-hygiene.core` | source order | Append trailing var when last statement is assignment to non-temp |
 | 372 | `ChangesetChainCleanup` | `final-hygiene` | `ecto` | `final-hygiene.ecto` | source order | Collapse changeset nested assigns cs/thisN → direct cs assign |
-| 373 | `ChangesetEnsureReturn` | `final-hygiene` | `core` | `final-hygiene.core` | source order | Ensure functions building Ecto.Changeset return last assigned var |
+| 373 | `ChangesetEnsureReturn` | `final-hygiene` | `ecto` | `final-hygiene.ecto` | source order | Ensure functions building Ecto.Changeset return last assigned var |
 | 374 | `ChangesetBareCsRepair` | `final-hygiene` | `ecto` | `final-hygiene.ecto` | source order | Repair changeset/2 bodies reduced to bare cs by reconstructing change(p1, p2) |
 | 375 | `LateEnsureCsBinder` | `final-hygiene` | `core` | `final-hygiene.core` | source order | Ensure `cs` binder exists by rewriting earliest cast/change producer to `cs = ...` (late) |
 | 376 | `ChangesetSequentialValidateThread_Final` | `final-hygiene` | `ecto` | `final-hygiene.ecto` | source order | Finalize sequential Ecto.Changeset validate calls through one changeset binder |

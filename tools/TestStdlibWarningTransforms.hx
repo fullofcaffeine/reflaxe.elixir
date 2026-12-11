@@ -541,12 +541,45 @@ class TestStdlibWarningTransforms {
 		}
 	}
 
-	/** Diagnostic defines must not turn an Ecto-only repair into a generic rewrite. */
+	/** Diagnostic defines must not turn an Ecto-only repair into a generic rewrite, and pass scope stays Ecto-only. */
 	static function testChangesetPassLeavesOrdinaryFunctions():Void {
+		// 1. Scope manifest & PassApplicability: ChangesetEnsureReturn is Ecto-scoped.
+		var scope = reflaxe.elixir.ast.transformers.registry.PassScopeManifest.declarations().get("ChangesetEnsureReturn");
+		if (scope != reflaxe.elixir.ast.PassApplicability.PassScope.Ecto)
+			fail('ChangesetEnsureReturn must be Ecto-scoped (got ${Std.string(scope)})');
+
+		var nonEctoModule = makeAST(EModule("Main", [], [
+			makeAST(EDef("main", [], null, makeAST(EBlock([makeAST(EMatch(PVar("x"), makeAST(EInteger(1)))), makeAST(ENil)]))))
+		]));
+		var nonEctoCaps = reflaxe.elixir.ast.PassApplicability.analyze(nonEctoModule);
+		if (reflaxe.elixir.ast.PassApplicability.applies(scope, nonEctoCaps))
+			fail("ChangesetEnsureReturn must not be eligible for non-Ecto modules");
+
+		var ectoModule = makeAST(EModule("User", [], [
+			makeAST(EDef("changeset", [PVar("user"), PVar("attrs")], null, makeAST(EBlock([
+				makeAST(EMatch(PVar("cs"), makeAST(EVar("user")))),
+				makeAST(ERemoteCall(makeAST(EVar("Ecto.Changeset")), "cast", [makeAST(EVar("cs")), makeAST(EVar("attrs")), makeAST(EList([]))])),
+				makeAST(EAtom("ok"))
+			]))))
+		]));
+		var ectoCaps = reflaxe.elixir.ast.PassApplicability.analyze(ectoModule);
+		if (!reflaxe.elixir.ast.PassApplicability.applies(scope, ectoCaps))
+			fail("ChangesetEnsureReturn must remain eligible for modules using Ecto.Changeset");
+
+		// 2. Transform itself leaves ordinary non-Ecto functions unchanged (even with assignments + nil tail).
 		var source = makeAST(EDef("probe", [], null, makeAST(EInteger(42))));
 		var actual = reflaxe.elixir.ast.transformers.ChangesetEnsureReturnTransforms.pass(source);
 		if (ElixirASTPrinter.print(actual) != ElixirASTPrinter.print(source))
 			fail("changeset return repair must leave a non-Ecto function unchanged");
+
+		var nonEctoActual = reflaxe.elixir.ast.transformers.ChangesetEnsureReturnTransforms.pass(nonEctoModule);
+		if (ElixirASTPrinter.print(nonEctoActual) != ElixirASTPrinter.print(nonEctoModule))
+			fail("changeset return repair must leave ordinary assignment+nil functions unchanged");
+
+		// 3. Ecto changeset function retains trailing cs return.
+		var ectoActual = ElixirASTPrinter.print(reflaxe.elixir.ast.transformers.ChangesetEnsureReturnTransforms.pass(ectoModule));
+		if (ectoActual.indexOf("    cs\n  end") == -1)
+			fail("changeset return repair must retain trailing cs return on Ecto changeset functions:\n" + ectoActual);
 	}
 
 	/** HEEx reads the current assigns map even without an explicit EVar node. */
