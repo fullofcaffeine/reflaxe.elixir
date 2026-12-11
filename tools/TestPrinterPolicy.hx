@@ -7,6 +7,7 @@ import reflaxe.elixir.ast.ElixirAST.makeAST;
 import reflaxe.elixir.ast.ElixirAST.makeASTWithMeta;
 import reflaxe.elixir.ast.ElixirAST.makePersistentReceiverEffect;
 import reflaxe.elixir.ast.ElixirASTPrinter;
+import reflaxe.elixir.ast.PassApplicability;
 import reflaxe.elixir.ast.PrintContext;
 import reflaxe.elixir.ast.builders.ModuleBuilder;
 import reflaxe.elixir.ast.transformers.IdiomaticEnumReplayTransforms;
@@ -25,6 +26,7 @@ class TestPrinterPolicy {
 		testSourceMapContextIsolation();
 		testPrinterLegalityRejectsUnresolvedMarkers();
 		testIdiomaticEnumOwnership();
+		testPassApplicabilityDetectsBareRepoCallers();
 		Sys.println("Printer policy and determinism contracts passed");
 	}
 
@@ -148,6 +150,22 @@ class TestPrinterPolicy {
 		var someTuple = makeAST(ETuple([makeAST(EAtom("some")), makeAST(EInteger(42))]));
 		var untouched = IdiomaticEnumReplayTransforms.applyIdiomaticEnumTransformation(someTuple);
 		assertEquals("{:some, 42}", ElixirASTPrinter.print(untouched), "ordinary tagged tuple {:some, 42} stays untouched");
+	}
+
+	static function testPassApplicabilityDetectsBareRepoCallers():Void {
+		// Non-@:schema modules calling bare Repo.* must enable PassScope.Ecto so
+		// RepoQualification runs consistently in scoped and all-pass modes.
+		var remoteRepoCaller = makeAST(EModule("Accounts", [], [
+			makeAST(EDef("list", [], null, makeAST(ERemoteCall(makeAST(EVar("Repo")), "all", [makeAST(EVar("User"))]))))
+		]));
+		var remoteCaps = PassApplicability.analyze(remoteRepoCaller);
+		assertTrue(remoteCaps.ecto, "PassApplicability enables ecto capability for ERemoteCall Repo.*");
+
+		var callRepoCaller = makeAST(EModule("UserRepository", [], [
+			makeAST(EDef("list", [], null, makeAST(ECall(makeAST(EVar("Repo")), "all", [makeAST(EVar("User"))]))))
+		]));
+		var callCaps = PassApplicability.analyze(callRepoCaller);
+		assertTrue(callCaps.ecto, "PassApplicability enables ecto capability for ECall Repo.*");
 	}
 }
 #end
