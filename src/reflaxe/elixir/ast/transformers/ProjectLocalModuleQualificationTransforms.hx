@@ -55,15 +55,48 @@ class ProjectLocalModuleQualificationTransforms {
 	}
 
 	public static function transformPass(ast:ElixirAST):ElixirAST {
+		var ownName:Null<String> = switch (ast.def) {
+			case EModule(name, _, _) | EDefmodule(name, _): name;
+			default: null;
+		};
+
 		var app:Null<String> = null;
-		// Only qualify when the app namespace is explicitly configured.
-		// PhoenixMapper defaults to "MyApp" when app_name is unset, which would
-		// incorrectly qualify arbitrary modules in non-Phoenix compilation contexts.
-		try
-			app = Context.definedValue("app_name")
-		catch (e) {}
+		// Only qualify when the app namespace is explicitly configured or derivable
+		// from an enclosing `<App>Web.*` module name.
+		#if macro
+		if (Context.defined("app_name")) {
+			try
+				app = reflaxe.elixir.PhoenixMapper.getAppModuleName()
+			catch (e) {}
+			if (app == null || app.length == 0) {
+				try
+					app = Context.definedValue("app_name")
+				catch (e) {}
+			}
+		}
+		#end
+		if ((app == null || app.length == 0) && ownName != null) {
+			var webIdx = ownName.indexOf("Web");
+			if (webIdx > 0)
+				app = ownName.substring(0, webIdx);
+		}
 		if (app == null || app.length == 0)
 			return ast;
+
+		var webPrefix:Null<String> = null;
+		var nonWebAppPrefix:Null<String> = null;
+		if (ownName != null) {
+			var webIdx = ownName.indexOf("Web");
+			if (webIdx > 0) {
+				webPrefix = ownName.substring(0, webIdx);
+			} else {
+				var dotIdx = ownName.indexOf(".");
+				if (dotIdx > 0 && ownName.substring(0, dotIdx) == app) {
+					nonWebAppPrefix = app;
+				}
+			}
+		}
+		var knownModuleAppPrefix:Null<String> = webPrefix != null ? webPrefix : nonWebAppPrefix;
 
 		// Collect single-segment, project-local modules that are *not* already app-prefixed.
 		// Example: `UserChangeset` → qualify to `MyApp.UserChangeset`, but keep `MyAppWeb` intact.
@@ -124,23 +157,62 @@ class ProjectLocalModuleQualificationTransforms {
 		// The module that this AST defines keeps the name it is defined with. A call
 		// from inside `defmodule Tags_Fields_` to `Tags_Fields_.keep_private_tags()`
 		// must not become `<App>.Tags_Fields_...`: no module has that name.
-		switch (ast.def) {
-			case EModule(ownName, _, _) | EDefmodule(ownName, _):
-				localRoots.remove(ownName);
-			default:
+		if (ownName != null) {
+			localRoots.remove(ownName);
+		}
+
+		inline function clearStaleNativeModule(meta:Null<ElixirMetadata>, oldName:String):Null<ElixirMetadata> {
+			if (meta == null || meta.nativeModule != oldName)
+				return meta;
+			var copy = Reflect.copy(meta);
+			copy.nativeModule = null;
+			return copy;
+		}
+
+		inline function shouldQualifyKnownModule(moduleName:String):Null<String> {
+			if (localRoots.exists(moduleName))
+				return qualifyAppLocalModule(moduleName, app);
+			if (knownModuleAppPrefix == null)
+				return null;
+			if (!isSingleSegmentModule(moduleName) || !isUpperCamel(moduleName))
+				return null;
+			if (moduleName == knownModuleAppPrefix || moduleName == knownModuleAppPrefix + "Web" || moduleName == ownName)
+				return null;
+			if (StdModuleWhitelist.isWhitelistedQualified(moduleName))
+				return null;
+			var candidate = qualifyAppLocalModule(moduleName, knownModuleAppPrefix);
+			if (reflaxe.elixir.ElixirCompiler.isModuleKnown(candidate))
+				return candidate;
+			return null;
 		}
 
 		return ElixirASTTransformer.transformNode(ast, function(n:ElixirAST):ElixirAST {
 			return switch (n.def) {
 				// Rewrite Module.func(args) → <App>.<Module>.func(args)
-				case ERemoteCall({def: EVar(moduleName)}, functionName, argumentList) if (localRoots.exists(moduleName)):
-					var qualifiedModule = qualifyAppLocalModule(moduleName, app);
-					makeASTWithMeta(ERemoteCall(makeAST(EVar(qualifiedModule)), functionName, argumentList), n.metadata, n.pos);
+				case ERemoteCall(modNode, functionName, argumentList):
+					switch (modNode.def) {
+						case EVar(moduleName):
+							var qualifiedModule = shouldQualifyKnownModule(moduleName);
+							qualifiedModule != null ? makeASTWithMeta(ERemoteCall(makeASTWithMeta(EVar(qualifiedModule),
+								clearStaleNativeModule(modNode.metadata, moduleName), modNode.pos), functionName,
+								argumentList),
+								clearStaleNativeModule(n.metadata, moduleName), n.pos) : n;
+						default:
+							n;
+					}
 
 				// Rewrite call form: Module.func(args) → <App>.<Module>.func(args)
-				case ECall({def: EVar(moduleName)}, functionName, argumentList) if (localRoots.exists(moduleName)):
-					var qualifiedModule = qualifyAppLocalModule(moduleName, app);
-					makeASTWithMeta(ERemoteCall(makeAST(EVar(qualifiedModule)), functionName, argumentList), n.metadata, n.pos);
+				case ECall(modNode, functionName, argumentList) if (modNode != null):
+					switch (modNode.def) {
+						case EVar(moduleName):
+							var qualifiedModule = shouldQualifyKnownModule(moduleName);
+							qualifiedModule != null ? makeASTWithMeta(ERemoteCall(makeASTWithMeta(EVar(qualifiedModule),
+								clearStaleNativeModule(modNode.metadata, moduleName), modNode.pos), functionName,
+								argumentList),
+								clearStaleNativeModule(n.metadata, moduleName), n.pos) : n;
+						default:
+							n;
+					}
 
 				default:
 					n;

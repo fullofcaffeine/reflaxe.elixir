@@ -81,8 +81,9 @@ class PassApplicability {
 				|| classMetadata.has(":supervisor")
 				|| classMetadata.has(":genserver")
 				|| classMetadata.has(":gettext");
-			capabilities.ecto = classMetadata.has(":schema") || classMetadata.has(":repo") || classMetadata.has(":migration")
-				|| classMetadata.has(":query") || classMetadata.has(":changeset") || classMetadata.has(":postgrexTypes") || classMetadata.has(":dbTypes");
+			capabilities.ecto = classMetadata.has(":schema") || classMetadata.has(":repo") || classMetadata.has(":repository")
+				|| classMetadata.has(":migration") || classMetadata.has(":query") || classMetadata.has(":changeset") || classMetadata.has(":postgrexTypes")
+				|| classMetadata.has(":dbTypes");
 			capabilities.exunit = classMetadata.has(":exunit") || classMetadata.has("exunit");
 			capabilities.mix = classMetadata.has(":mixTask");
 			capabilities.hxx = capabilities.liveView
@@ -126,6 +127,12 @@ class PassApplicability {
 					markFrameworkModule(module, capabilities);
 				case ERemoteCall(module, _, _):
 					switch (module.def) {
+						case EVar(name) | EAlias(name, _):
+							markFrameworkModule(name, capabilities);
+						default:
+					}
+				case ECall(target, _, _) if (target != null):
+					switch (target.def) {
 						case EVar(name) | EAlias(name, _):
 							markFrameworkModule(name, capabilities);
 						default:
@@ -181,7 +188,7 @@ class PassApplicability {
 			capabilities.liveView = true;
 			capabilities.hxx = true;
 		}
-		if (module == "Ecto" || module.startsWith("Ecto."))
+		if (module == "Ecto" || module.startsWith("Ecto.") || module == "Repo" || module.endsWith(".Repo"))
 			capabilities.ecto = true;
 		if (module == "ExUnit" || module.startsWith("ExUnit."))
 			capabilities.exunit = true;

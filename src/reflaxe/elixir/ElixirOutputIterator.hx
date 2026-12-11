@@ -14,6 +14,7 @@ import reflaxe.elixir.ast.NameUtils; // snake_case helpers
 import reflaxe.elixir.ast.ElixirAST;
 import reflaxe.elixir.ast.ElixirASTTransformer;
 import reflaxe.elixir.ast.ElixirASTPrinter;
+import reflaxe.elixir.ast.PrintContext;
 import reflaxe.elixir.SourceMapWriter;
 
 using reflaxe.helpers.BaseTypeHelper;
@@ -247,22 +248,17 @@ class ElixirOutputIterator {
 				continue;
 			}
 
-			// Convert AST to string
+			// Convert AST to string using an immutable per-module PrintContext
 			var sourceMapMarkers:Null<SourceMapMarkers> = null;
 			#if macro
 			if (compiler.sourceMapOutputEnabled) {
 				sourceMapMarkers = new SourceMapMarkers();
-				ElixirASTPrinter.setSourceMapMarkerEmitter(sourceMapMarkers.emit);
 			}
 			#end
+			var printContext = PrintContext.create(sourceMapMarkers != null ? sourceMapMarkers.emit : null);
 			var printerStarted = compiler.phaseTimings.start();
-			var output = ElixirASTPrinter.print(transformedAST, 0);
+			var output = ElixirASTPrinter.printWithContext(transformedAST, printContext, 0);
 			compiler.phaseTimings.finish("printer", printerStarted);
-			#if macro
-			if (compiler.sourceMapOutputEnabled) {
-				ElixirASTPrinter.setSourceMapMarkerEmitter(null);
-			}
-			#end
 
 			// Debug: Check if we're getting empty output
 			if (output == null || output.length == 0) {/* silent by default */}

@@ -7034,7 +7034,7 @@ class ElixirASTTransformer {
 				#if debug_otp_child_spec
 				#end
 				// Apply transformation using shared utility
-				var transformed = reflaxe.elixir.ast.ElixirAST.applyIdiomaticEnumTransformation(nodeWithTransformedChildren);
+				var transformed = reflaxe.elixir.ast.transformers.IdiomaticEnumReplayTransforms.applyIdiomaticEnumTransformation(nodeWithTransformedChildren);
 				#if debug_otp_child_spec
 				#end
 				return transformed;
@@ -7457,7 +7457,7 @@ class ElixirASTTransformer {
 	 */
 	static function transformIdiomaticEnum(elements:Array<ElixirAST>, node:ElixirAST):ElixirAST {
 		// Delegate to shared utility function
-		return reflaxe.elixir.ast.ElixirAST.applyIdiomaticEnumTransformation(node);
+		return reflaxe.elixir.ast.transformers.IdiomaticEnumReplayTransforms.applyIdiomaticEnumTransformation(node);
 	}
 
 	/**

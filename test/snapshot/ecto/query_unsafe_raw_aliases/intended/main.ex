@@ -1,6 +1,5 @@
 defmodule Main do
   require Ecto.Query
-  require Ecto.Query
   def explicit_unsafe(search, minimum_age) do
     query = Ecto.Query.from(t in MyApp.User, [])
     query = (require Ecto.Query; Ecto.Query.where(query, fragment("name ILIKE ?", ^search)))

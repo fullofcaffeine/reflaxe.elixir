@@ -6,6 +6,7 @@ import reflaxe.elixir.ast.ElixirAST.ElixirMetadata;
 import reflaxe.elixir.ast.ElixirAST.makeAST;
 import reflaxe.elixir.ast.ElixirAST.makeASTWithMeta;
 import reflaxe.elixir.ast.ElixirASTTransformer;
+import reflaxe.elixir.ast.builders.ModuleBuilder;
 
 /**
  * StdHaxeRuntimeOverrideTransforms
@@ -39,10 +40,15 @@ class StdHaxeRuntimeOverrideTransforms {
 				case EModule(name, attrs, body):
 					if (name == "PosException") {
 						var posExceptionBlockNode = posExceptionBlock(n.metadata, n.pos);
-						makeASTWithMeta(EModule(name, attrs, [posExceptionBlockNode]), n.metadata, n.pos);
+						var stmts = [ModuleBuilder.buildDefexceptionNode(n.metadata, true), posExceptionBlockNode];
+						makeASTWithMeta(EModule(name, attrs, stmts), n.metadata, n.pos);
 					} else if (name == "NotImplementedException") {
 						var notImplementedExceptionBlockNode = notImplementedExceptionBlock(n.metadata, n.pos);
-						makeASTWithMeta(EModule(name, attrs, [notImplementedExceptionBlockNode]), n.metadata, n.pos);
+						var stmts = [
+							ModuleBuilder.buildDefexceptionNode(n.metadata, true),
+							notImplementedExceptionBlockNode
+						];
+						makeASTWithMeta(EModule(name, attrs, stmts), n.metadata, n.pos);
 					} else if (name == "EReg") {
 						var eRegBlockNode = eRegBlock(n.metadata, n.pos);
 						makeASTWithMeta(EModule(name, attrs, [eRegBlockNode]), n.metadata, n.pos);
@@ -54,7 +60,10 @@ class StdHaxeRuntimeOverrideTransforms {
 	}
 
 	static inline function posExceptionDef(orig:ElixirAST):ElixirAST {
-		return makeASTWithMeta(EDefmodule("PosException", posExceptionBlock(orig.metadata, orig.pos)), orig.metadata, orig.pos);
+		var bodyBlock = posExceptionBlock(orig.metadata, orig.pos);
+		var stmts = orig.metadata != null
+			&& orig.metadata.isException == true ? [ModuleBuilder.buildDefexceptionNode(orig.metadata, false), bodyBlock] : [bodyBlock];
+		return makeASTWithMeta(EDefmodule("PosException", makeASTWithMeta(EBlock(stmts), orig.metadata, orig.pos)), orig.metadata, orig.pos);
 	}
 
 	static inline function posExceptionBlock(meta:ElixirMetadata, pos:haxe.macro.Expr.Position):ElixirAST {

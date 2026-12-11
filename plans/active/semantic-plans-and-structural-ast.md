@@ -188,10 +188,19 @@ emission.
 
 ## Slice 8: printer policy and closed local plans
 
-Move exception, dependency/alias, qualification, correctness-visible naming, and other semantic
-policy out of `ElixirASTPrinter` one family at a time. Tighten `LoopIR`: successful plans have closed
-variants, no placeholder target nodes, no confidence-based correctness, and no emitter re-analysis
-of `originalExpr`; fallback keeps the original expression outside the successful plan.
+Printer semantic de-coupling (`haxe.elixir.codex-75i.11`) is shipped: `ElixirASTPrinter` renders
+through an explicit immutable `PrintContext` with zero mutable static state (`loopIdCounter`,
+`sourceMapMarkerEmitter`, `currentModuleName`, `observedAppPrefix` removed); `defexception`
+declarations are emitted structurally by `ModuleBuilder.buildDefexceptionNode` and
+`StdHaxeRuntimeOverrideTransforms`; print-time `require Ecto.Query`, `assign_multiple`, `while_loop`,
+`changeset`, `Ecto.Query.from`, `Repo`/`Presence`/struct qualification, and `Phoenix.Component`
+rewrites are removed (leaving zero `PhoenixMapper`, `ElixirCompiler`, or `StdModuleWhitelist`
+coupling in `ElixirASTPrinter`); `applyIdiomaticEnumTransformation` is moved out of `ElixirAST.hx`
+into `IdiomaticEnumReplayTransforms`; and `tools/TestPrinterPolicy.hx` (`npm run test:printer-policy`)
+verifies repeat/order determinism, context isolation, and fail-closed printer legality. Remaining
+Slice 8 work tightens `LoopIR`: successful plans have closed variants, no placeholder target nodes,
+no confidence-based correctness, and no emitter re-analysis of `originalExpr`; fallback keeps the
+original expression outside the successful plan.
 
 ## Slice 9: ownership extraction
 
