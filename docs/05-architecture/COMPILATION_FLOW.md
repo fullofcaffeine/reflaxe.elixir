@@ -37,9 +37,9 @@ Generated, content-hash-owned Elixir files and source maps
 One pipeline does not require every source invariant to remain implicit until a final target node is
 chosen. A small semantic plan is allowed when it preserves one named Haxe invariant across several
 target constructs and can be validated before lowering. Receiver-effect intent and the
-function-result invariant are current focused forms. `LoopIR` is a useful local-plan experiment, but
-its current placeholder/confidence/original-expression behavior is not yet a complete normalized
-contract.
+function-result invariant are current focused forms. `LoopIR` is a closed, validated builder-local
+plan (`LoopPlanResult` with explicit `NoMatch` reasons and plan-only emission) rather than a
+whole-compiler CFG.
 
 The compiler does not adopt haxe.c's C-specific whole-program IR. Most Haxe meaning still lowers
 directly into structural `ElixirAST`; a bounded semantic marker may temporarily live in that same IR

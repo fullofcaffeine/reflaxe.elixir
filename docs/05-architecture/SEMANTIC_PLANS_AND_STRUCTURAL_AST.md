@@ -471,12 +471,18 @@ marker at printer readiness remain hard errors.
 
 ## `LoopIR` status
 
-`LoopIR` supports the architectural idea of a local plan, but is not evidence that its current
-schema is complete. It still uses placeholder target nodes, a floating confidence score,
-`originalExpr` re-analysis in emitters, and a nominal reduce strategy that falls back to legacy
-emission. The tightening task replaces successful paths with closed variants and explicit `NoMatch`
-or unsupported reasons. A successful emitter consumes only the plan; the original typed expression
-remains outside it solely for fallback. This remains a builder-local plan, not a whole-compiler CFG.
+`LoopIR` (`src/reflaxe/elixir/ast/loop_ir/LoopIR.hx`) is a closed builder-local plan: analyzers
+return `LoopPlanResult` (`Matched(plan)` or `NoMatch(reason)`) with closed `LoopPlan` variants
+(`RangeFor`, `CollectionFor`, `While`), explicit `LoopNoMatchReason` diagnostics, and only
+implemented `LoopEmissionStrategy` variants (`EnumEach`, `EnumMap`, `Comprehension`,
+`ForGenerator`). `LoopPlanValidator.validate` rejects `ENil` placeholders, zero steps, unmodeled
+accumulators/early exits, and incomplete strategy fields before emission. `LoopBuilder.emitFromPlan`
+accepts only `LoopPlan` (never `TypedExpr` or `buildExpr`), keeping the original typed expression
+strictly outside the plan for explicit fallback. `RangeIterationAnalyzer.findIncrement` inspects
+typed increment shapes directly (replacing the legacy `FunctionCall` mismatch) and returns
+`NoMatch(UnknownRangeStart(...))` for standalone `while` loops rather than fabricating `start = 0`.
+Contract coverage lives in `tools/TestLoopIR.hx` (`npm run test:loop-ir`). This remains a
+builder-local plan, not a whole-compiler CFG.
 
 ## HXX and HEEx
 
