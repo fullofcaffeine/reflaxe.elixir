@@ -19,8 +19,10 @@ import reflaxe.elixir.ast.transformers.EFnArgCleanupTransforms;
 import reflaxe.elixir.ast.transformers.InlineUnderscoreTempUsedOnceTransforms;
 import reflaxe.elixir.ast.transformers.InterpolateIIFEWrapTransforms;
 import reflaxe.elixir.ast.transformers.ScopedVarRewriter;
+import reflaxe.elixir.ast.transformers.StringInterpolationTransforms;
 import reflaxe.elixir.ast.transformers.UnusedDefpPrune;
 import reflaxe.elixir.ast.validation.PhaseLegalityValidator;
+import sys.io.File;
 
 using StringTools;
 
@@ -34,6 +36,7 @@ class TestStructuralInterpolation {
 		testPrinterEscapingAndIifeBoundaries();
 		testAnalyzersRewritersAndUnusedDefpPrune();
 		testEqualityDigestAndMetadataPreservation();
+		testExtractedOwnershipBoundaries();
 		Sys.println("Structural interpolation contracts passed");
 	}
 
@@ -58,7 +61,7 @@ class TestStructuralInterpolation {
 		var concat = makeAST(EBinary(StringConcat, makeAST(EBinary(StringConcat, makeAST(EString("a#"), pos), makeAST(EString("{"), pos)), pos),
 			makeAST(EVar("name"), pos)),
 			pos);
-		var result = ElixirASTTransformer.alias_stringInterpolationPass(concat);
+		var result = StringInterpolationTransforms.pass(concat);
 		switch (result.def) {
 			case EInterpolatedString([Literal("a#{"), Expr({def: EVar("name")})]):
 			default:
@@ -193,7 +196,7 @@ class TestStructuralInterpolation {
 		var meta:ElixirMetadata = {sourceExpr: Context.typeExpr(macro "x")};
 		var varNode = makeASTWithMeta(EVar("x"), meta, pos);
 		var concat = makeAST(EBinary(StringConcat, makeAST(EString("hi "), pos), varNode), pos);
-		var result = ElixirASTTransformer.alias_stringInterpolationPass(concat);
+		var result = StringInterpolationTransforms.pass(concat);
 
 		switch (result.def) {
 			case EInterpolatedString([Literal("hi "), Expr(child)]):
@@ -207,7 +210,7 @@ class TestStructuralInterpolation {
 		var callMeta:ElixirMetadata = {sourceExpr: Context.typeExpr(macro "call")};
 		var remoteCall = makeASTWithMeta(ERemoteCall(makeAST(EVar("Foo"), pos), "bar", [makeAST(EVar("x"), pos)]), callMeta, pos);
 		var callConcat = makeAST(EBinary(StringConcat, makeAST(EString("r="), pos), remoteCall), pos);
-		var callInterp = ElixirASTTransformer.alias_stringInterpolationPass(callConcat);
+		var callInterp = StringInterpolationTransforms.pass(callConcat);
 		switch (callInterp.def) {
 			case EInterpolatedString([Literal("r="), Expr(child)]):
 				assertEquals(callMeta, child.metadata, "sanitized ERemoteCall inside EInterpolatedString preserves metadata");
@@ -223,6 +226,16 @@ class TestStructuralInterpolation {
 		assertTrue(!ElixirASTShallowEquality.sameNode(result, diffLit), "different Literal part fails shallow equality");
 		assertEquals(ElixirASTStructuralDigest.digest(result), ElixirASTStructuralDigest.digest(copy), "identical EInterpolatedString has same digest");
 		assertTrue(ElixirASTStructuralDigest.digest(result) != ElixirASTStructuralDigest.digest(diffLit), "different EInterpolatedString has different digest");
+	}
+
+	static function testExtractedOwnershipBoundaries():Void {
+		// Dead-code / single-owner audit: StringInterpolationTransforms owns string interpolation,
+		// and ElixirASTTransformer no longer retains the legacy alias or duplicate implementation.
+		var transformerSource = File.getContent("src/reflaxe/elixir/ast/ElixirASTTransformer.hx");
+		assertTrue(transformerSource.indexOf("alias_stringInterpolationPass") == -1,
+			"ElixirASTTransformer must not retain alias_stringInterpolationPass after extraction");
+		assertTrue(transformerSource.indexOf("function stringInterpolationPass(") == -1,
+			"ElixirASTTransformer must not retain duplicate stringInterpolationPass implementation");
 	}
 }
 #end

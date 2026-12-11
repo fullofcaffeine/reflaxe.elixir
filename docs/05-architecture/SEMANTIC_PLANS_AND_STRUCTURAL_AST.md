@@ -502,24 +502,27 @@ represent.
 
 ## Pass/module decomposition
 
-Large files are not split merely to reduce line counts. After structural interpolation,
-receiver-effect ownership, and invariant checks have byte/runtime parity, their implementations may
-move from `ElixirASTTransformer.hx` into focused modules while preserving:
+Large files are not split merely to reduce line counts. Proven semantic owners now live in focused
+modules outside `ElixirASTTransformer.hx` while preserving stable pass IDs, applicability scopes,
+exact order and dependencies, request-local state, source positions/metadata, and generated behavior:
 
-- stable pass IDs and applicability scopes;
-- exact order and dependencies;
-- request-local state;
-- source positions and metadata;
-- generated behavior; and
-- focused and all-pass parity.
+- **Interpolation**: `src/reflaxe/elixir/ast/transformers/StringInterpolationTransforms.hx`
+  (registered as `StringInterpolation` in `CoreGuardsAndInterpolation.hx`, with
+  `InterpolateIIFEWrapTransforms.hx` owning structural `#{...}` IIFE legalization).
+- **Persistent receiver effects**: `src/reflaxe/elixir/ast/transformers/ReceiverEffectLoweringTransforms.hx`.
+- **Pipeline invariants and phase legality**: `src/reflaxe/elixir/ast/validation/PhaseLegalityValidator.hx`
+  and `src/reflaxe/elixir/ast/validation/FunctionResultInvariant.hx`.
 
 A mechanical move that leaves ownership or side tables ambiguous does not satisfy this decision.
 
 ## Staged implementation and rollback
 
-Stages 1–6 below are delivered (including request-local pass context, conservative analysis
-invalidation, phase legality contracts, typed raw-authority attribution, and single-owner persistent
-receiver-effect lowering). Later stages remain plans and must retain their own regression gate.
+Stages 1–10 below are delivered (`haxe.elixir.codex-75i.1` through `haxe.elixir.codex-75i.12`),
+including request-local pass context, conservative analysis invalidation, phase legality contracts,
+typed raw-authority attribution, single-owner persistent receiver-effect lowering, upstream
+numeric-sentinel ownership, structural interpolation, printer semantic decoupling, closed `LoopIR`,
+and proven-owner extraction. Future HEEx/framework, failure, managed-reference, or runtime plans
+require separate measured evidence and regression gates.
 
 1. Freeze the existing generated-output, result, pass-order/scope, runtime, package, and determinism
    baselines; record reviewed architecture debt in this decision without creating a parallel audit

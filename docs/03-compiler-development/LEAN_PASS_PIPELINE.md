@@ -15,6 +15,10 @@ shapes are already normalized by earlier passes. This document explains:
   - `src/reflaxe/elixir/ast/transformers/registry/groups/`
 - Runner (applies passes in order, skipping `enabled: false`):
   - `src/reflaxe/elixir/ast/ElixirASTTransformer.hx`
+- Focused semantic pass and invariant owners:
+  - `src/reflaxe/elixir/ast/transformers/StringInterpolationTransforms.hx` (`StringInterpolation`)
+  - `src/reflaxe/elixir/ast/transformers/ReceiverEffectLoweringTransforms.hx` (persistent receiver effects)
+  - `src/reflaxe/elixir/ast/validation/PhaseLegalityValidator.hx` and `src/reflaxe/elixir/ast/validation/FunctionResultInvariant.hx` (phase legality and result invariants)
 
 ## Inspect the effective pass order
 
