@@ -57,8 +57,8 @@ A family is the intersection of a phase contract and semantic ownership scope. E
 | `core-lowering.hxx` | 13 |
 | `core-lowering.liveview` | 14 |
 | `core-lowering.phoenix` | 8 |
-| `final-hygiene.core` | 13 |
-| `final-hygiene.ecto` | 5 |
+| `final-hygiene.core` | 12 |
+| `final-hygiene.ecto` | 6 |
 | `framework-annotations.core` | 4 |
 | `framework-annotations.ecto` | 5 |
 | `framework-annotations.exunit` | 1 |

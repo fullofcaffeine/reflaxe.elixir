@@ -154,6 +154,7 @@ class PassScopeManifest {
 			"PinnedVarRequireEctoQuery",
 			"EctoRequireHoist",
 			"ChangesetChainCleanup",
+			"ChangesetEnsureReturn",
 			"ChangesetBareCsRepair",
 			"ChangesetSequentialValidateThread_Final",
 			"RepoGetBinderRepair",
