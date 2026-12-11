@@ -63,7 +63,7 @@ class CoreGuardsAndInterpolation {
 			name: "StringInterpolation",
 			description: "Convert string concatenation to idiomatic string interpolation",
 			enabled: true,
-			pass: reflaxe.elixir.ast.ElixirASTTransformer.alias_stringInterpolationPass
+			pass: reflaxe.elixir.ast.transformers.StringInterpolationTransforms.pass
 		});
 		passes.push({
 			name: "InterpolateJoinArgSanitize",

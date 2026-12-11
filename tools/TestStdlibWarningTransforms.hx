@@ -726,7 +726,7 @@ class TestStdlibWarningTransforms {
 		var closure = makeAST(EFn([{args: [], guard: null, body: body}]));
 		var rendered = makeAST(ERemoteCall(makeAST(EVar("Enum")), "join", [makeAST(ECall(closure, "", [])), makeAST(EString(","))]));
 		var input = makeAST(EBinary(StringConcat, makeAST(EString("values: ")), rendered));
-		var output = ElixirASTTransformer.alias_stringInterpolationPass(input);
+		var output = reflaxe.elixir.ast.transformers.StringInterpolationTransforms.pass(input);
 		if (!Type.enumEq(output.def, input.def))
 			fail("retaining a binding scope must preserve its complete expression and evaluation order");
 		switch (output.def) {
@@ -735,7 +735,7 @@ class TestStdlibWarningTransforms {
 				fail("interpolation serialized a binding before later hygiene could inspect it");
 		}
 		var simple = makeAST(EBinary(StringConcat, makeAST(EString("value: ")), makeAST(EVar("value"))));
-		switch (ElixirASTTransformer.alias_stringInterpolationPass(simple).def) {
+		switch (reflaxe.elixir.ast.transformers.StringInterpolationTransforms.pass(simple).def) {
 			case EInterpolatedString([Literal("value: "), Expr({def: EVar("value")})]):
 			default:
 				fail("simple interpolation should produce a structural EInterpolatedString");
@@ -744,7 +744,7 @@ class TestStdlibWarningTransforms {
 		for (operand in [binding, makeAST(EBinary(Match, makeAST(EVar("items")), makeAST(EList([]))))]) {
 			var call = makeAST(ECall(null, "render", [operand]));
 			var concat = makeAST(EBinary(StringConcat, makeAST(EString("items: ")), call));
-			if (!Type.enumEq(ElixirASTTransformer.alias_stringInterpolationPass(concat).def, concat.def))
+			if (!Type.enumEq(reflaxe.elixir.ast.transformers.StringInterpolationTransforms.pass(concat).def, concat.def))
 				fail("interpolation must retain nested assignment operands");
 		}
 	}
