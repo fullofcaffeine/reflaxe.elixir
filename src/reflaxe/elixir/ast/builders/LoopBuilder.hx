@@ -106,8 +106,6 @@ enum LoopTransform {
  * - Performance-critical loops may prefer specific forms
  */
 class LoopBuilder {
-	// Confidence threshold for using new emission vs legacy
-	static inline var CONFIDENCE_THRESHOLD = 0.7;
 	static inline var RETURN_TAG:ElixirAtom = ElixirAtom.raw("__reflaxe_return__");
 	static inline var CONTINUE_TAG:ElixirAtom = ElixirAtom.raw("__reflaxe_continue__");
 
@@ -745,26 +743,14 @@ class LoopBuilder {
 			t: e.t
 		};
 
-		// Build and analyze IR
-		#if debug_loop_builder
-		#end
-		var ir = analyzeLoop(whileExpr, buildExpr);
-
-		#if debug_loop_builder
-		#end
-
-		// Check confidence and decide emission strategy
-		if (ir.confidence >= CONFIDENCE_THRESHOLD) {
-			#if debug_loop_builder
-			#end
-			return emitFromIR(ir, buildExpr, null, toSnakeCase);
-		} else {
-			#if debug_loop_builder
-			#end
-			// Fall back to legacy - would delegate to original TWhile handling
-			// For now, use simple reduce_while
-			return buildLegacyWhile(buildExpr(econd), buildExpr(e), normalWhile, buildExpr);
-		}
+		// Analyze into a closed, validated LoopPlan. Keep the original TypedExpr
+		// operands (`econd`, `e`) strictly outside the plan for explicit fallback.
+		return switch (analyzeLoop(whileExpr, buildExpr, toSnakeCase)) {
+			case Matched(plan):
+				emitFromPlan(plan);
+			case NoMatch(_):
+				buildLegacyWhile(buildExpr(econd), buildExpr(e), normalWhile, buildExpr);
+		};
 	}
 
 	/**
@@ -1138,294 +1124,128 @@ class LoopBuilder {
 	}
 
 	/**
-	 * Analyze loop with all available analyzers
+	 * Analyze a loop `TypedExpr` into a closed, validated `LoopPlanResult`.
 	 *
-	 * WHY: Different analyzers detect different patterns
-	 * WHAT: Runs analyzers and aggregates results into IR
-	 * HOW: Each analyzer contributes to IR and confidence
+	 * Returns `Matched(plan)` only when an analyzer produces a complete plan
+	 * that passes `LoopPlanValidator.validate(plan)`. Otherwise returns an
+	 * explicit `NoMatch(reason)` without retaining `TypedExpr` inside any plan.
 	 */
-	static function analyzeLoop(expr:TypedExpr, buildExpr:TypedExpr->ElixirAST):LoopIR {
-		// Initialize IR
-		var ir:LoopIR = {
-			kind: switch (expr.expr) {
-				case TFor(_, _, _): ForEach;
-				case TWhile(_, _, _): While;
-				case _: ForEach;
-			},
-			source: Collection(makeAST(ENil)), // Default
-			elementPattern: null,
-			accumulators: [],
-			filters: [],
-			yield: null,
-			earlyExit: null,
-			bodyEffects: {
-				hasSideEffects: false,
-				producesValue: false,
-				modifiesAccumulator: false,
-				hasNestedLoops: false,
-				hasComplexControl: false
-			},
-			confidence: 0.0,
-			originalExpr: expr
-		};
+	public static function analyzeLoop(expr:TypedExpr, buildExpr:TypedExpr->ElixirAST, ?toSnakeCase:String->String):LoopPlanResult {
+		var snakeCase = toSnakeCase != null ? toSnakeCase : function(s:String) return s.toLowerCase();
+		var analyzers:Array<reflaxe.elixir.ast.analyzers.BaseLoopAnalyzer> = [new RangeIterationAnalyzer(buildExpr, snakeCase)];
 
-		// Run analyzers
-		var analyzers = [
-			new RangeIterationAnalyzer(buildExpr) // Additional analyzers can be added here as they become production-ready.
-		];
-
-		var totalConfidence = 0.0;
-		var analyzerCount = 0;
-
+		var lastNoMatch:LoopNoMatchReason = NotALoop;
 		for (analyzer in analyzers) {
-			analyzer.analyze(expr, ir);
-			var confidence = analyzer.calculateConfidence();
-			if (confidence > 0) {
-				totalConfidence += confidence;
-				analyzerCount++;
+			switch (analyzer.analyze(expr)) {
+				case Matched(plan):
+					return switch (LoopPlanValidator.validate(plan)) {
+						case Valid:
+							Matched(plan);
+						case Invalid(reason):
+							NoMatch(InvalidPlan(reason));
+					};
+				case NoMatch(reason):
+					lastNoMatch = reason;
 			}
 		}
 
-		// Average confidence from all analyzers
-		if (analyzerCount > 0) {
-			ir.confidence = totalConfidence / analyzerCount;
-		}
-
-		return ir;
+		return NoMatch(lastNoMatch);
 	}
 
 	/**
-	 * Emit Elixir code from LoopIR
+	 * Emit Elixir AST strictly from a validated `LoopPlan`.
 	 *
-	 * WHY: IR captures semantics, now generate idiomatic code
-	 * WHAT: Selects emission strategy and delegates to emitter
-	 * HOW: Examines IR characteristics to choose best approach
+	 * By construction, this function does not accept `TypedExpr` or `buildExpr`,
+	 * guaranteeing that no successful emission path re-analyzes `originalExpr`.
 	 */
-	static function emitFromIR(ir:LoopIR, buildExpr:TypedExpr->ElixirAST, extractPattern:Null<TypedExpr->EPattern>, toSnakeCase:String->String):ElixirAST {
-		// Select emission strategy based on IR
-		var strategy = selectStrategy(ir);
+	public static function emitFromPlan(plan:LoopPlan):ElixirAST {
+		switch (LoopPlanValidator.validate(plan)) {
+			case Valid:
+			case Invalid(reason):
+				throw 'Invalid LoopPlan: ' + reason;
+		}
 
+		return switch (plan) {
+			case RangeFor(p):
+				var inclusiveEnd = if (p.isInclusive) {
+					p.end;
+				} else {
+					switch (p.end.def) {
+						case EInteger(n):
+							makeAST(EInteger(n - 1));
+						case _:
+							makeAST(EBinary(Subtract, p.end, makeAST(EInteger(1))));
+					}
+				};
+				var source = makeAST(ERange(p.start, inclusiveEnd, false, makeAST(EInteger(p.step))));
+				emitIterationPlan(source, p.element, p.body, p.filters, p.yield, p.strategy);
+			case CollectionFor(p):
+				emitIterationPlan(p.collection, p.element, p.body, p.filters, p.yield, p.strategy);
+			case While(p):
+				emitWhilePlan(p);
+		};
+	}
+
+	static function emitIterationPlan(source:ElixirAST, element:LoopBinder, body:ElixirAST, filters:Array<FilterInfo>, yieldInfo:Null<YieldInfo>,
+			strategy:LoopEmissionStrategy):ElixirAST {
 		return switch (strategy) {
 			case EnumEach:
-				emitEnumEach(ir, buildExpr, toSnakeCase);
+				makeAST(ERemoteCall(makeAST(EVar("Enum")), "each", [
+					source,
+					makeAST(EFn([
+						{
+							args: [element.pattern],
+							body: body
+						}
+					]))
+				]));
 			case EnumMap:
-				emitEnumMap(ir, buildExpr, toSnakeCase);
+				makeAST(ERemoteCall(makeAST(EVar("Enum")), "map", [
+					source,
+					makeAST(EFn([
+						{
+							args: [element.pattern],
+							body: yieldInfo.expr
+						}
+					]))
+				]));
 			case Comprehension:
-				emitComprehension(ir, buildExpr, toSnakeCase);
-			case EnumReduce:
-				emitEnumReduce(ir, buildExpr, toSnakeCase);
-			case _:
-				// Fall back to simple implementation
-				emitSimpleLoop(ir, buildExpr, toSnakeCase);
+				var generators = [
+					{
+						pattern: element.pattern,
+						expr: source
+					}
+				];
+				var filterAsts = [for (f in filters) f.condition];
+				makeAST(EFor(generators, filterAsts, yieldInfo.expr, null, false));
+			case ForGenerator:
+				makeAST(EFor([{pattern: element.pattern, expr: source}], [], body, null, false));
 		};
 	}
 
-	/**
-	 * Select best emission strategy for IR
-	 */
-	static function selectStrategy(ir:LoopIR):EmissionStrategy {
-		// Simple heuristics for now
-		if (ir.bodyEffects.hasSideEffects && !ir.bodyEffects.producesValue) {
-			return EnumEach;
-		}
-
-		if (ir.filters.length > 0 && ir.yield != null) {
-			return Comprehension;
-		}
-
-		if (ir.yield != null && !ir.bodyEffects.modifiesAccumulator) {
-			return EnumMap;
-		}
-
-		if (ir.accumulators.length > 0) {
-			return EnumReduce;
-		}
-
-		return EnumEach; // Default
-	}
-
-	/**
-	 * Emit Enum.each for side-effect-only loops
-	 */
-	static function emitEnumEach(ir:LoopIR, buildExpr:TypedExpr->ElixirAST, toSnakeCase:String->String):ElixirAST {
-		// Build source from original expression
-		var source = switch (ir.originalExpr.expr) {
-			case TFor(_, e1, _):
-				// Check if it's a range iteration (0...n or start...end)
-				switch (e1.expr) {
-					case TBinop(OpInterval, startExpr, endExpr):
-						// Build range expression
-						makeAST(ERange(buildExpr(startExpr), buildExpr(endExpr), false, makeAST(EInteger(1))));
-					case _:
-						// Regular collection
-						buildExpr(e1);
-				}
-			case _:
-				makeAST(ENil);
-		};
-
-		var varName = if (ir.elementPattern != null) {
-			toSnakeCase(ir.elementPattern.varName);
-		} else {
-			"_item";
-		};
-
-		// Extract the body from the original loop expression
-		var body = switch (ir.originalExpr.expr) {
-			case TFor(_, _, bodyExpr): buildExpr(bodyExpr);
-			case TWhile(_, bodyExpr, _): buildExpr(bodyExpr);
-			case _: makeAST(ENil);
-		};
-
-		return makeAST(ERemoteCall(makeAST(EVar("Enum")), "each", [
-			source,
+	static function emitWhilePlan(plan:WhilePlan):ElixirAST {
+		var stream = makeAST(ERemoteCall(makeAST(EVar("Stream")), "iterate", [
+			makeAST(EInteger(0)),
 			makeAST(EFn([
 				{
-					args: [PVar(varName)],
-					body: body
+					args: [PVar("n")],
+					body: makeAST(EBinary(Add, makeAST(EVar("n")), makeAST(EInteger(1))))
 				}
 			]))
 		]));
-	}
 
-	/**
-	 * Emit Enum.map for transformation loops
-	 */
-	static function emitEnumMap(ir:LoopIR, buildExpr:TypedExpr->ElixirAST, toSnakeCase:String->String):ElixirAST {
-		// Build source from original expression
-		var source = switch (ir.originalExpr.expr) {
-			case TFor(_, e1, _):
-				// Check if it's a range iteration
-				switch (e1.expr) {
-					case TBinop(OpInterval, startExpr, endExpr):
-						// Build range expression
-						makeAST(ERange(buildExpr(startExpr), buildExpr(endExpr), false, makeAST(EInteger(1))));
-					case _:
-						// Regular collection
-						buildExpr(e1);
-				}
-			case _:
-				makeAST(ENil);
-		};
+		var initAcc = makeAST(EAtom("ok"));
+		var reducerBody = makeAST(EIf(plan.condition, makeAST(ETuple([makeAST(EAtom("cont")), makeAST(EBlock([plan.body, makeAST(EAtom("ok"))]))])),
+			makeAST(ETuple([makeAST(EAtom("halt")), makeAST(EAtom("ok"))]))));
 
-		var varName = if (ir.elementPattern != null) {
-			toSnakeCase(ir.elementPattern.varName);
-		} else {
-			"_item";
-		};
-
-		// Extract the body from the loop expression
-		var body = switch (ir.originalExpr.expr) {
-			case TFor(_, _, bodyExpr): buildExpr(bodyExpr);
-			case TWhile(_, bodyExpr, _): buildExpr(bodyExpr);
-			case _:
-				// Use yield if available, otherwise nil
-				if (ir.yield != null) {
-					ir.yield.expr;
-				} else {
-					makeAST(ENil);
-				}
-		};
-
-		return makeAST(ERemoteCall(makeAST(EVar("Enum")), "map", [
-			source,
-			makeAST(EFn([
-				{
-					args: [PVar(varName)],
-					body: body
-				}
-			]))
-		]));
-	}
-
-	/**
-	 * Emit comprehension for filter/yield patterns
-	 */
-	static function emitComprehension(ir:LoopIR, buildExpr:TypedExpr->ElixirAST, toSnakeCase:String->String):ElixirAST {
-		// Build source from original expression
-		var source = switch (ir.originalExpr.expr) {
-			case TFor(_, e1, _):
-				// Check if it's a range iteration
-				switch (e1.expr) {
-					case TBinop(OpInterval, startExpr, endExpr):
-						// Build range expression
-						makeAST(ERange(buildExpr(startExpr), buildExpr(endExpr), false, makeAST(EInteger(1))));
-					case _:
-						// Regular collection
-						buildExpr(e1);
-				}
-			case _:
-				makeAST(ENil);
-		};
-
-		var varName = if (ir.elementPattern != null) {
-			toSnakeCase(ir.elementPattern.varName);
-		} else {
-			"_item";
-		};
-
-		var generators = [
+		var reducerFn = makeAST(EFn([
 			{
-				pattern: PVar(varName),
-				expr: source
+				args: [PWildcard, PVar("_acc")],
+				body: reducerBody
 			}
-		];
+		]));
 
-		var filters = [];
-		for (filter in ir.filters) {
-			filters.push(filter.condition);
-		}
-
-		// Extract the body from the loop expression
-		var body = switch (ir.originalExpr.expr) {
-			case TFor(_, _, bodyExpr): buildExpr(bodyExpr);
-			case TWhile(_, bodyExpr, _): buildExpr(bodyExpr);
-			case _:
-				// Use yield if available, otherwise nil
-				if (ir.yield != null) {
-					ir.yield.expr;
-				} else {
-					makeAST(ENil);
-				}
-		};
-
-		return makeAST(EFor(generators, filters, body, null, false));
-	}
-
-	/**
-	 * Emit Enum.reduce for accumulator loops
-	 */
-	static function emitEnumReduce(ir:LoopIR, buildExpr:TypedExpr->ElixirAST, toSnakeCase:String->String):ElixirAST {
-		// Simplified - would need proper accumulator handling
-		return emitSimpleLoop(ir, buildExpr, toSnakeCase);
-	}
-
-	/**
-	 * Simple fallback emission
-	 */
-	static function emitSimpleLoop(ir:LoopIR, buildExpr:TypedExpr->ElixirAST, toSnakeCase:String->String):ElixirAST {
-		// Simplified loop generation
-		switch (ir.kind) {
-			case ForRange | ForEach:
-				return buildLegacyForFromIR(ir, buildExpr, toSnakeCase);
-			case While | DoWhile:
-				return buildLegacyWhileFromIR(ir, buildExpr);
-			case _:
-				return makeAST(ENil);
-		}
-	}
-
-	/**
-	 * Legacy for loop builder (fallback)
-	 */
-	static function buildLegacyFor(v:TVar, e1:TypedExpr, e2:TypedExpr, buildExpr:TypedExpr->ElixirAST, extractPattern:TypedExpr->EPattern,
-			toSnakeCase:String->String):ElixirAST {
-		var varName = toSnakeCase(v.name);
-		var pattern = PVar(varName);
-		var expr = buildExpr(e1);
-		var body = buildExpr(e2);
-
-		return makeAST(EFor([{pattern: pattern, expr: expr}], [], body, null, false));
+		return makeAST(ERemoteCall(makeAST(EVar("Enum")), "reduce_while", [stream, initAcc, reducerFn]));
 	}
 
 	/**
@@ -1460,7 +1280,7 @@ class LoopBuilder {
 
 		var reducerFn = makeAST(EFn([
 			{
-				args: [PWildcard, PVar("acc")],
+				args: [PWildcard, PVar("_acc")],
 				body: reducerBody
 			}
 		]));
@@ -1523,56 +1343,6 @@ class LoopBuilder {
 			default:
 				expr; // Return unchanged for other expression types
 		};
-	}
-
-	/**
-	 * Build legacy for from IR
-	 */
-	static function buildLegacyForFromIR(ir:LoopIR, buildExpr:TypedExpr->ElixirAST, toSnakeCase:String->String):ElixirAST {
-		// Extract variable name
-		var varName = if (ir.elementPattern != null) {
-			toSnakeCase(ir.elementPattern.varName);
-		} else {
-			"_item";
-		};
-
-		// Extract source
-		var source = switch (ir.source) {
-			case Range(start, end, _):
-				makeAST(ERange(start, end, false, makeAST(EInteger(1))));
-			case Collection(expr):
-				expr;
-			case _:
-				makeAST(ENil);
-		};
-
-		// Build body from original expression
-		var body = switch (ir.originalExpr.expr) {
-			case TFor(_, _, bodyExpr):
-				buildExpr(bodyExpr);
-			case _:
-				makeAST(ENil);
-		};
-
-		return makeAST(EFor([{pattern: PVar(varName), expr: source}], [], body, null, false));
-	}
-
-	/**
-	 * Build legacy while from IR
-	 */
-	static function buildLegacyWhileFromIR(ir:LoopIR, buildExpr:TypedExpr->ElixirAST):ElixirAST {
-		// Extract condition and body
-		var cond = makeAST(ENil);
-		var body = makeAST(ENil);
-
-		switch (ir.originalExpr.expr) {
-			case TWhile(condExpr, bodyExpr, _):
-				cond = buildExpr(condExpr);
-				body = buildExpr(bodyExpr);
-			case _:
-		}
-
-		return buildLegacyWhile(cond, body, true, buildExpr);
 	}
 
 	/**
@@ -5154,9 +4924,4 @@ class LoopBuilder {
 		return "<expression with " + varName + ">";
 	}
 }
-
-/**
- * Import emission strategies from LoopIR
- */
-typedef EmissionStrategy = reflaxe.elixir.ast.loop_ir.LoopIR.EmissionStrategy;
 #end

@@ -3,208 +3,212 @@ package reflaxe.elixir.ast.analyzers;
 #if (macro || reflaxe_runtime)
 import haxe.macro.Type;
 import haxe.macro.Expr;
-import haxe.macro.Context;
-import reflaxe.elixir.ast.loop_ir.LoopIR;
 import reflaxe.elixir.ast.ElixirAST;
-import reflaxe.elixir.ast.ElixirAST.ElixirASTDef;
-import reflaxe.elixir.ast.ElixirAST.makeAST;
+import reflaxe.elixir.ast.ElixirAST.EPattern;
+import reflaxe.elixir.ast.loop_ir.LoopIR;
 
 /**
- * RangeIterationAnalyzer: Detects Simple Range Loops
+ * RangeIterationAnalyzer: Detects simple range `for (i in start...end)` loops
+ * and constructs a complete, validated `RangeFor` `LoopPlan`.
  *
- * WHY: Many loops are simple iterations from 0 to n or between bounds.
- * These should become Range operations in Elixir, not complex reduce_while.
- *
- * WHAT: Detects patterns like:
- * - for (i in 0...n)
- * - for (i in start...end)
- * - while (i < limit) with i++
- * - Haxe's desugared array iteration patterns
- *
- * HOW: Pattern matches on loop structure to identify:
- * - Start and end values
- * - Step size (usually 1)
- * - Index variable name
- * - Whether it's inclusive or exclusive
- *
- * ARCHITECTURE BENEFITS:
- * - Focused on single pattern type
- * - High confidence detection
- * - Enables Range generation
- * - Simplifies subsequent emission
+ * For `while` loops, it inspects the condition and increment accurately via
+ * `findIncrement` (without the legacy `FunctionCall` mismatch) and returns an
+ * explicit `NoMatch` reason rather than fabricating an unverified start bound.
  */
-// Type definition must be at module level, not inside class
-typedef RangeInfo = {
-	start:TypedExpr,
-	end:TypedExpr,
-	step:Int,
-	indexVar:String,
-	isInclusive:Bool
-}
-
 class RangeIterationAnalyzer extends BaseLoopAnalyzer {
-	var detectedRange:Null<RangeInfo> = null;
+	public function analyze(expr:TypedExpr):LoopPlanResult {
+		if (expr == null)
+			return NoMatch(NotALoop);
 
-	public function analyze(expr:TypedExpr, ir:LoopIR):Void {
-		switch (expr.expr) {
+		return switch (expr.expr) {
 			case TFor(v, iterator, body):
-				analyzeForLoop(v, iterator, body, ir);
-
-			case TWhile(cond, body, true): // normal while
-				analyzeWhileLoop(cond, body, ir);
-
+				analyzeForLoop(v, iterator, body);
+			case TWhile(cond, body, true):
+				analyzeWhileLoop(cond, body);
+			case TWhile(_, _, false):
+				NoMatch(UnsupportedLoopForm("do-while"));
 			case _:
-				// Not a loop we handle
-		}
+				NoMatch(NotALoop);
+		};
 	}
 
-	function analyzeForLoop(v:TVar, iterator:TypedExpr, body:TypedExpr, ir:LoopIR):Void {
-		// Check for range pattern: 0...n or start...end
-		switch (iterator.expr) {
+	function analyzeForLoop(v:TVar, iterator:TypedExpr, body:TypedExpr):LoopPlanResult {
+		return switch (iterator.expr) {
 			case TBinop(OpInterval, startExpr, endExpr):
-				// Haxe's ... operator (exclusive range)
-				detectedRange = {
-					start: startExpr,
-					end: endExpr,
-					step: 1,
-					indexVar: v.name,
-					isInclusive: false
-				};
+				var earlyExit = detectEarlyExit(body);
+				if (earlyExit != null) {
+					return NoMatch(UnsupportedEarlyExit(earlyExit));
+				}
 
-				ir.kind = ForRange;
-				// Store the range info for later use
-				detectedRange = {
-					start: startExpr,
-					end: endExpr,
+				var outerMutation = detectOuterMutation(body, v.id);
+				if (outerMutation != null) {
+					return NoMatch(UnsupportedAccumulator(outerMutation));
+				}
+
+				var startAst = buildExpr(startExpr);
+				var endAst = buildExpr(endExpr);
+				var bodyAst = buildExpr(body);
+				var binderName = toSnakeCase(v.name);
+
+				var plan:LoopPlan = RangeFor({
+					start: startAst,
+					end: endAst,
 					step: 1,
-					indexVar: v.name,
-					isInclusive: false
-				};
-				// Don't build AST during analysis - just mark the pattern
-				// The emitter will get the original TFor expr and extract what it needs
-				ir.source = Collection(makeAST(ENil)); // Will be replaced by emitter
-				ir.elementPattern = {
-					varName: v.name,
-					pattern: makeAST(ENil), // Placeholder
-					type: v.t
-				};
+					isInclusive: false,
+					element: {
+						varName: v.name,
+						pattern: PVar(binderName)
+					},
+					body: bodyAst,
+					filters: [],
+					yield: null,
+					effects: {
+						hasSideEffects: hasSideEffects(body),
+						producesValue: false,
+						modifiesAccumulator: false,
+						hasNestedLoops: hasNestedLoop(body),
+						hasComplexControl: false
+					},
+					strategy: EnumEach
+				});
+
+				switch (LoopPlanValidator.validate(plan)) {
+					case Valid:
+						Matched(plan);
+					case Invalid(reason):
+						NoMatch(InvalidPlan(reason));
+				}
 
 			case _:
-				// Not a simple range
-		}
+				NoMatch(NonRangeIterator);
+		};
 	}
 
-	function analyzeWhileLoop(cond:TypedExpr, body:TypedExpr, ir:LoopIR):Void {
-		// Pattern: while (i < limit) with i++ in body
-
-		// Extract condition pattern
+	function analyzeWhileLoop(cond:TypedExpr, body:TypedExpr):LoopPlanResult {
 		var condPattern = extractWhileCondition(cond);
-		if (condPattern == null)
-			return;
+		if (condPattern == null) {
+			return NoMatch(MissingWhileRangeCondition);
+		}
 
-		// Look for increment in body
-		var increment = findIncrement(body, condPattern.indexVar);
-		if (increment == null)
-			return;
+		var increment = findIncrement(body, condPattern.indexVar, condPattern.indexVarId);
+		if (increment == null) {
+			return NoMatch(MissingLoopIncrement(condPattern.indexVar));
+		}
 
-		// This is a range loop!
-		detectedRange = {
-			start: makeConstInt(0), // Assume 0 if not found
-			end: condPattern.limit,
-			step: increment.step,
-			indexVar: condPattern.indexVar,
-			isInclusive: condPattern.isInclusive
-		};
+		var earlyExit = detectEarlyExit(body);
+		if (earlyExit != null) {
+			return NoMatch(UnsupportedEarlyExit(earlyExit));
+		}
 
-		ir.kind = While; // Will be transformed to ForRange
-		// Don't build AST during analysis - causes infinite recursion!
-		ir.source = Range(makeAST(ENil), // Placeholder - emitter will build from detectedRange
-			makeAST(ENil), // Placeholder - emitter will build from detectedRange
-			detectedRange.step);
-		ir.elementPattern = {
-			varName: condPattern.indexVar,
-			pattern: makeAST(ENil), // Placeholder
-			type: condPattern.type
-		};
+		// A standalone TWhile does not own the loop counter's initial value.
+		// Never fabricate a start bound (such as 0); keep fallback lowering
+		// explicit until a surrounding block/binding proves the start value.
+		return NoMatch(UnknownRangeStart(condPattern.indexVar));
 	}
 
 	function extractWhileCondition(cond:TypedExpr):Null<{
 		indexVar:String,
+		indexVarId:Int,
 		limit:TypedExpr,
 		isInclusive:Bool,
 		type:Type
 	}> {
-		// Handle parenthesis wrapper
 		var actualCond = switch (cond.expr) {
 			case TParenthesis(e): e;
 			case _: cond;
 		};
 
-		switch (actualCond.expr) {
+		return switch (actualCond.expr) {
 			case TBinop(OpLt, {expr: TLocal(v)}, limitExpr):
-				return {
+				{
 					indexVar: v.name,
+					indexVarId: v.id,
 					limit: limitExpr,
 					isInclusive: false,
 					type: v.t
 				};
-
 			case TBinop(OpLte, {expr: TLocal(v)}, limitExpr):
-				return {
+				{
 					indexVar: v.name,
+					indexVarId: v.id,
 					limit: limitExpr,
 					isInclusive: true,
 					type: v.t
 				};
-
 			case _:
-				return null;
-		}
+				null;
+		};
 	}
 
-	function findIncrement(body:TypedExpr, varName:String):Null<{step:Int}> {
-		// Look for i++ or i += n patterns
-		var increments = findAll(body, FunctionCall);
+	/**
+	 * Find an unconditional constant positive increment of `varName` (matching
+	 * `varId` when provided to avoid shadowed inner locals) inside `body`:
+	 * `i++`, `++i`, `i += n`, `i = i + n`, or `i = n + i` with `n > 0`.
+	 * Does not descend into nested functions, nested loops, or conditional
+	 * branches (`if`/`switch`/`try`).
+	 */
+	public static function findIncrement(body:TypedExpr, varName:String, ?varId:Int):Null<{step:Int}> {
+		inline function matchesVar(v:TVar):Bool {
+			return varId != null ? v.id == varId : v.name == varName;
+		}
 
-		for (expr in increments) {
-			switch (expr.expr) {
-				case TUnop(OpIncrement, _, {expr: TLocal(v)}) if (v.name == varName):
-					return {step: 1};
+		function scan(e:TypedExpr):Null<{step:Int}> {
+			if (e == null)
+				return null;
 
-				case TBinop(OpAssignOp(OpAdd), {expr: TLocal(v)}, {expr: TConst(TInt(n))}) if (v.name == varName):
-					return {step: n};
+			return switch (e.expr) {
+				case TUnop(OpIncrement, _, {expr: TLocal(v)}) if (matchesVar(v)):
+					{step: 1};
+
+				case TBinop(OpAssignOp(OpAdd), {expr: TLocal(v)}, {expr: TConst(TInt(n))}) if (matchesVar(v) && n > 0):
+					{step: n};
+
+				case TBinop(OpAssign, {expr: TLocal(v1)}, {expr: TBinop(OpAdd, {expr: TLocal(v2)}, {expr: TConst(TInt(n))})})
+					if (matchesVar(v1) && matchesVar(v2) && n > 0):
+					{step: n};
+
+				case TBinop(OpAssign, {expr: TLocal(v1)}, {expr: TBinop(OpAdd, {expr: TConst(TInt(n))}, {expr: TLocal(v2)})})
+					if (matchesVar(v1) && matchesVar(v2) && n > 0):
+					{step: n};
+
+				case TFunction(_) | TFor(_, _, _) | TWhile(_, _, _) | TIf(_, _, _) | TSwitch(_, _, _) | TTry(_, _):
+					null;
+
+				case TBlock(exprs):
+					for (child in exprs) {
+						var found = scan(child);
+						if (found != null)
+							return found;
+					}
+					null;
+
+				case TVar(_, init):
+					init != null ? scan(init) : null;
+
+				case TBinop(_, e1, e2) | TArray(e1, e2):
+					var left = scan(e1);
+					left != null ? left : scan(e2);
+
+				case TUnop(_, _, inner) | TField(inner, _) | TParenthesis(inner) | TMeta(_, inner) | TCast(inner, _):
+					scan(inner);
+
+				case TCall(target, args):
+					var t = scan(target);
+					if (t != null)
+						return t;
+					for (arg in args) {
+						var found = scan(arg);
+						if (found != null)
+							return found;
+					}
+					null;
 
 				case _:
-					// Keep looking
-			}
+					null;
+			};
 		}
 
-		return null;
-	}
-
-	public function calculateConfidence():Float {
-		if (detectedRange != null) {
-			// High confidence for simple range patterns
-			return 0.9;
-		}
-		return 0.0;
-	}
-
-	function makeConstInt(n:Int):TypedExpr {
-		return {
-			expr: TConst(TInt(n)),
-			pos: Context.currentPos(),
-			t: Context.typeof(macro $v{n})
-		};
-	}
-
-	function printExpr(expr:TypedExpr):String {
-		// Simplified expression printer for debug
-		return switch (expr.expr) {
-			case TConst(TInt(n)): Std.string(n);
-			case TLocal(v): v.name;
-			case _: "expr";
-		};
+		return scan(body);
 	}
 }
 #end

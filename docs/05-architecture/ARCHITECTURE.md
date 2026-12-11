@@ -64,8 +64,8 @@ pattern traversal must become exhaustive and the mature pass order must become f
 observable through transparent groups. The pipeline may use a **focused semantic plan** before a
 particular Elixir form is selected when one observable Haxe invariant otherwise needs repeated raw
 text/target-shape inference or synchronized side tables. Receiver-effect intent and function-result
-validation are current focused forms. `LoopIR` is a useful local-plan experiment, but its placeholder,
-confidence, and emitter re-analysis behavior still requires tightening.
+validation are current focused forms. `LoopIR` is a closed, validated builder-local plan (`LoopPlanResult`
+with explicit `NoMatch` reasons and plan-only emission) rather than a whole-compiler CFG.
 
 This is not a second backend or a copy of haxe.c's whole-program HxcIR. Ordinary lowering should
 enrich `ElixirAST` instead. Structural interpolation is the first new node after exhaustive

@@ -33,7 +33,7 @@ infrastructure without re-planning that work.
 | --- | --- | --- |
 | `haxe.elixir.codex-75i` | Strengthen semantic plans and structural AST boundaries | P1, open |
 | `haxe.elixir.codex-75i.1` | Freeze architecture-refactor regression baselines | P1, complete |
-| `haxe.elixir.codex-75i.2` | Keep Elixir string interpolation structural through printing | P2, open |
+| `haxe.elixir.codex-75i.2` | Keep Elixir string interpolation structural through printing | P2, complete |
 | `haxe.elixir.codex-75i.3` | Complete the persistent receiver-effect semantic plan | P1, complete |
 | `haxe.elixir.codex-75i.4` | Establish phase legality and raw/runtime-intent contracts | P1, complete |
 | `haxe.elixir.codex-75i.5` | Extract proven semantic owners from the mega-transformer | P2, open |
@@ -41,9 +41,9 @@ infrastructure without re-planning that work.
 | `haxe.elixir.codex-75i.7` | Freeze effective pass order and fail closed on registry errors | P1, complete |
 | `haxe.elixir.codex-75i.8` | Make pass bundles transparent nested pipeline groups | P1, complete |
 | `haxe.elixir.codex-75i.9` | Add request-local pass context and conservative analysis invalidation | P1, complete |
-| `haxe.elixir.codex-75i.10` | Detach result correctness from printer sentinel behavior | P1, open |
-| `haxe.elixir.codex-75i.11` | Move semantic policy out of ElixirASTPrinter | P1, open |
-| `haxe.elixir.codex-75i.12` | Tighten LoopIR into a closed builder-local plan | P2, open |
+| `haxe.elixir.codex-75i.10` | Detach result correctness from printer sentinel behavior | P1, complete |
+| `haxe.elixir.codex-75i.11` | Move semantic policy out of ElixirASTPrinter | P1, complete |
+| `haxe.elixir.codex-75i.12` | Tighten LoopIR into a closed builder-local plan | P2, complete |
 
 Intended blocking graph:
 
@@ -197,10 +197,15 @@ declarations are emitted structurally by `ModuleBuilder.buildDefexceptionNode` a
 rewrites are removed (leaving zero `PhoenixMapper`, `ElixirCompiler`, or `StdModuleWhitelist`
 coupling in `ElixirASTPrinter`); `applyIdiomaticEnumTransformation` is moved out of `ElixirAST.hx`
 into `IdiomaticEnumReplayTransforms`; and `tools/TestPrinterPolicy.hx` (`npm run test:printer-policy`)
-verifies repeat/order determinism, context isolation, and fail-closed printer legality. Remaining
-Slice 8 work tightens `LoopIR`: successful plans have closed variants, no placeholder target nodes,
-no confidence-based correctness, and no emitter re-analysis of `originalExpr`; fallback keeps the
-original expression outside the successful plan.
+verifies repeat/order determinism, context isolation, and fail-closed printer legality. Slice 8
+`LoopIR` tightening is also complete (`haxe.elixir.codex-75i.12`): `LoopIR.hx` defines closed
+`LoopPlanResult` (`Matched(plan)` / `NoMatch(reason)`), `LoopPlan` (`RangeFor`, `CollectionFor`,
+`While`), supported `LoopEmissionStrategy` variants only, and `LoopPlanValidator.validate`
+(rejecting `ENil` placeholders, zero steps, and unmodeled accumulators/early exits);
+`LoopBuilder.emitFromPlan` accepts only `LoopPlan` (no `TypedExpr` / `buildExpr` / `originalExpr`);
+`RangeIterationAnalyzer.findIncrement` matches typed increments directly and refuses to fabricate
+`start = 0` for standalone `while` loops; and `tools/TestLoopIR.hx` (`npm run test:loop-ir`)
+verifies the closed-plan contracts.
 
 ## Slice 9: ownership extraction
 

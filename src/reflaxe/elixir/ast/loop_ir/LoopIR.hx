@@ -1,144 +1,99 @@
 package reflaxe.elixir.ast.loop_ir;
 
 #if (macro || reflaxe_runtime)
-import haxe.macro.Type;
 import reflaxe.elixir.ast.ElixirAST;
+import reflaxe.elixir.ast.ElixirAST.ElixirASTDef;
+import reflaxe.elixir.ast.ElixirAST.EPattern;
 
 /**
- * LoopIR: Intermediate Representation for Loop Constructs
+ * Closed builder-local loop plan types and completeness validator.
  *
- * WHY: Decouple pattern recognition from code emission. The same loop pattern
- * can be emitted as Enum operations, comprehensions, or recursive functions
- * depending on context and optimization goals.
- *
- * WHAT: Captures the semantic essence of a loop:
- * - Iteration source (range, collection, stream)
- * - Element binding pattern
- * - Accumulator state and updates
- * - Filters and conditions
- * - Body effects and transformations
- * - Early exit conditions
- *
- * HOW: Analyzers populate this IR from TypedExpr patterns.
- * Emitters consume this IR to generate idiomatic Elixir.
- *
- * ARCHITECTURE BENEFITS:
- * - Single source of truth for loop semantics
- * - Testable intermediate representation
- * - Clean separation between analysis and emission
- * - Enables multiple emission strategies
+ * A successful `LoopPlan` carries every lowered source, binder, body, filter,
+ * yield, effect, and strategy fact its emitter needs. It never stores a
+ * floating confidence score, placeholder `ENil` nodes, or the original
+ * `TypedExpr`. Unmatched or unsupported loops return `NoMatch(reason)` so the
+ * caller can retain the original `TypedExpr` strictly outside the plan for
+ * fallback lowering.
  */
-/**
- * Main Loop IR structure
- */
-typedef LoopIR = {
-	/**
-	 * Kind of loop structure
-	 */
-	kind:LoopKind,
-
-	/**
-	 * Source of iteration
-	 */
-	source:LoopSource,
-
-	/**
-	 * Pattern for binding iteration elements
-	 */
-	elementPattern:Null<ElementPattern>,
-
-	/**
-	 * Accumulator variables and their updates
-	 */
-	accumulators:Array<AccumulatorInfo>,
-
-	/**
-	 * Filter conditions from the loop body
-	 */
-	filters:Array<FilterInfo>,
-
-	/**
-	 * Transformation applied to produce values
-	 */
-	yield:Null<YieldInfo>,
-
-	/**
-	 * Early exit information (break/return/continue)
-	 */
-	earlyExit:Null<EarlyExitInfo>,
-
-	/**
-	 * Body effect analysis
-	 */
-	bodyEffects:BodyEffects,
-
-	/**
-	 * Confidence score for pattern detection (0.0 - 1.0)
-	 */
-	confidence:Float,
-
-	/**
-	 * Original TypedExpr for fallback
-	 */
-	originalExpr:TypedExpr
+enum LoopPlanResult {
+	Matched(plan:LoopPlan);
+	NoMatch(reason:LoopNoMatchReason);
 }
 
 /**
- * Type of loop construct
+ * Closed set of validated loop plans consumable by `LoopBuilder.emitFromPlan`.
  */
-enum LoopKind {
-	ForRange; // for (i in 0...n)
-	ForEach; // for (item in collection)
-	While; // while (condition)
-	DoWhile; // do { } while (condition)
-	Comprehension; // Array comprehension pattern
+enum LoopPlan {
+	RangeFor(plan:RangeForPlan);
+	CollectionFor(plan:CollectionForPlan);
+	While(plan:WhilePlan);
 }
 
 /**
- * Source of iteration values
+ * Explicit reasons a loop was not lowered through a closed `LoopPlan`.
  */
-enum LoopSource {
-	Range(start:ElixirAST, end:ElixirAST, step:Int);
-	Collection(expr:ElixirAST);
-	Stream(generator:ElixirAST);
-	Condition(expr:ElixirAST); // For while loops
-	MapKeys(mapExpr:ElixirAST); // Detected Map.keys pattern
-	ReflectFields(objExpr:ElixirAST); // Detected Reflect.fields pattern
+enum LoopNoMatchReason {
+	NotALoop;
+	UnsupportedLoopForm(detail:String);
+	NonRangeIterator;
+	MissingWhileRangeCondition;
+	MissingLoopIncrement(indexVar:String);
+	UnknownRangeStart(indexVar:String);
+	UnsupportedEarlyExit(kind:String);
+	UnsupportedAccumulator(detail:String);
+	UnsupportedStrategy(strategy:String);
+	InvalidPlan(reason:String);
 }
 
 /**
- * Pattern for destructuring iteration elements
+ * Lowered element binder for a loop iteration variable.
  */
-typedef ElementPattern = {
+typedef LoopBinder = {
 	varName:String,
-	pattern:ElixirAST, // Can be simple var or complex pattern
-	type:Type
+	pattern:EPattern
 }
 
 /**
- * Accumulator variable information
+ * Complete plan for a range-based `for` loop.
  */
-typedef AccumulatorInfo = {
-	name:String,
-	initialValue:ElixirAST,
-	updateExpr:ElixirAST,
-	updateKind:AccumulatorUpdate,
-	isMutable:Bool // Requires rebinding in Elixir
+typedef RangeForPlan = {
+	start:ElixirAST,
+	end:ElixirAST,
+	step:Int,
+	isInclusive:Bool,
+	element:LoopBinder,
+	body:ElixirAST,
+	filters:Array<FilterInfo>,
+	yield:Null<YieldInfo>,
+	effects:BodyEffects,
+	strategy:LoopEmissionStrategy
 }
 
 /**
- * How accumulator is updated
+ * Complete plan for a collection-based `for` loop.
  */
-enum AccumulatorUpdate {
-	Append; // list.push(item)
-	Prepend; // [item | list]
-	Increment; // counter++
-	Assignment; // acc = expr
-	Custom(expr:ElixirAST);
+typedef CollectionForPlan = {
+	collection:ElixirAST,
+	element:LoopBinder,
+	body:ElixirAST,
+	filters:Array<FilterInfo>,
+	yield:Null<YieldInfo>,
+	effects:BodyEffects,
+	strategy:LoopEmissionStrategy
 }
 
 /**
- * Filter condition information
+ * Complete plan for a pre-test `while` loop without unmodeled exits/accumulators.
+ */
+typedef WhilePlan = {
+	condition:ElixirAST,
+	body:ElixirAST,
+	normalWhile:Bool,
+	effects:BodyEffects
+}
+
+/**
+ * Filter condition information.
  */
 typedef FilterInfo = {
 	condition:ElixirAST,
@@ -146,64 +101,190 @@ typedef FilterInfo = {
 }
 
 /**
- * Where filter applies
+ * Where a filter applies.
  */
 enum FilterScope {
-	PreIteration; // Check before processing element
-	PostIteration; // Check after processing element
-	Yield; // Only affects what gets yielded
+	PreIteration;
+	PostIteration;
+	Yield;
 }
 
 /**
- * Yield/transformation information
+ * Yield/transformation information.
  */
 typedef YieldInfo = {
 	expr:ElixirAST,
-	isConditional:Bool, // Has filters affecting yield
-	targetAccumulator:Null<String> // Which accumulator receives result
+	isConditional:Bool,
+	targetAccumulator:Null<String>
 }
 
 /**
- * Early exit information
- */
-typedef EarlyExitInfo = {
-	kind:EarlyExitKind,
-	condition:Null<ElixirAST>,
-	value:Null<ElixirAST>
-}
-
-/**
- * Type of early exit
- */
-enum EarlyExitKind {
-	Break; // Simple break
-	Return(value:ElixirAST); // Return from function
-	Continue; // Skip to next iteration
-	ConditionalBreak(cond:ElixirAST); // Break on condition
-}
-
-/**
- * Analysis of loop body effects
+ * Summary of loop body effects.
  */
 typedef BodyEffects = {
-	hasSideEffects:Bool, // IO, mutations, etc.
-	producesValue:Bool, // Returns/yields values
-	modifiesAccumulator:Bool, // Updates state
-	hasNestedLoops:Bool, // Contains inner loops
-	hasComplexControl:Bool // Multiple exit points
+	hasSideEffects:Bool,
+	producesValue:Bool,
+	modifiesAccumulator:Bool,
+	hasNestedLoops:Bool,
+	hasComplexControl:Bool
 }
 
 /**
- * Emission strategy preference
+ * Explicitly supported emission strategies for `RangeFor` and `CollectionFor`.
+ *
+ * Unsupported strategies such as `Enum.reduce` or `Enum.reduce_while` are
+ * intentionally omitted rather than advertised as stubs that fall back.
  */
-enum EmissionStrategy {
-	EnumEach; // Enum.each for side effects
-	EnumMap; // Enum.map for transformations
-	EnumReduce; // Enum.reduce for accumulation
-	EnumReduceWhile; // Enum.reduce_while for early exit
-	Comprehension; // for x <- list, do: ...
-	Recursion; // Tail-recursive function
-	Stream; // Stream operations
-	Legacy; // Fall back to original logic
+enum LoopEmissionStrategy {
+	EnumEach;
+	EnumMap;
+	Comprehension;
+	ForGenerator;
+}
+
+/**
+ * Validation result for a constructed `LoopPlan`.
+ */
+enum LoopPlanValidation {
+	Valid;
+	Invalid(reason:String);
+}
+
+/**
+ * Validates that a `LoopPlan` is complete, placeholder-free, and internally
+ * consistent before emission.
+ */
+class LoopPlanValidator {
+	public static function validate(plan:Null<LoopPlan>):LoopPlanValidation {
+		if (plan == null) {
+			return Invalid("LoopPlan must not be null");
+		}
+
+		return switch (plan) {
+			case RangeFor(p):
+				validateRangeFor(p);
+			case CollectionFor(p):
+				validateCollectionFor(p);
+			case While(p):
+				validateWhile(p);
+		};
+	}
+
+	static function validateRangeFor(p:Null<RangeForPlan>):LoopPlanValidation {
+		if (p == null)
+			return Invalid("RangeForPlan must not be null");
+		if (isMissingOrNilPlaceholder(p.start))
+			return Invalid("RangeForPlan.start must be a concrete non-nil ElixirAST");
+		if (isMissingOrNilPlaceholder(p.end))
+			return Invalid("RangeForPlan.end must be a concrete non-nil ElixirAST");
+		if (p.step == 0)
+			return Invalid("RangeForPlan.step must be non-zero");
+		if (p.step < 0 && !p.isInclusive)
+			return Invalid("RangeForPlan does not support negative step with exclusive end bound");
+
+		return validateIterationCommon("RangeForPlan", p.element, p.body, p.filters, p.yield, p.effects, p.strategy);
+	}
+
+	static function validateCollectionFor(p:Null<CollectionForPlan>):LoopPlanValidation {
+		if (p == null)
+			return Invalid("CollectionForPlan must not be null");
+		if (isMissingOrNilPlaceholder(p.collection))
+			return Invalid("CollectionForPlan.collection must be a concrete non-nil ElixirAST");
+
+		return validateIterationCommon("CollectionForPlan", p.element, p.body, p.filters, p.yield, p.effects, p.strategy);
+	}
+
+	static function validateWhile(p:Null<WhilePlan>):LoopPlanValidation {
+		if (p == null)
+			return Invalid("WhilePlan must not be null");
+		if (!p.normalWhile)
+			return Invalid("WhilePlan only supports pre-test while loops");
+		if (isMissingOrNilPlaceholder(p.condition))
+			return Invalid("WhilePlan.condition must be a concrete non-nil ElixirAST");
+		if (p.body == null || p.body.def == null)
+			return Invalid("WhilePlan.body must be a non-null ElixirAST");
+		if (p.effects == null)
+			return Invalid("WhilePlan.effects must not be null");
+		if (p.effects.modifiesAccumulator)
+			return Invalid("WhilePlan cannot carry unmodeled accumulator mutation");
+		if (p.effects.hasComplexControl)
+			return Invalid("WhilePlan cannot carry unhandled early-exit control flow");
+
+		return Valid;
+	}
+
+	static function validateIterationCommon(label:String, element:Null<LoopBinder>, body:Null<ElixirAST>, filters:Null<Array<FilterInfo>>,
+			yieldInfo:Null<YieldInfo>, effects:Null<BodyEffects>, strategy:Null<LoopEmissionStrategy>):LoopPlanValidation {
+		if (!isValidBinder(element))
+			return Invalid('$label.element must have a non-empty varName and pattern');
+		if (body == null || body.def == null)
+			return Invalid('$label.body must be a non-null ElixirAST');
+		if (filters == null)
+			return Invalid('$label.filters must not be null');
+		for (i in 0...filters.length) {
+			var filter = filters[i];
+			if (filter == null || isMissingOrNilPlaceholder(filter.condition))
+				return Invalid('$label.filters[$i].condition must be a concrete non-nil ElixirAST');
+		}
+		if (effects == null)
+			return Invalid('$label.effects must not be null');
+		if (effects.modifiesAccumulator)
+			return Invalid('$label cannot use accumulator mutation without an explicit reduce strategy');
+		if (effects.hasComplexControl)
+			return Invalid('$label cannot carry unhandled early-exit control flow');
+		if (strategy == null)
+			return Invalid('$label.strategy must not be null');
+
+		return switch (strategy) {
+			case EnumEach | ForGenerator:
+				if (filters.length > 0) {
+					Invalid('$label with ${Std.string(strategy)} strategy does not support filters');
+				} else if (yieldInfo != null) {
+					Invalid('$label with ${Std.string(strategy)} strategy does not support yield');
+				} else {
+					Valid;
+				}
+			case EnumMap:
+				if (filters.length > 0) {
+					Invalid('$label with EnumMap strategy does not support filters');
+				} else if (yieldInfo == null || yieldInfo.expr == null || yieldInfo.expr.def == null) {
+					Invalid('$label with EnumMap strategy requires a concrete yield expression');
+				} else if (yieldInfo.targetAccumulator != null) {
+					Invalid('$label with EnumMap strategy does not support targetAccumulator');
+				} else {
+					Valid;
+				}
+			case Comprehension:
+				if (filters.length == 0) {
+					Invalid('$label with Comprehension strategy requires at least one filter');
+				} else if (yieldInfo == null || yieldInfo.expr == null || yieldInfo.expr.def == null) {
+					Invalid('$label with Comprehension strategy requires a concrete yield expression');
+				} else if (yieldInfo.targetAccumulator != null) {
+					Invalid('$label with Comprehension strategy does not support targetAccumulator');
+				} else {
+					for (i in 0...filters.length) {
+						if (filters[i].scope != PreIteration) {
+							return Invalid('$label.filters[$i] with Comprehension strategy only supports PreIteration scope');
+						}
+					}
+					Valid;
+				}
+		};
+	}
+
+	static function isMissingOrNilPlaceholder(ast:Null<ElixirAST>):Bool {
+		if (ast == null || ast.def == null)
+			return true;
+		return switch (ast.def) {
+			case ENil: true;
+			case _: false;
+		};
+	}
+
+	static function isValidBinder(binder:Null<LoopBinder>):Bool {
+		if (binder == null || binder.varName == null || binder.pattern == null)
+			return false;
+		return StringTools.trim(binder.varName).length > 0;
+	}
 }
 #end
