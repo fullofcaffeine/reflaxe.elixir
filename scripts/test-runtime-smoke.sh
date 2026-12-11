@@ -76,6 +76,7 @@ TEST_DIRS=(
   "test/snapshot/regression/string_scan_scaling"
   "test/snapshot/regression/ereg_codepoint_positions"
   "test/snapshot/regression/ereg_utf_mode"
+  "test/snapshot/regression/bytes_readonly_no_process_dict_leak"
   "test/snapshot/regression/string_buf_linear_append"
   "test/snapshot/regression/array_push_linear_loop"
   "test/snapshot/regression/switch_after_early_return_switch"

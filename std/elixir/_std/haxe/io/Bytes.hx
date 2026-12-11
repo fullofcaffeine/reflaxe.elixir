@@ -35,18 +35,14 @@ class Bytes {
 	 */
 	private function new(length:Int, b:BytesData) {
 		this.length = length;
+		this.b = b;
 		this.refId = untyped __elixir__(":erlang.unique_integer([:positive])");
 		this.dictKey = untyped __elixir__("{:reflaxe_bytes, {0}}", refId);
-		putBinary(b);
 	}
 
 	inline function getBinary():BytesData {
 		var data:Null<BytesData> = untyped __elixir__("Process.get({0})", dictKey);
-		if (data == null) {
-			data = b;
-			untyped __elixir__("Process.put({0}, {1})", dictKey, data);
-		}
-		return data;
+		return data != null ? data : b;
 	}
 
 	inline function putBinary(data:BytesData):Void {
