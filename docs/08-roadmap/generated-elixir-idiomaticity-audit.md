@@ -270,6 +270,15 @@ linked to its follow-up bead. The haxelib package smoke runs
 the same scanner against source-checkout and built-package output and requires
 identical reports in addition to byte-identical Elixir.
 
+Under `haxe.elixir.codex-3qh.20`, `NumericOpBuilder.canUseNativeComparison`
+emits native Elixir `==`, `!=`, `<`, `<=`, `>`, `>=` whenever both operands
+are statically proven sentinel-free (for equality) or non-null finite BEAM
+numbers (for ordered comparisons). Retained `Reflaxe.Elixir.HaxeFloat.{eq,neq,lt,lte,gt,gte}`
+calls on unknown `Float`, `Dynamic`, nullable ordered, `NaN`/`+/-Infinity`,
+extern/native, `Std.parseFloat`, and float-arithmetic operands are classified
+as intentional semantic compatibility artifacts required to preserve Haxe
+special-float and null-ordering semantics on the BEAM.
+
 ## Cross-Target Comparison
 
 | Target | What it demonstrates | Main limitation |

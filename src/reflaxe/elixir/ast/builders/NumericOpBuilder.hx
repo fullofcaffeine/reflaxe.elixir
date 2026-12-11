@@ -24,7 +24,10 @@ import reflaxe.elixir.ast.TypeUtils;
  *
  * HOW
  * - Concrete Int-only arithmetic stays native.
- * - Float-like, Dynamic, unresolved, and `/` operations use `HaxeFloat` helpers.
+ * - Float-like, Dynamic, unresolved, and `/` operations use `HaxeFloat` helpers, except
+ *   comparisons whose operands are both statically proven unable to carry `HaxeFloat`
+ *   sentinels (and non-null finite BEAM numbers for ordered `<`, `<=`, `>`, `>=`), which
+ *   lower directly to native Elixir comparison operators.
  * - String concatenation uses `HaxeFloat.to_string/1` for non-string operands so specials print
  *   as `NaN`, `Infinity`, and `-Infinity` instead of raw tagged tuples. It uses the same helper
  *   for a `Null<String>` operand, so a null value prints as `null`, as in Haxe.
@@ -93,17 +96,125 @@ class NumericOpBuilder {
 
 	static function buildComparison(helperName:String, nativeOp:EBinaryOp, leftAST:ElixirAST, rightAST:ElixirAST, leftExpr:TypedExpr,
 			rightExpr:TypedExpr):ElixirAST {
+		var isEquality = nativeOp == EBinaryOp.Equal || nativeOp == EBinaryOp.NotEqual;
+
 		// `elixir.types.Term` is an explicit native BEAM boundary, unlike ordinary
 		// `Dynamic`. Its equality contract is Elixir term equality, so do not route
 		// comparisons through the portable Haxe Float special-value helpers.
-		if ((nativeOp == EBinaryOp.Equal || nativeOp == EBinaryOp.NotEqual)
-			&& (TypeUtils.isElixirTermType(leftExpr.t) || TypeUtils.isElixirTermType(rightExpr.t))) {
+		if (isEquality && (TypeUtils.isElixirTermType(leftExpr.t) || TypeUtils.isElixirTermType(rightExpr.t))) {
 			return makeAST(EBinary(nativeOp, leftAST, rightAST));
 		}
 
-		if (TypeUtils.mayContainHaxeFloat(leftExpr.t) || TypeUtils.mayContainHaxeFloat(rightExpr.t))
-			return haxeFloatCall(helperName, [leftAST, rightAST]);
-		return makeAST(EBinary(nativeOp, leftAST, rightAST));
+		if (!TypeUtils.mayContainHaxeFloat(leftExpr.t) && !TypeUtils.mayContainHaxeFloat(rightExpr.t)) {
+			return makeAST(EBinary(nativeOp, leftAST, rightAST));
+		}
+
+		if (canUseNativeComparison(isEquality, leftExpr, rightExpr)) {
+			return makeAST(EBinary(nativeOp, leftAST, rightAST));
+		}
+
+		return haxeFloatCall(helperName, [leftAST, rightAST]);
+	}
+
+	/**
+	 * Conservative proven-finite comparison predicate (`haxe.elixir.codex-3qh.20`).
+	 *
+	 * WHAT
+	 * - Decides whether a comparison involving `Float` or `Dynamic` static types can
+	 *   safely emit native Elixir `==`, `!=`, `<`, `<=`, `>`, `>=` instead of calling
+	 *   `Reflaxe.Elixir.HaxeFloat.{eq,neq,lt,lte,gt,gte}/2`.
+	 *
+	 * WHY
+	 * - Native operators read like handwritten Elixir and avoid runtime dispatch when
+	 *   neither operand can evaluate to a `HaxeFloat` special sentinel (`NaN`, `Infinity`,
+	 *   `-Infinity`).
+	 * - Ordered comparisons additionally require non-null BEAM numbers because Elixir
+	 *   orders numbers before `nil`, whereas `HaxeFloat.lt/2` returns `false` for non-numbers.
+	 *
+	 * HOW
+	 * - For equality (`==`, `!=`), both operands must satisfy `isProvenSentinelFree`.
+	 * - For ordered comparisons (`<`, `<=`, `>`, `>=`), both operands must satisfy
+	 *   `isProvenFiniteNumber`.
+	 * - Deliberately never assumes arbitrary `Float`-returning calls, `Dynamic` values,
+	 *   extern/native calls, `Std.parseFloat`, `Math.*`, or floating-point arithmetic
+	 *   (`+`, `-`, `*`, `/`, `%`) are finite.
+	 * - Preserves left-to-right single evaluation because `buildComparison` reuses the
+	 *   already-built `leftAST` and `rightAST` directly.
+	 *
+	 * EXAMPLES
+	 * - `count == 1.5` (`count:Int`) -> `count == 1.5`
+	 * - `1.5 < 2.5` -> `1.5 < 2.5`
+	 * - `x == 1.5` (`x:Float`) -> `Reflaxe.Elixir.HaxeFloat.eq(x, 1.5)`
+	 * - `maybeCount < 1.5` (`maybeCount:Null<Int>`) -> `Reflaxe.Elixir.HaxeFloat.lt(maybeCount, 1.5)`
+	 */
+	public static function canUseNativeComparison(isEquality:Bool, leftExpr:Null<TypedExpr>, rightExpr:Null<TypedExpr>):Bool {
+		if (isEquality) {
+			return isProvenSentinelFree(leftExpr) && isProvenSentinelFree(rightExpr);
+		}
+		return isProvenFiniteNumber(leftExpr) && isProvenFiniteNumber(rightExpr);
+	}
+
+	/**
+	 * Returns true only when `expr` is statically proven to evaluate to a non-null
+	 * finite BEAM number (an `Int` or a finite `Float` literal / negation / branch / block).
+	 */
+	public static function isProvenFiniteNumber(expr:Null<TypedExpr>, depth:Int = 0):Bool {
+		if (expr == null || depth > 16)
+			return false;
+		if (TypeUtils.isIntType(expr.t) && !TypeUtils.mayBeNil(expr.t))
+			return true;
+
+		return switch (expr.expr) {
+			case TConst(TInt(_)):
+				true;
+			case TConst(TFloat(raw)):
+				isFiniteFloatLiteral(raw);
+			case TParenthesis(inner) | TMeta(_, inner):
+				isProvenFiniteNumber(inner, depth + 1);
+			case TCast(inner, null):
+				isProvenFiniteNumber(inner, depth + 1);
+			case TUnop(OpNeg, false, inner):
+				isProvenFiniteNumber(inner, depth + 1);
+			case TIf(_, thenExpr, elseExpr) if (elseExpr != null): isProvenFiniteNumber(thenExpr, depth + 1) && isProvenFiniteNumber(elseExpr, depth + 1);
+			case TBlock(exprs) if (exprs != null && exprs.length > 0):
+				isProvenFiniteNumber(exprs[exprs.length - 1], depth + 1);
+			default:
+				false;
+		};
+	}
+
+	/**
+	 * Returns true only when `expr` is statically proven unable to evaluate to a
+	 * `Reflaxe.Elixir.HaxeFloat` special sentinel (`NaN`, `Infinity`, `-Infinity`).
+	 */
+	public static function isProvenSentinelFree(expr:Null<TypedExpr>, depth:Int = 0):Bool {
+		if (expr == null || depth > 16)
+			return false;
+		if (!TypeUtils.mayContainHaxeFloat(expr.t))
+			return true;
+		if (isProvenFiniteNumber(expr, depth))
+			return true;
+
+		return switch (expr.expr) {
+			case TConst(TNull | TBool(_) | TString(_)):
+				true;
+			case TParenthesis(inner) | TMeta(_, inner):
+				isProvenSentinelFree(inner, depth + 1);
+			case TCast(inner, null):
+				isProvenSentinelFree(inner, depth + 1);
+			case TIf(_, thenExpr, elseExpr) if (elseExpr != null): isProvenSentinelFree(thenExpr, depth + 1) && isProvenSentinelFree(elseExpr, depth + 1);
+			case TBlock(exprs) if (exprs != null && exprs.length > 0):
+				isProvenSentinelFree(exprs[exprs.length - 1], depth + 1);
+			default:
+				false;
+		};
+	}
+
+	static function isFiniteFloatLiteral(raw:Null<String>):Bool {
+		if (raw == null)
+			return false;
+		var parsed = Std.parseFloat(raw);
+		return Math.isFinite(parsed);
 	}
 
 	static function buildStringConcat(leftAST:ElixirAST, rightAST:ElixirAST, leftExpr:TypedExpr, rightExpr:TypedExpr):ElixirAST {
