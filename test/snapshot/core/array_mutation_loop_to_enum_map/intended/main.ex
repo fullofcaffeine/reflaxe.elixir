@@ -14,12 +14,11 @@ defmodule Main do
         if (acc_i < length(acc_values)) do
           array_assign_idx_node_2 = acc_i
           array_assign_val_node_2 = Enum.at(acc_values, acc_i) * 2
-          _ = array_assign_val_node_2
-          acc_values = cond do
+          {acc_values, _} = {cond do
             array_assign_idx_node_2 < 0 -> acc_values
             array_assign_idx_node_2 < length(acc_values) -> List.replace_at(acc_values, array_assign_idx_node_2, array_assign_val_node_2)
             true -> acc_values ++ List.duplicate(nil, (array_assign_idx_node_2 - length(acc_values))) ++ [array_assign_val_node_2]
-          end
+          end, array_assign_val_node_2}
           acc_i = acc_i + 1
           {:cont, {acc_values, acc_i}}
         else
