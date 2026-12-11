@@ -45,6 +45,7 @@ class TestStdlibWarningTransforms {
 		testLoopRenameKeepsMutationTarget();
 		testNativeCaseAlternativesStayDistinct();
 		testChangesetPassLeavesOrdinaryFunctions();
+		testFiniteFloatComparisonProof();
 		testHeexAssignsRebinding();
 		testUsedAliasBinding();
 		testNestedTupleBinderScope();
@@ -580,6 +581,19 @@ class TestStdlibWarningTransforms {
 		var ectoActual = ElixirASTPrinter.print(reflaxe.elixir.ast.transformers.ChangesetEnsureReturnTransforms.pass(ectoModule));
 		if (ectoActual.indexOf("    cs\n  end") == -1)
 			fail("changeset return repair must retain trailing cs return on Ecto changeset functions:\n" + ectoActual);
+	}
+
+	/** Overflowing underscore float literals must not be classified as proven finite. */
+	static function testFiniteFloatComparisonProof():Void {
+		var finiteUnderscore = Context.typeExpr(macro 1_000.5);
+		var overflowUnderscore = Context.typeExpr(macro 1_000e309);
+		var intOne = Context.typeExpr(macro 1);
+		if (!reflaxe.elixir.ast.builders.NumericOpBuilder.canUseNativeComparison(false, finiteUnderscore, intOne))
+			fail("finite underscore literal 1_000.5 should be proven finite for native comparison");
+		if (reflaxe.elixir.ast.builders.NumericOpBuilder.canUseNativeComparison(false, overflowUnderscore, intOne))
+			fail("overflowing underscore literal 1_000e309 must not be classified as proven finite");
+		if (reflaxe.elixir.ast.builders.NumericOpBuilder.canUseNativeComparison(true, overflowUnderscore, intOne))
+			fail("overflowing underscore literal 1_000e309 must not be classified as sentinel-free");
 	}
 
 	/** HEEx reads the current assigns map even without an explicit EVar node. */
