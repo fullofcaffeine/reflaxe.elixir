@@ -8,13 +8,18 @@
 		"main.ex",
 		"haxe/iterators/array_key_value_iterator.ex",
 		"haxe/iterators/array_iterator.ex",
-		"haxe/_call_stack/call_stack_impl_.ex"
+		"haxe/_call_stack/call_stack_impl_.ex",
+		"float_box.ex"
 	],
 	"protocol": "reflaxe-elixir/generated-output",
 	"id": 1,
 	"wasCached": false,
 	"version": 2,
 	"ownedFiles": [
+		{
+			"path": "float_box.ex",
+			"sha256": "5233e585850280e4139be155ec0ddbe872b515245acbd08c320f7946b3b03a34"
+		},
 		{
 			"path": "haxe/_call_stack/call_stack_impl_.ex",
 			"sha256": "3d3b684e82682c81adf0238c87ec359aec80788e539e9b15a7204a9e2edda898"
@@ -29,7 +34,7 @@
 		},
 		{
 			"path": "main.ex",
-			"sha256": "1e208b54ba55467e00feeccf2de4a34ac7f2d2a2fcf6efa96400ed5085a271f4"
+			"sha256": "b3744ed987d641d23d7d74707a5422dd1143d01188056b344be7dfa9f57bcbdc"
 		},
 		{
 			"path": "reflaxe/elixir/haxe_float.ex",
@@ -52,5 +57,5 @@
 			"sha256": "37339fd2847bb662b100038c15733d1fafaba24c5f941b88e7973ae0e451efc0"
 		}
 	],
-	"generation": "75d32d67f4660a2a025bac66c4f54a7bdfd86a35a3a9a2c6d69bd38624d14b32"
+	"generation": "63a154537c65f532befd858443692d21379139a82faf748ee2987ef52330f237"
 }

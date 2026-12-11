@@ -171,8 +171,6 @@ class NumericOpBuilder {
 				isFiniteFloatLiteral(raw);
 			case TParenthesis(inner) | TMeta(_, inner):
 				isProvenFiniteNumber(inner, depth + 1);
-			case TCast(inner, null):
-				isProvenFiniteNumber(inner, depth + 1);
 			case TUnop(OpNeg, false, inner):
 				isProvenFiniteNumber(inner, depth + 1);
 			case TIf(_, thenExpr, elseExpr) if (elseExpr != null): isProvenFiniteNumber(thenExpr, depth + 1) && isProvenFiniteNumber(elseExpr, depth + 1);
@@ -200,8 +198,6 @@ class NumericOpBuilder {
 				true;
 			case TParenthesis(inner) | TMeta(_, inner):
 				isProvenSentinelFree(inner, depth + 1);
-			case TCast(inner, null):
-				isProvenSentinelFree(inner, depth + 1);
 			case TIf(_, thenExpr, elseExpr) if (elseExpr != null): isProvenSentinelFree(thenExpr, depth + 1) && isProvenSentinelFree(elseExpr, depth + 1);
 			case TBlock(exprs) if (exprs != null && exprs.length > 0):
 				isProvenSentinelFree(exprs[exprs.length - 1], depth + 1);
@@ -213,7 +209,8 @@ class NumericOpBuilder {
 	static function isFiniteFloatLiteral(raw:Null<String>):Bool {
 		if (raw == null)
 			return false;
-		var parsed = Std.parseFloat(raw);
+		var normalized = StringTools.replace(raw, "_", "");
+		var parsed = Std.parseFloat(normalized);
 		return Math.isFinite(parsed);
 	}
 

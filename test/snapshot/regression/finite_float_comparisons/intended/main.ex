@@ -17,8 +17,8 @@ defmodule Main do
   def int_vs_literal_gte(n) do
     n >= 1.5
   end
-  def literal_neg_order() do
-    true
+  def neg_finite_order(flag) do
+    Reflaxe.Elixir.HaxeFloat.neg((if (flag), do: 1.5, else: 2.5)) < 0
   end
   def branch_finite_order(flag) do
     (if (flag), do: 1, else: 2.5) < 2
@@ -63,6 +63,17 @@ defmodule Main do
   def parsed_float_eq(s) do
     Reflaxe.Elixir.HaxeFloat.eq(Reflaxe.Elixir.HaxeFloat.parse(s), 1.5)
   end
+  def unboxed_enum_cast_eq(a, b) do
+    fa = elem(a, 1)
+    fb = elem(b, 1)
+    Reflaxe.Elixir.HaxeFloat.eq(fa, fb)
+  end
+  def direct_unboxed_enum_cast_eq(a, b) do
+    Reflaxe.Elixir.HaxeFloat.eq(elem(a, 1), elem(b, 1))
+  end
+  def underscore_finite_lt(n) do
+    1000.5 < n
+  end
   def main() do
     _ = int_vs_literal_eq(1)
     _ = int_vs_literal_neq(2)
@@ -70,7 +81,7 @@ defmodule Main do
     _ = int_vs_literal_lte(1)
     _ = int_vs_literal_gt(2)
     _ = int_vs_literal_gte(2)
-    _ = literal_neg_order()
+    _ = neg_finite_order(true)
     _ = branch_finite_order(true)
     _ = nullable_int_eq(nil)
     _ = unknown_float_eq(1.5)
@@ -83,7 +94,10 @@ defmodule Main do
     _ = division_eq(3, 2)
     _ = float_add_lt(0.5, 0.5)
     _ = parsed_float_eq("1.5")
+    _ = unboxed_enum_cast_eq({:box, Reflaxe.Elixir.HaxeFloat.nan()}, {:box, Reflaxe.Elixir.HaxeFloat.nan()})
+    _ = direct_unboxed_enum_cast_eq({:box, Reflaxe.Elixir.HaxeFloat.nan()}, {:box, Reflaxe.Elixir.HaxeFloat.nan()})
+    _ = underscore_finite_lt(1001)
     _order = side_effect_order("init")
-    _count = 19
+    _count = 22
   end
 end

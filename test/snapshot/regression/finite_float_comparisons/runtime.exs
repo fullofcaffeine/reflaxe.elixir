@@ -14,7 +14,8 @@ defmodule FiniteFloatComparisonsRuntimeTest do
     assert Main.int_vs_literal_gt(1) == false
     assert Main.int_vs_literal_gte(2) == true
     assert Main.int_vs_literal_gte(1) == false
-    assert Main.literal_neg_order() == true
+    assert Main.neg_finite_order(true) == true
+    assert Main.neg_finite_order(false) == true
     assert Main.branch_finite_order(true) == true
     assert Main.branch_finite_order(false) == false
     assert Main.nullable_int_eq(nil) == false
@@ -52,5 +53,9 @@ defmodule FiniteFloatComparisonsRuntimeTest do
     assert Main.float_add_lt(nan, 0.5) == false
     assert Main.parsed_float_eq("1.5") == true
     assert Main.parsed_float_eq("not-a-number") == false
+    assert Main.unboxed_enum_cast_eq({:box, nan}, {:box, nan}) == false
+    assert Main.direct_unboxed_enum_cast_eq({:box, nan}, {:box, nan}) == false
+    assert Main.underscore_finite_lt(1001) == true
+    assert Main.underscore_finite_lt(1000) == false
   end
 end

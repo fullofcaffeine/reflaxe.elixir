@@ -1,3 +1,7 @@
+enum FloatBox {
+	Box(v:Float);
+}
+
 class Main {
 	// Proven-finite comparisons: must emit native Elixir ==, !=, <, <=, >, >=.
 	public static function intVsLiteralEq(n:Int):Bool {
@@ -24,8 +28,8 @@ class Main {
 		return n >= 1.5;
 	}
 
-	public static function literalNegOrder():Bool {
-		return -1.5 < 0.0;
+	public static function negFiniteOrder(flag:Bool):Bool {
+		return -(flag ? 1.5 : 2.5) < 0.0;
 	}
 
 	public static function branchFiniteOrder(flag:Bool):Bool {
@@ -89,6 +93,20 @@ class Main {
 		return Std.parseFloat(s) == 1.5;
 	}
 
+	public static function unboxedEnumCastEq(a:FloatBox, b:FloatBox):Bool {
+		var fa:Float = cast a;
+		var fb:Float = cast b;
+		return fa == fb;
+	}
+
+	public static function directUnboxedEnumCastEq(a:FloatBox, b:FloatBox):Bool {
+		return (cast a : Float) == (cast b : Float);
+	}
+
+	public static function underscoreFiniteLt(n:Int):Bool {
+		return 1_000.5 < n;
+	}
+
 	public static function main():Void {
 		// Keep all exported probes reachable under -dce full.
 		var checks:Array<Bool> = [
@@ -98,7 +116,7 @@ class Main {
 			intVsLiteralLte(1),
 			intVsLiteralGt(2),
 			intVsLiteralGte(2),
-			literalNegOrder(),
+			negFiniteOrder(true),
 			branchFiniteOrder(true),
 			nullableIntEq(null),
 			unknownFloatEq(1.5),
@@ -110,7 +128,10 @@ class Main {
 			infinityGt(),
 			divisionEq(3, 2),
 			floatAddLt(0.5, 0.5),
-			parsedFloatEq("1.5")
+			parsedFloatEq("1.5"),
+			unboxedEnumCastEq(Box(Math.NaN), Box(Math.NaN)),
+			directUnboxedEnumCastEq(Box(Math.NaN), Box(Math.NaN)),
+			underscoreFiniteLt(1001)
 		];
 		var _order = sideEffectOrder("init");
 		var _count = checks.length;
