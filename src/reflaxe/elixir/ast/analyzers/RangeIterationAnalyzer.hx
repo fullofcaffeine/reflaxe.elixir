@@ -90,7 +90,7 @@ class RangeIterationAnalyzer extends BaseLoopAnalyzer {
 			return NoMatch(MissingWhileRangeCondition);
 		}
 
-		var increment = findIncrement(body, condPattern.indexVar);
+		var increment = findIncrement(body, condPattern.indexVar, condPattern.indexVarId);
 		if (increment == null) {
 			return NoMatch(MissingLoopIncrement(condPattern.indexVar));
 		}
@@ -108,6 +108,7 @@ class RangeIterationAnalyzer extends BaseLoopAnalyzer {
 
 	function extractWhileCondition(cond:TypedExpr):Null<{
 		indexVar:String,
+		indexVarId:Int,
 		limit:TypedExpr,
 		isInclusive:Bool,
 		type:Type
@@ -121,6 +122,7 @@ class RangeIterationAnalyzer extends BaseLoopAnalyzer {
 			case TBinop(OpLt, {expr: TLocal(v)}, limitExpr):
 				{
 					indexVar: v.name,
+					indexVarId: v.id,
 					limit: limitExpr,
 					isInclusive: false,
 					type: v.t
@@ -128,6 +130,7 @@ class RangeIterationAnalyzer extends BaseLoopAnalyzer {
 			case TBinop(OpLte, {expr: TLocal(v)}, limitExpr):
 				{
 					indexVar: v.name,
+					indexVarId: v.id,
 					limit: limitExpr,
 					isInclusive: true,
 					type: v.t
@@ -138,31 +141,37 @@ class RangeIterationAnalyzer extends BaseLoopAnalyzer {
 	}
 
 	/**
-	 * Find a constant positive increment of `varName` inside `body`
-	 * (`i++`, `++i`, `i += n`, `i = i + n`, or `i = n + i` with `n > 0`).
-	 * Does not descend into nested functions or nested loops.
+	 * Find an unconditional constant positive increment of `varName` (matching
+	 * `varId` when provided to avoid shadowed inner locals) inside `body`:
+	 * `i++`, `++i`, `i += n`, `i = i + n`, or `i = n + i` with `n > 0`.
+	 * Does not descend into nested functions, nested loops, or conditional
+	 * branches (`if`/`switch`/`try`).
 	 */
-	public static function findIncrement(body:TypedExpr, varName:String):Null<{step:Int}> {
+	public static function findIncrement(body:TypedExpr, varName:String, ?varId:Int):Null<{step:Int}> {
+		inline function matchesVar(v:TVar):Bool {
+			return varId != null ? v.id == varId : v.name == varName;
+		}
+
 		function scan(e:TypedExpr):Null<{step:Int}> {
 			if (e == null)
 				return null;
 
 			return switch (e.expr) {
-				case TUnop(OpIncrement, _, {expr: TLocal(v)}) if (v.name == varName):
+				case TUnop(OpIncrement, _, {expr: TLocal(v)}) if (matchesVar(v)):
 					{step: 1};
 
-				case TBinop(OpAssignOp(OpAdd), {expr: TLocal(v)}, {expr: TConst(TInt(n))}) if (v.name == varName && n > 0):
+				case TBinop(OpAssignOp(OpAdd), {expr: TLocal(v)}, {expr: TConst(TInt(n))}) if (matchesVar(v) && n > 0):
 					{step: n};
 
 				case TBinop(OpAssign, {expr: TLocal(v1)}, {expr: TBinop(OpAdd, {expr: TLocal(v2)}, {expr: TConst(TInt(n))})})
-					if (v1.name == varName && v2.name == varName && n > 0):
+					if (matchesVar(v1) && matchesVar(v2) && n > 0):
 					{step: n};
 
 				case TBinop(OpAssign, {expr: TLocal(v1)}, {expr: TBinop(OpAdd, {expr: TConst(TInt(n))}, {expr: TLocal(v2)})})
-					if (v1.name == varName && v2.name == varName && n > 0):
+					if (matchesVar(v1) && matchesVar(v2) && n > 0):
 					{step: n};
 
-				case TFunction(_) | TFor(_, _, _) | TWhile(_, _, _):
+				case TFunction(_) | TFor(_, _, _) | TWhile(_, _, _) | TIf(_, _, _) | TSwitch(_, _, _) | TTry(_, _):
 					null;
 
 				case TBlock(exprs):
@@ -191,37 +200,6 @@ class RangeIterationAnalyzer extends BaseLoopAnalyzer {
 						var found = scan(arg);
 						if (found != null)
 							return found;
-					}
-					null;
-
-				case TIf(cond, thenExpr, elseExpr):
-					var c = scan(cond);
-					if (c != null)
-						return c;
-					var t = scan(thenExpr);
-					if (t != null)
-						return t;
-					elseExpr != null ? scan(elseExpr) : null;
-
-				case TSwitch(target, cases, def):
-					var t = scan(target);
-					if (t != null)
-						return t;
-					for (c in cases) {
-						var ce = scan(c.expr);
-						if (ce != null)
-							return ce;
-					}
-					def != null ? scan(def) : null;
-
-				case TTry(tryExpr, catches):
-					var te = scan(tryExpr);
-					if (te != null)
-						return te;
-					for (c in catches) {
-						var ce = scan(c.expr);
-						if (ce != null)
-							return ce;
 					}
 					null;
 

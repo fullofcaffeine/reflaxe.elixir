@@ -179,6 +179,8 @@ class LoopPlanValidator {
 			return Invalid("RangeForPlan.end must be a concrete non-nil ElixirAST");
 		if (p.step == 0)
 			return Invalid("RangeForPlan.step must be non-zero");
+		if (p.step < 0 && !p.isInclusive)
+			return Invalid("RangeForPlan does not support negative step with exclusive end bound");
 
 		return validateIterationCommon("RangeForPlan", p.element, p.body, p.filters, p.yield, p.effects, p.strategy);
 	}
@@ -235,10 +237,20 @@ class LoopPlanValidator {
 
 		return switch (strategy) {
 			case EnumEach | ForGenerator:
-				Valid;
+				if (filters.length > 0) {
+					Invalid('$label with ${Std.string(strategy)} strategy does not support filters');
+				} else if (yieldInfo != null) {
+					Invalid('$label with ${Std.string(strategy)} strategy does not support yield');
+				} else {
+					Valid;
+				}
 			case EnumMap:
-				if (yieldInfo == null || yieldInfo.expr == null || yieldInfo.expr.def == null) {
+				if (filters.length > 0) {
+					Invalid('$label with EnumMap strategy does not support filters');
+				} else if (yieldInfo == null || yieldInfo.expr == null || yieldInfo.expr.def == null) {
 					Invalid('$label with EnumMap strategy requires a concrete yield expression');
+				} else if (yieldInfo.targetAccumulator != null) {
+					Invalid('$label with EnumMap strategy does not support targetAccumulator');
 				} else {
 					Valid;
 				}
@@ -247,7 +259,14 @@ class LoopPlanValidator {
 					Invalid('$label with Comprehension strategy requires at least one filter');
 				} else if (yieldInfo == null || yieldInfo.expr == null || yieldInfo.expr.def == null) {
 					Invalid('$label with Comprehension strategy requires a concrete yield expression');
+				} else if (yieldInfo.targetAccumulator != null) {
+					Invalid('$label with Comprehension strategy does not support targetAccumulator');
 				} else {
+					for (i in 0...filters.length) {
+						if (filters[i].scope != PreIteration) {
+							return Invalid('$label.filters[$i] with Comprehension strategy only supports PreIteration scope');
+						}
+					}
 					Valid;
 				}
 		};

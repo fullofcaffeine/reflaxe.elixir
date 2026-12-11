@@ -1167,7 +1167,17 @@ class LoopBuilder {
 
 		return switch (plan) {
 			case RangeFor(p):
-				var source = makeAST(ERange(p.start, p.end, false, makeAST(EInteger(p.step))));
+				var inclusiveEnd = if (p.isInclusive) {
+					p.end;
+				} else {
+					switch (p.end.def) {
+						case EInteger(n):
+							makeAST(EInteger(n - 1));
+						case _:
+							makeAST(EBinary(Subtract, p.end, makeAST(EInteger(1))));
+					}
+				};
+				var source = makeAST(ERange(p.start, inclusiveEnd, false, makeAST(EInteger(p.step))));
 				emitIterationPlan(source, p.element, p.body, p.filters, p.yield, p.strategy);
 			case CollectionFor(p):
 				emitIterationPlan(p.collection, p.element, p.body, p.filters, p.yield, p.strategy);
@@ -1230,7 +1240,7 @@ class LoopBuilder {
 
 		var reducerFn = makeAST(EFn([
 			{
-				args: [PWildcard, PVar("acc")],
+				args: [PWildcard, PVar("_acc")],
 				body: reducerBody
 			}
 		]));
@@ -1270,7 +1280,7 @@ class LoopBuilder {
 
 		var reducerFn = makeAST(EFn([
 			{
-				args: [PWildcard, PVar("acc")],
+				args: [PWildcard, PVar("_acc")],
 				body: reducerBody
 			}
 		]));

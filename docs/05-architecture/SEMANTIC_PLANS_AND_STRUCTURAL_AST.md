@@ -481,8 +481,11 @@ accepts only `LoopPlan` (never `TypedExpr` or `buildExpr`), keeping the original
 strictly outside the plan for explicit fallback. `RangeIterationAnalyzer.findIncrement` inspects
 typed increment shapes directly (replacing the legacy `FunctionCall` mismatch) and returns
 `NoMatch(UnknownRangeStart(...))` for standalone `while` loops rather than fabricating `start = 0`.
-Contract coverage lives in `tools/TestLoopIR.hx` (`npm run test:loop-ir`). This remains a
-builder-local plan, not a whole-compiler CFG.
+Contract coverage lives in `tools/TestLoopIR.hx` (`npm run test:loop-ir`). Production `ElixirASTBuilder`
+still dispatches `TFor`/`TWhile` to `LoopBuilder.buildFor` and `LoopBuilder.buildWhileComplete`, while
+`LoopBuilder.buildWhile`, `analyzeLoop`, and `emitFromPlan` remain staged behind that boundary until
+separately approved lowering slices adopt them. This remains a builder-local plan, not a whole-compiler
+CFG.
 
 ## HXX and HEEx
 

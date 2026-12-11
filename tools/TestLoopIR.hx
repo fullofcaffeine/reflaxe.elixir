@@ -241,6 +241,29 @@ class TestLoopIR {
 			}
 		});
 		assertTrue(RangeIterationAnalyzer.findIncrement(nestedClosureBody, "i") == null, "findIncrement ignores increments inside nested closures");
+
+		var conditionalIncBody = extractWhileBody(macro {
+			var i = 0;
+			var flag = true;
+			while (i < 10) {
+				if (flag) {
+					i += 2;
+				}
+			}
+		});
+		assertTrue(RangeIterationAnalyzer.findIncrement(conditionalIncBody, "i") == null, "findIncrement ignores conditional-only increments");
+
+		var shadowedWhile = extractWhileExpr(macro {
+			var i = 0;
+			while (i < 10) {
+				{
+					var i = 0;
+					i++;
+				}
+			}
+		});
+		assertNoMatch(MissingLoopIncrement("i"), LoopBuilder.analyzeLoop(shadowedWhile, dummyBuildExpr),
+			"analyzeWhileLoop ignores shadowed inner local increments via TVar.id");
 	}
 
 	static function testRangeForPlanConstruction():Void {
@@ -353,6 +376,45 @@ class TestLoopIR {
 		};
 		assertNoMatch(UnsupportedAccumulator("sum"), LoopBuilder.analyzeLoop(accFor, dummyBuildExpr),
 			"outer accumulator mutation returns UnsupportedAccumulator");
+
+		// 4b. Outer persistent array mutation (arr.push(i) and arr[0] = 1)
+		var arrPushOuter = Context.typeExpr(macro {
+			var arr:Array<Int> = [];
+			arr.push(1);
+		});
+		var pushCallExpr:TypedExpr = switch (arrPushOuter.expr) {
+			case TBlock([_, callExpr]):
+				callExpr;
+			case _:
+				fail("expected arr.push call");
+				arrPushOuter;
+		};
+		var pushFor:TypedExpr = {
+			expr: TFor(iVar, makeInterval(0, 5), pushCallExpr),
+			pos: Context.currentPos(),
+			t: Context.typeof(macro {})
+		};
+		assertNoMatch(UnsupportedAccumulator("arr"), LoopBuilder.analyzeLoop(pushFor, dummyBuildExpr),
+			"outer arr.push mutation returns UnsupportedAccumulator");
+
+		var arrIndexOuter = Context.typeExpr(macro {
+			var arr:Array<Int> = [0, 0];
+			arr[0] = 1;
+		});
+		var indexAssignExpr:TypedExpr = switch (arrIndexOuter.expr) {
+			case TBlock([_, assignExpr]):
+				assignExpr;
+			case _:
+				fail("expected arr[0] = 1 assignment");
+				arrIndexOuter;
+		};
+		var indexFor:TypedExpr = {
+			expr: TFor(iVar, makeInterval(0, 5), indexAssignExpr),
+			pos: Context.currentPos(),
+			t: Context.typeof(macro {})
+		};
+		assertNoMatch(UnsupportedAccumulator("arr"), LoopBuilder.analyzeLoop(indexFor, dummyBuildExpr),
+			"outer arr[0] = 1 mutation returns UnsupportedAccumulator");
 
 		// 5. While loops: missing condition, missing increment, unknown start, do-while
 		var flagWhile = extractWhileExpr(macro {
@@ -500,6 +562,72 @@ class TestLoopIR {
 			strategy: EnumEach
 		});
 		assertTrue(LoopPlanValidator.validate(accPlan) != Valid, "validator rejects unmodeled accumulator mutation");
+
+		// Negative step with exclusive end bound is rejected
+		var negExclusivePlan:LoopPlan = RangeFor({
+			start: makeAST(EInteger(5)),
+			end: makeAST(EInteger(0)),
+			step: -1,
+			isInclusive: false,
+			element: {varName: "i", pattern: PVar("i")},
+			body: makeAST(EAtom("ok")),
+			filters: [],
+			yield: null,
+			effects: cleanEffects,
+			strategy: EnumEach
+		});
+		assertTrue(LoopPlanValidator.validate(negExclusivePlan) != Valid, "validator rejects negative step with exclusive end");
+
+		// Filters on EnumEach / EnumMap / ForGenerator are rejected (never silently dropped)
+		var eachWithFilters:LoopPlan = RangeFor({
+			start: makeAST(EInteger(0)),
+			end: makeAST(EInteger(5)),
+			step: 1,
+			isInclusive: false,
+			element: {varName: "i", pattern: PVar("i")},
+			body: makeAST(EAtom("ok")),
+			filters: [{condition: makeAST(EAtom("true")), scope: PreIteration}],
+			yield: null,
+			effects: cleanEffects,
+			strategy: EnumEach
+		});
+		assertTrue(LoopPlanValidator.validate(eachWithFilters) != Valid, "validator rejects filters on EnumEach");
+
+		var eachWithYield:LoopPlan = RangeFor({
+			start: makeAST(EInteger(0)),
+			end: makeAST(EInteger(5)),
+			step: 1,
+			isInclusive: false,
+			element: {varName: "i", pattern: PVar("i")},
+			body: makeAST(EAtom("ok")),
+			filters: [],
+			yield: {expr: makeAST(EVar("i")), isConditional: false, targetAccumulator: null},
+			effects: cleanEffects,
+			strategy: EnumEach
+		});
+		assertTrue(LoopPlanValidator.validate(eachWithYield) != Valid, "validator rejects yield on EnumEach");
+
+		var mapWithTargetAcc:LoopPlan = CollectionFor({
+			collection: makeAST(EVar("items")),
+			element: {varName: "x", pattern: PVar("x")},
+			body: makeAST(EAtom("ok")),
+			filters: [],
+			yield: {expr: makeAST(EVar("x")), isConditional: false, targetAccumulator: "acc"},
+			effects: cleanEffects,
+			strategy: EnumMap
+		});
+		assertTrue(LoopPlanValidator.validate(mapWithTargetAcc) != Valid, "validator rejects targetAccumulator on EnumMap");
+
+		var compWithPostFilter:LoopPlan = CollectionFor({
+			collection: makeAST(EVar("items")),
+			element: {varName: "x", pattern: PVar("x")},
+			body: makeAST(EAtom("ok")),
+			filters: [{condition: makeAST(EAtom("true")), scope: PostIteration}],
+			yield: {expr: makeAST(EVar("x")), isConditional: true, targetAccumulator: null},
+			effects: cleanEffects,
+			strategy: Comprehension
+		});
+		assertTrue(LoopPlanValidator.validate(compWithPostFilter) != Valid, "validator rejects PostIteration filter on Comprehension");
 	}
 
 	static function testEmitFromPlanWithoutOriginalExpr():Void {
@@ -511,7 +639,7 @@ class TestLoopIR {
 			hasComplexControl: false
 		};
 
-		// 1. RangeFor + EnumEach
+		// 1. RangeFor + EnumEach (exclusive 0...5 -> Elixir inclusive 0..4//1)
 		var eachAst = LoopBuilder.emitFromPlan(RangeFor({
 			start: makeAST(EInteger(0)),
 			end: makeAST(EInteger(5)),
@@ -525,8 +653,58 @@ class TestLoopIR {
 			strategy: EnumEach
 		}));
 		var eachPrinted = ElixirASTPrinter.print(eachAst);
-		assertTrue(eachPrinted.indexOf("Enum.each(0..5//1") != -1 && eachPrinted.indexOf("IO.inspect(i)") != -1,
-			'RangeFor EnumEach emits directly from plan: $eachPrinted');
+		assertTrue(eachPrinted.indexOf("Enum.each(0..4//1") != -1 && eachPrinted.indexOf("IO.inspect(i)") != -1,
+			'RangeFor EnumEach adjusts exclusive end bound (0...5 -> 0..4//1): $eachPrinted');
+
+		// 1b. Zero-iteration exclusive 0...0 -> 0..-1//1 (empty range in Elixir)
+		var emptyRangeAst = LoopBuilder.emitFromPlan(RangeFor({
+			start: makeAST(EInteger(0)),
+			end: makeAST(EInteger(0)),
+			step: 1,
+			isInclusive: false,
+			element: {varName: "i", pattern: PVar("i")},
+			body: makeAST(EAtom("ok")),
+			filters: [],
+			yield: null,
+			effects: cleanEffects,
+			strategy: EnumEach
+		}));
+		var emptyRangePrinted = ElixirASTPrinter.print(emptyRangeAst);
+		assertTrue(emptyRangePrinted.indexOf("Enum.each(0..-1//1") != -1,
+			'Zero-iteration exclusive range 0...0 emits empty Elixir range 0..-1//1: $emptyRangePrinted');
+
+		// 1c. Inclusive range 0..5 keeps upper bound 5
+		var inclusiveRangeAst = LoopBuilder.emitFromPlan(RangeFor({
+			start: makeAST(EInteger(0)),
+			end: makeAST(EInteger(5)),
+			step: 1,
+			isInclusive: true,
+			element: {varName: "i", pattern: PVar("i")},
+			body: makeAST(EAtom("ok")),
+			filters: [],
+			yield: null,
+			effects: cleanEffects,
+			strategy: EnumEach
+		}));
+		var inclusiveRangePrinted = ElixirASTPrinter.print(inclusiveRangeAst);
+		assertTrue(inclusiveRangePrinted.indexOf("Enum.each(0..5//1") != -1, 'Inclusive range 0..5 preserves upper bound: $inclusiveRangePrinted');
+
+		// 1d. Dynamic exclusive end 0...n -> 0..(n - 1)//1
+		var dynamicRangeAst = LoopBuilder.emitFromPlan(RangeFor({
+			start: makeAST(EInteger(0)),
+			end: makeAST(EVar("n")),
+			step: 1,
+			isInclusive: false,
+			element: {varName: "i", pattern: PVar("i")},
+			body: makeAST(EAtom("ok")),
+			filters: [],
+			yield: null,
+			effects: cleanEffects,
+			strategy: EnumEach
+		}));
+		var dynamicRangePrinted = ElixirASTPrinter.print(dynamicRangeAst);
+		assertTrue(dynamicRangePrinted.indexOf("0..n - 1//1") != -1 || dynamicRangePrinted.indexOf("0..(n - 1)//1") != -1,
+			'Dynamic exclusive range 0...n subtracts 1 from upper bound: $dynamicRangePrinted');
 
 		// 2. CollectionFor + EnumMap
 		var mapAst = LoopBuilder.emitFromPlan(CollectionFor({
@@ -576,8 +754,10 @@ class TestLoopIR {
 			effects: cleanEffects
 		}));
 		var whilePrinted = ElixirASTPrinter.print(whileAst);
-		assertTrue(whilePrinted.indexOf("Enum.reduce_while") != -1 && whilePrinted.indexOf("i < 3") != -1,
-			'While plan emits directly from plan: $whilePrinted');
+		assertTrue(whilePrinted.indexOf("Enum.reduce_while") != -1
+			&& whilePrinted.indexOf("i < 3") != -1
+			&& whilePrinted.indexOf("_acc") != -1,
+			'While plan emits directly from plan with unused _acc binder: $whilePrinted');
 
 		// 5. Invalid plan fails closed at emitFromPlan
 		var threw = false;
@@ -594,7 +774,7 @@ class TestLoopIR {
 				effects: cleanEffects,
 				strategy: EnumEach
 			}));
-		} catch (_:Dynamic) {
+		} catch (_:haxe.Exception) {
 			threw = true;
 		}
 		assertTrue(threw, "emitFromPlan fails closed on unvalidated placeholder plan");

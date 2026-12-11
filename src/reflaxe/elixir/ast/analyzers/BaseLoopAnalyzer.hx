@@ -5,6 +5,7 @@ import haxe.macro.Type;
 import haxe.macro.Expr;
 import reflaxe.elixir.ast.ElixirAST;
 import reflaxe.elixir.ast.loop_ir.LoopIR;
+import reflaxe.elixir.helpers.MutabilityDetector;
 
 /**
  * BaseLoopAnalyzer: Shared foundation for builder-local loop plan analyzers.
@@ -271,151 +272,23 @@ abstract class BaseLoopAnalyzer {
 	}
 
 	/**
-	 * Detect mutations of outer local variables (variables not declared inside
-	 * the loop body and not equal to the loop binder).
+	 * Detect mutations of outer local variables (including array-index writes
+	 * and persistent mutating calls such as `arr.push(x)` / `buf.addByte(x)`)
+	 * by delegating to `MutabilityDetector.detectMutatedVariables`.
 	 */
 	function detectOuterMutation(expr:TypedExpr, loopBinderId:Int):Null<String> {
-		var localIds = new Map<Int, Bool>();
-		localIds.set(loopBinderId, true);
-
-		function collectDeclaredLocals(e:TypedExpr):Void {
-			if (e == null)
-				return;
-			switch (e.expr) {
-				case TVar(v, init):
-					localIds.set(v.id, true);
-					if (init != null)
-						collectDeclaredLocals(init);
-				case TFor(v, iter, body):
-					localIds.set(v.id, true);
-					collectDeclaredLocals(iter);
-					collectDeclaredLocals(body);
-				case TWhile(cond, body, _):
-					collectDeclaredLocals(cond);
-					collectDeclaredLocals(body);
-				case TBlock(exprs):
-					for (child in exprs)
-						collectDeclaredLocals(child);
-				case TIf(cond, thenExpr, elseExpr):
-					collectDeclaredLocals(cond);
-					collectDeclaredLocals(thenExpr);
-					if (elseExpr != null)
-						collectDeclaredLocals(elseExpr);
-				case TSwitch(target, cases, def):
-					collectDeclaredLocals(target);
-					for (c in cases)
-						collectDeclaredLocals(c.expr);
-					if (def != null)
-						collectDeclaredLocals(def);
-				case TTry(tryExpr, catches):
-					collectDeclaredLocals(tryExpr);
-					for (c in catches) {
-						localIds.set(c.v.id, true);
-						collectDeclaredLocals(c.expr);
-					}
-				case TParenthesis(inner) | TMeta(_, inner) | TCast(inner, _):
-					collectDeclaredLocals(inner);
-				case TFunction(_):
-					// Do not treat nested function locals as loop-body locals
-				case _:
+		if (expr == null)
+			return null;
+		var mutated = MutabilityDetector.detectMutatedVariables(expr);
+		var firstVar:Null<TVar> = null;
+		for (varId => tvar in mutated) {
+			if (varId == loopBinderId)
+				continue;
+			if (firstVar == null || varId < firstVar.id) {
+				firstVar = tvar;
 			}
 		}
-
-		function scanMutation(e:TypedExpr):Null<String> {
-			if (e == null)
-				return null;
-			return switch (e.expr) {
-				case TBinop(OpAssign | OpAssignOp(_), {expr: TLocal(v)}, rhs):
-					if (!localIds.exists(v.id)) {
-						v.name;
-					} else {
-						scanMutation(rhs);
-					}
-				case TUnop(OpIncrement | OpDecrement, _, {expr: TLocal(v)}):
-					!localIds.exists(v.id) ? v.name : null;
-				case TFunction(_):
-					null;
-				case TBlock(exprs):
-					for (child in exprs) {
-						var found = scanMutation(child);
-						if (found != null)
-							return found;
-					}
-					null;
-				case TVar(_, init):
-					init != null ? scanMutation(init) : null;
-				case TBinop(_, e1, e2) | TArray(e1, e2):
-					var left = scanMutation(e1);
-					left != null ? left : scanMutation(e2);
-				case TUnop(_, _, inner) | TField(inner, _) | TParenthesis(inner) | TMeta(_, inner) | TCast(inner, _) | TThrow(inner):
-					scanMutation(inner);
-				case TCall(target, args):
-					var t = scanMutation(target);
-					if (t != null)
-						return t;
-					for (arg in args) {
-						var found = scanMutation(arg);
-						if (found != null)
-							return found;
-					}
-					null;
-				case TIf(cond, thenExpr, elseExpr):
-					var c = scanMutation(cond);
-					if (c != null)
-						return c;
-					var t = scanMutation(thenExpr);
-					if (t != null)
-						return t;
-					elseExpr != null ? scanMutation(elseExpr) : null;
-				case TWhile(cond, body, _):
-					var c = scanMutation(cond);
-					c != null ? c : scanMutation(body);
-				case TFor(_, iter, body):
-					var it = scanMutation(iter);
-					it != null ? it : scanMutation(body);
-				case TSwitch(target, cases, def):
-					var t = scanMutation(target);
-					if (t != null)
-						return t;
-					for (c in cases) {
-						var ce = scanMutation(c.expr);
-						if (ce != null)
-							return ce;
-					}
-					def != null ? scanMutation(def) : null;
-				case TTry(tryExpr, catches):
-					var te = scanMutation(tryExpr);
-					if (te != null)
-						return te;
-					for (c in catches) {
-						var ce = scanMutation(c.expr);
-						if (ce != null)
-							return ce;
-					}
-					null;
-				case TReturn(ret):
-					ret != null ? scanMutation(ret) : null;
-				case TArrayDecl(values):
-					for (v in values) {
-						var found = scanMutation(v);
-						if (found != null)
-							return found;
-					}
-					null;
-				case TObjectDecl(fields):
-					for (f in fields) {
-						var found = scanMutation(f.expr);
-						if (found != null)
-							return found;
-					}
-					null;
-				case _:
-					null;
-			};
-		}
-
-		collectDeclaredLocals(expr);
-		return scanMutation(expr);
+		return firstVar != null ? firstVar.name : null;
 	}
 
 	/**
@@ -471,37 +344,65 @@ abstract class BaseLoopAnalyzer {
 	}
 
 	/**
-	 * Check if expression has side effects.
+	 * Check if expression has side effects (excluding bodies of nested closures).
 	 */
 	function hasSideEffects(expr:TypedExpr):Bool {
 		if (expr == null)
 			return false;
 		return switch (expr.expr) {
-			case TCall(e, _):
-				switch (e.expr) {
+			case TFunction(_):
+				false;
+			case TThrow(_):
+				true;
+			case TCall(e, args):
+				var callEffect = switch (e.expr) {
 					case TField(_, FStatic(_, cf)): var name = cf.get()
 							.name; name == "trace" || name == "print" || name == "println" || name == "push" || name == "add" || name == "remove";
 					case _:
 						true;
-				}
+				};
+				if (callEffect || hasSideEffects(e))
+					return true;
+				for (arg in args)
+					if (hasSideEffects(arg))
+						return true;
+				false;
 			case TBinop(OpAssign | OpAssignOp(_), _, _):
 				true;
 			case TUnop(OpIncrement | OpDecrement, _, _):
 				true;
-			case _:
-				for (child in findAll(expr, FunctionCall)) {
+			case TBlock(exprs):
+				for (child in exprs)
 					if (hasSideEffects(child))
 						return true;
-				}
-				for (child in findAll(expr, BinaryOp(OpAssign))) {
+				false;
+			case TVar(_, init): init != null && hasSideEffects(init);
+			case TBinop(_, e1, e2) | TArray(e1, e2): hasSideEffects(e1) || hasSideEffects(e2);
+			case TUnop(_, _, inner) | TField(inner, _) | TParenthesis(inner) | TMeta(_, inner) | TCast(inner, _):
+				hasSideEffects(inner);
+			case TIf(cond, thenExpr, elseExpr): hasSideEffects(cond) || hasSideEffects(thenExpr) || (elseExpr != null && hasSideEffects(elseExpr));
+			case TWhile(cond, body, _): hasSideEffects(cond) || hasSideEffects(body);
+			case TFor(_, iter, body): hasSideEffects(iter) || hasSideEffects(body);
+			case TSwitch(target, cases, def): if (hasSideEffects(target)) return true; for (c in cases) if (hasSideEffects(c.expr)) return true; def != null && hasSideEffects(def);
+			case TTry(tryExpr, catches):
+				if (hasSideEffects(tryExpr))
 					return true;
-				}
-				for (child in findAll(expr, UnaryOp(OpIncrement))) {
-					return true;
-				}
-				for (child in findAll(expr, UnaryOp(OpDecrement))) {
-					return true;
-				}
+				for (c in catches)
+					if (hasSideEffects(c.expr))
+						return true;
+				false;
+			case TReturn(ret): ret != null && hasSideEffects(ret);
+			case TArrayDecl(values):
+				for (v in values)
+					if (hasSideEffects(v))
+						return true;
+				false;
+			case TObjectDecl(fields):
+				for (f in fields)
+					if (hasSideEffects(f.expr))
+						return true;
+				false;
+			case _:
 				false;
 		};
 	}
