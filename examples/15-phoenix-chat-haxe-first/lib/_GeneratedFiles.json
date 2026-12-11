@@ -52,7 +52,7 @@
 	"ownedFiles": [
 		{
 			"path": "e_reg.ex",
-			"sha256": "19cbcaaa8f692b0841400889cbf09841ac3c8b3d54014c5fbb29ea4806fd1205"
+			"sha256": "c9cccd6a034e5ae4d17a6376fb264e2f0eb1a3b1026ca7034322d05934c2b0e0"
 		},
 		{
 			"path": "ecto/changeset_action.ex",
@@ -227,5 +227,5 @@
 			"sha256": "e7acdd2dd82ac10e83c993f8cd6be926dc8a5d627c368ad0eaa0e4a608929138"
 		}
 	],
-	"generation": "a37e440a73bd3759e8520917e9396c7aee5f15d2b9adc4249ea920ab98ad6238"
+	"generation": "194abfe139aad321a0800ea6723fbff00883f9bb7027fac8b492af662c699f0f"
 }

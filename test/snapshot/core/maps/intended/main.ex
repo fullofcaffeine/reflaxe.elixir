@@ -3,7 +3,7 @@ defmodule Main do
     map = %{}
     map = map |> Map.put("one", 1) |> Map.put("two", 2) |> Map.put("three", 3)
     map_remove_key_node_0 = "two"
-    {map, _reflaxe_receiver_value_0} = {Map.delete(map, map_remove_key_node_0), Map.has_key?(map, map_remove_key_node_0)}
+    {map, _} = {Map.delete(map, map_remove_key_node_0), Map.has_key?(map, map_remove_key_node_0)}
     Enum.reduce_while(Map.keys(map), :ok, fn _key, acc ->
       try do
         {:cont, acc}

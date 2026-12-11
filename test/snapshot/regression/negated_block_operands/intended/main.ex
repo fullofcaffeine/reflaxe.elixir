@@ -12,8 +12,11 @@ defmodule Main do
     value
   end
   defp rejects(value) do
-    StringTools.haxe_length(value) != 3 or not (reflaxe_dispatch_receiver_node_0 = EReg.new("^[a-z]+$", "")
-    apply(Map.get(reflaxe_dispatch_receiver_node_0, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_0, :__struct__), :match, [reflaxe_dispatch_receiver_node_0, value]))
+    StringTools.haxe_length(value) != 3 or (fn ->
+      reflaxe_dispatch_receiver_node_0 = EReg.new("^[a-z]+$", "")
+      {_, reflaxe_receiver_value_0} = apply(Map.get(reflaxe_dispatch_receiver_node_0, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_0, :__struct__), :match, [reflaxe_dispatch_receiver_node_0, value])
+      not reflaxe_receiver_value_0
+    end).()
   end
   defp fail() do
     IO.puts("throw:argument")
@@ -23,30 +26,47 @@ defmodule Main do
     if (rejects("abc") or not rejects("a!c") or not rejects("abcd")) do
       raise Reflaxe.Elixir.HaxeThrow, [value: "validation changed"]
     end
-    v = left("or-skip", true) or not (reflaxe_dispatch_receiver_node_1 = receiver("unexpected")
-    apply(Map.get(reflaxe_dispatch_receiver_node_1, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_1, :__struct__), :match, [reflaxe_dispatch_receiver_node_1, argument("unexpected", "abc")]))
+    v = left("or-skip", true) or (fn ->
+      reflaxe_dispatch_receiver_node_1 = receiver("unexpected")
+      {_, reflaxe_receiver_value_1} = apply(Map.get(reflaxe_dispatch_receiver_node_1, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_1, :__struct__), :match, [reflaxe_dispatch_receiver_node_1, argument("unexpected", "abc")])
+      not reflaxe_receiver_value_1
+    end).()
     IO.puts(v)
-    v = left("or-run", false) or not (reflaxe_dispatch_receiver_node_2 = receiver("or-run")
-    apply(Map.get(reflaxe_dispatch_receiver_node_2, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_2, :__struct__), :match, [reflaxe_dispatch_receiver_node_2, argument("or-run", "a!c")]))
+    v = left("or-run", false) or (fn ->
+      reflaxe_dispatch_receiver_node_2 = receiver("or-run")
+      {_, reflaxe_receiver_value_2} = apply(Map.get(reflaxe_dispatch_receiver_node_2, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_2, :__struct__), :match, [reflaxe_dispatch_receiver_node_2, argument("or-run", "a!c")])
+      not reflaxe_receiver_value_2
+    end).()
     IO.puts(v)
-    v = left("and-skip", false) and not (reflaxe_dispatch_receiver_node_3 = receiver("unexpected")
-    apply(Map.get(reflaxe_dispatch_receiver_node_3, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_3, :__struct__), :match, [reflaxe_dispatch_receiver_node_3, argument("unexpected", "abc")]))
+    v = left("and-skip", false) and (fn ->
+      reflaxe_dispatch_receiver_node_3 = receiver("unexpected")
+      {_, reflaxe_receiver_value_3} = apply(Map.get(reflaxe_dispatch_receiver_node_3, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_3, :__struct__), :match, [reflaxe_dispatch_receiver_node_3, argument("unexpected", "abc")])
+      not reflaxe_receiver_value_3
+    end).()
     IO.puts(v)
-    v = left("and-run", true) and not (reflaxe_dispatch_receiver_node_4 = receiver("and-run")
-    apply(Map.get(reflaxe_dispatch_receiver_node_4, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_4, :__struct__), :match, [reflaxe_dispatch_receiver_node_4, argument("and-run", "abc")]))
+    v = left("and-run", true) and (fn ->
+      reflaxe_dispatch_receiver_node_4 = receiver("and-run")
+      {_, reflaxe_receiver_value_4} = apply(Map.get(reflaxe_dispatch_receiver_node_4, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_4, :__struct__), :match, [reflaxe_dispatch_receiver_node_4, argument("and-run", "abc")])
+      not reflaxe_receiver_value_4
+    end).()
     IO.puts(v)
-    v = not (reflaxe_dispatch_receiver_node_5 = receiver("standalone")
-    apply(Map.get(reflaxe_dispatch_receiver_node_5, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_5, :__struct__), :match, [reflaxe_dispatch_receiver_node_5, argument("standalone", "a!c")]))
+    reflaxe_dispatch_receiver_node_5 = receiver("standalone")
+    {_, reflaxe_receiver_value_5} = apply(Map.get(reflaxe_dispatch_receiver_node_5, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_5, :__struct__), :match, [reflaxe_dispatch_receiver_node_5, argument("standalone", "a!c")])
+    v = not reflaxe_receiver_value_5
     IO.puts(v)
     reflaxe_dispatch_receiver_node_6 = receiver("double")
-    v = apply(Map.get(reflaxe_dispatch_receiver_node_6, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_6, :__struct__), :match, [reflaxe_dispatch_receiver_node_6, argument("double", "abc")])
+    {_, reflaxe_receiver_value_6} = apply(Map.get(reflaxe_dispatch_receiver_node_6, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_6, :__struct__), :match, [reflaxe_dispatch_receiver_node_6, argument("double", "abc")])
+    v = reflaxe_receiver_value_6
     IO.puts(v)
     v = -(IO.puts("numeric:block")
     7)
     IO.puts(v)
     try do
-      v = left("throw", false) or not (reflaxe_dispatch_receiver_node_7 = receiver("throw")
-    apply(Map.get(reflaxe_dispatch_receiver_node_7, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_7, :__struct__), :match, [reflaxe_dispatch_receiver_node_7, fail()]))
+      v = left("throw", false) or (fn ->
+      reflaxe_dispatch_receiver_node_7 = receiver("throw")
+      {_, reflaxe_receiver_value_7} = apply(Map.get(reflaxe_dispatch_receiver_node_7, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_7, :__struct__), :match, [reflaxe_dispatch_receiver_node_7, fail()])
+      not reflaxe_receiver_value_7
+    end).()
       IO.puts(v)
       raise Reflaxe.Elixir.HaxeThrow, [value: "unreachable"]
     rescue

@@ -24,8 +24,9 @@ defmodule SysTools do
     if (argument == "") do
       "''"
     else
-      if (not (reflaxe_dispatch_receiver_node_0 = EReg.new("[^a-zA-Z0-9_@%+=:,./-]", "")
-      apply(Map.get(reflaxe_dispatch_receiver_node_0, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_0, :__struct__), :match, [reflaxe_dispatch_receiver_node_0, argument]))) do
+      reflaxe_dispatch_receiver_node_0 = EReg.new("[^a-zA-Z0-9_@%+=:,./-]", "")
+      {_, reflaxe_receiver_value_0} = apply(Map.get(reflaxe_dispatch_receiver_node_0, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_0, :__struct__), :match, [reflaxe_dispatch_receiver_node_0, argument])
+      if (not reflaxe_receiver_value_0) do
         argument
       else
         "'#{StringTools.replace(argument, "'", "'\"'\"'")}'"
@@ -33,8 +34,9 @@ defmodule SysTools do
     end
   end
   def quote_win_arg(argument, escape_meta_characters) do
-    argument = if (not (reflaxe_dispatch_receiver_node_1 = EReg.new("^(/)?[^ \t/\\\\\"]+$", "")
-    apply(Map.get(reflaxe_dispatch_receiver_node_1, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_1, :__struct__), :match, [reflaxe_dispatch_receiver_node_1, argument]))) do
+    reflaxe_dispatch_receiver_node_1 = EReg.new("^(/)?[^ \t/\\\\\"]+$", "")
+    {_, reflaxe_receiver_value_1} = apply(Map.get(reflaxe_dispatch_receiver_node_1, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_1, :__struct__), :match, [reflaxe_dispatch_receiver_node_1, argument])
+    argument = if (not reflaxe_receiver_value_1) do
       result = StringBuf.new()
       needquote = StringTools.haxe_index_of(argument, " ", 0) != -1 or StringTools.haxe_index_of(argument, "\t", 0) != -1 or argument == "" or StringTools.haxe_index_of(argument, "/", 0) > 0
       result = if (needquote) do

@@ -44,18 +44,20 @@ defmodule Main do
   def regex_operations() do
     text = "The year is 2024 and the time is 15:30"
     digit_regex = EReg.new("\\d+", "")
-    if (apply(Map.get(digit_regex, :__reflaxe_class__) || Map.get(digit_regex, :__struct__), :match, [digit_regex, text])), do: nil
+    {_digit_regex, reflaxe_receiver_value_0} = apply(Map.get(digit_regex, :__reflaxe_class__) || Map.get(digit_regex, :__struct__), :match, [digit_regex, text])
+    if (reflaxe_receiver_value_0), do: nil
     all_numbers = EReg.new("\\d+", "g")
     numbers = []
     temp = text
-    {_numbers, _temp} = Enum.reduce_while(Stream.iterate(0, fn n -> n + 1 end), {numbers, temp}, fn _, {acc_numbers, acc_temp} ->
+    {_all_numbers, _numbers, _temp} = Enum.reduce_while(Stream.iterate(0, fn n -> n + 1 end), {all_numbers, numbers, temp}, fn _, {acc_all_numbers, acc_numbers, acc_temp} ->
       try do
-        if (apply(Map.get(all_numbers, :__reflaxe_class__) || Map.get(all_numbers, :__struct__), :match, [all_numbers, acc_temp])) do
-          acc_numbers = [apply(Map.get(all_numbers, :__reflaxe_class__) || Map.get(all_numbers, :__struct__), :matched, [all_numbers, 0]) | acc_numbers]
-          acc_temp = apply(Map.get(all_numbers, :__reflaxe_class__) || Map.get(all_numbers, :__struct__), :matched_right, [all_numbers])
-          {:cont, {acc_numbers, acc_temp}}
+        {acc_all_numbers, reflaxe_receiver_value_1} = apply(Map.get(acc_all_numbers, :__reflaxe_class__) || Map.get(acc_all_numbers, :__struct__), :match, [acc_all_numbers, acc_temp])
+        if (reflaxe_receiver_value_1) do
+          acc_numbers = [apply(Map.get(acc_all_numbers, :__reflaxe_class__) || Map.get(acc_all_numbers, :__struct__), :matched, [acc_all_numbers, 0]) | acc_numbers]
+          acc_temp = apply(Map.get(acc_all_numbers, :__reflaxe_class__) || Map.get(acc_all_numbers, :__struct__), :matched_right, [acc_all_numbers])
+          {:cont, {acc_all_numbers, acc_numbers, acc_temp}}
         else
-          {:halt, {Enum.reverse(acc_numbers), acc_temp}}
+          {:halt, {acc_all_numbers, Enum.reverse(acc_numbers), acc_temp}}
         end
       catch
         :throw, {:break, break_state} ->
@@ -63,9 +65,9 @@ defmodule Main do
         :throw, {:continue, continue_state} ->
           {:cont, continue_state}
         :throw, :break ->
-          {:halt, {Enum.reverse(acc_numbers), acc_temp}}
+          {:halt, {acc_all_numbers, Enum.reverse(acc_numbers), acc_temp}}
         :throw, :continue ->
-          {:cont, {acc_numbers, acc_temp}}
+          {:cont, {acc_all_numbers, acc_numbers, acc_temp}}
       end
     end)
     reflaxe_dispatch_receiver_node_0 = EReg.new("\\d+", "")

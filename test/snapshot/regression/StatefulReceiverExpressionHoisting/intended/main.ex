@@ -92,7 +92,7 @@ defmodule Main do
             end)
         end)
     end)
-    {map, _reflaxe_receiver_value_0} = (case {map, "bar"} do
+    {map, _} = (case {map, "bar"} do
       {reflect_obj, reflect_field} ->
         (case Map.has_key?(reflect_obj, reflect_field) do
           true -> {Map.delete(reflect_obj, reflect_field), true}
@@ -130,7 +130,7 @@ defmodule Main do
             end)
         end)
     end)
-    {map, _reflaxe_receiver_value_1} = (case {map, "bar"} do
+    {map, _} = (case {map, "bar"} do
       {reflect_obj, reflect_field} ->
         (case Map.has_key?(reflect_obj, reflect_field) do
           true -> {Map.delete(reflect_obj, reflect_field), true}

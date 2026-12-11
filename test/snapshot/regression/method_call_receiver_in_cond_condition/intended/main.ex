@@ -26,12 +26,12 @@ defmodule Main do
   def guard_with_new_regex(value) do
     (case value do
       {:number_value, canonical} ->
-        cond do
-          (fn ->
-            reflaxe_dispatch_receiver_node_0 = EReg.new("^[1-9][0-9]{0,8}$", "")
-            apply(Map.get(reflaxe_dispatch_receiver_node_0, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_0, :__struct__), :match, [reflaxe_dispatch_receiver_node_0, canonical])
-          end).() -> Reflaxe.Elixir.HaxeInt.parse(canonical)
-          true -> -1
+        reflaxe_dispatch_receiver_node_0 = EReg.new("^[1-9][0-9]{0,8}$", "")
+        {_, reflaxe_receiver_value_0} = apply(Map.get(reflaxe_dispatch_receiver_node_0, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_0, :__struct__), :match, [reflaxe_dispatch_receiver_node_0, canonical])
+        if (reflaxe_receiver_value_0) do
+          Reflaxe.Elixir.HaxeInt.parse(canonical)
+        else
+          -1
         end
       _ -> -1
     end)
@@ -39,12 +39,13 @@ defmodule Main do
   def guard_with_static_regex(value) do
     (case value do
       {:number_value, canonical} ->
-        cond do
-          (fn ->
-            reflaxe_dispatch_receiver_node_1 = Main.whole_number()
-            apply(Map.get(reflaxe_dispatch_receiver_node_1, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_1, :__struct__), :match, [reflaxe_dispatch_receiver_node_1, canonical])
-          end).() -> Reflaxe.Elixir.HaxeInt.parse(canonical)
-          true -> -1
+        reflaxe_dispatch_receiver_node_1 = Main.whole_number()
+        {reflaxe_static_updated_node_2, reflaxe_static_value_node_2} = apply(Map.get(reflaxe_dispatch_receiver_node_1, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_1, :__struct__), :match, [reflaxe_dispatch_receiver_node_1, canonical])
+        Main.whole_number(reflaxe_static_updated_node_2)
+        if (reflaxe_static_value_node_2) do
+          Reflaxe.Elixir.HaxeInt.parse(canonical)
+        else
+          -1
         end
       _ -> -1
     end)
@@ -52,12 +53,12 @@ defmodule Main do
   def condition_with_new_regex(value) do
     (case value do
       {:number_value, canonical} ->
-        cond do
-          (fn ->
-            reflaxe_dispatch_receiver_node_2 = EReg.new("^[1-9][0-9]{0,8}$", "")
-            apply(Map.get(reflaxe_dispatch_receiver_node_2, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_2, :__struct__), :match, [reflaxe_dispatch_receiver_node_2, canonical])
-          end).() -> Reflaxe.Elixir.HaxeInt.parse(canonical)
-          true -> -1
+        reflaxe_dispatch_receiver_node_3 = EReg.new("^[1-9][0-9]{0,8}$", "")
+        {_, reflaxe_receiver_value_1} = apply(Map.get(reflaxe_dispatch_receiver_node_3, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_3, :__struct__), :match, [reflaxe_dispatch_receiver_node_3, canonical])
+        if (reflaxe_receiver_value_1) do
+          Reflaxe.Elixir.HaxeInt.parse(canonical)
+        else
+          -1
         end
       _ -> -2
     end)
