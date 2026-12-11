@@ -46,13 +46,13 @@ defmodule Main do
   end
   def main() do
     reflaxe_dispatch_receiver_node_0 = buffer()
-    _ = apply(Map.get(reflaxe_dispatch_receiver_node_0, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_0, :__struct__), :add, [reflaxe_dispatch_receiver_node_0, text()])
+    apply(Map.get(reflaxe_dispatch_receiver_node_0, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_0, :__struct__), :add, [reflaxe_dispatch_receiver_node_0, text()])
     assert_true(Main.events() == "BA", "Evaluate receiver once before argument")
     reflaxe_dispatch_receiver_node_1 = values()
-    {_reflaxe_dispatch_receiver_node_1, reflaxe_receiver_value_0} = apply(Map.get(reflaxe_dispatch_receiver_node_1, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_1, :__struct__), :pop, [reflaxe_dispatch_receiver_node_1])
+    {_, reflaxe_receiver_value_0} = apply(Map.get(reflaxe_dispatch_receiver_node_1, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_1, :__struct__), :pop, [reflaxe_dispatch_receiver_node_1])
     assert_true(reflaxe_receiver_value_0 == 7, "Preserve the companion return value")
     reflaxe_dispatch_receiver_node_2 = values()
-    {_reflaxe_dispatch_receiver_node_2, reflaxe_receiver_value_1} = apply(Map.get(reflaxe_dispatch_receiver_node_2, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_2, :__struct__), :remove, [reflaxe_dispatch_receiver_node_2, item()])
+    {_, reflaxe_receiver_value_1} = apply(Map.get(reflaxe_dispatch_receiver_node_2, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_2, :__struct__), :remove, [reflaxe_dispatch_receiver_node_2, item()])
     assert_true(reflaxe_receiver_value_1, "Preserve boolean companion result")
     assert_true(Main.events() == "BALLI", "Companion calls must retain receiver and argument order")
     local_buffer = StringBuf.new()

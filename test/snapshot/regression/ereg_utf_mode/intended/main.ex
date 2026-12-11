@@ -1,7 +1,8 @@
 defmodule Main do
   def found(text, pattern, options) do
     matcher = EReg.new(pattern, options)
-    if (not apply(Map.get(matcher, :__reflaxe_class__) || Map.get(matcher, :__struct__), :match, [matcher, text])) do
+    {matcher, reflaxe_receiver_value_0} = apply(Map.get(matcher, :__reflaxe_class__) || Map.get(matcher, :__struct__), :match, [matcher, text])
+    if (not reflaxe_receiver_value_0) do
       "none"
     else
       at = apply(Map.get(matcher, :__reflaxe_class__) || Map.get(matcher, :__struct__), :matched_pos, [matcher])
@@ -35,10 +36,10 @@ defmodule Main do
     {out, _g_offset} = Enum.reduce_while(Stream.iterate(0, fn n -> n + 1 end), {out, g_offset}, fn _, {acc_out, acc__g_offset} ->
       try do
         if (StringTools.haxe_char_at(g_s, acc__g_offset) != "") do
-          reflaxe_call_value_1 = g_s
-          reflaxe_receiver_value_0 = acc__g_offset
+          reflaxe_call_value_2 = g_s
+          reflaxe_receiver_value_1 = acc__g_offset
           acc__g_offset = acc__g_offset + 1
-          code = StringTools.fast_code_at(reflaxe_call_value_1, reflaxe_receiver_value_0)
+          code = StringTools.fast_code_at(reflaxe_call_value_2, reflaxe_receiver_value_1)
           acc_out = if (code < 32 or code > 126 or code == 92) do
             apply(Map.get(acc_out, :__reflaxe_class__) || Map.get(acc_out, :__struct__), :add, [acc_out, "\\u{" <> StringTools.hex(code, nil) <> "}"])
           else

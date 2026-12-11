@@ -7,7 +7,7 @@ defmodule JsonPrinter do
   end
   def write_array(struct, arr) do
     reflaxe_dispatch_receiver_node_0 = struct.buffer
-    _ = apply(Map.get(reflaxe_dispatch_receiver_node_0, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_0, :__struct__), :add, [reflaxe_dispatch_receiver_node_0, "["])
+    apply(Map.get(reflaxe_dispatch_receiver_node_0, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_0, :__struct__), :add, [reflaxe_dispatch_receiver_node_0, "["])
     items = ""
     _g = 0
     arr_length = length(arr)
@@ -16,13 +16,13 @@ defmodule JsonPrinter do
       items_acc <> write_value(struct, Enum.at(arr, i))
     end)
     reflaxe_dispatch_receiver_node_1 = struct.buffer
-    _ = apply(Map.get(reflaxe_dispatch_receiver_node_1, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_1, :__struct__), :add, [reflaxe_dispatch_receiver_node_1, items])
+    apply(Map.get(reflaxe_dispatch_receiver_node_1, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_1, :__struct__), :add, [reflaxe_dispatch_receiver_node_1, items])
     reflaxe_dispatch_receiver_node_2 = struct.buffer
-    _ = apply(Map.get(reflaxe_dispatch_receiver_node_2, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_2, :__struct__), :add, [reflaxe_dispatch_receiver_node_2, "]"])
+    apply(Map.get(reflaxe_dispatch_receiver_node_2, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_2, :__struct__), :add, [reflaxe_dispatch_receiver_node_2, "]"])
   end
   def write_object(struct, obj) do
     reflaxe_dispatch_receiver_node_3 = struct.buffer
-    _ = apply(Map.get(reflaxe_dispatch_receiver_node_3, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_3, :__struct__), :add, [reflaxe_dispatch_receiver_node_3, "{"])
+    apply(Map.get(reflaxe_dispatch_receiver_node_3, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_3, :__struct__), :add, [reflaxe_dispatch_receiver_node_3, "{"])
     fields = Reflect.fields(obj)
     result = ""
     _g = 0
@@ -50,9 +50,9 @@ defmodule JsonPrinter do
       result_acc <> "\"" <> field <> "\": " <> write_value(struct, value)
     end)
     reflaxe_dispatch_receiver_node_4 = struct.buffer
-    _ = apply(Map.get(reflaxe_dispatch_receiver_node_4, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_4, :__struct__), :add, [reflaxe_dispatch_receiver_node_4, result])
+    apply(Map.get(reflaxe_dispatch_receiver_node_4, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_4, :__struct__), :add, [reflaxe_dispatch_receiver_node_4, result])
     reflaxe_dispatch_receiver_node_5 = struct.buffer
-    _ = apply(Map.get(reflaxe_dispatch_receiver_node_5, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_5, :__struct__), :add, [reflaxe_dispatch_receiver_node_5, "}"])
+    apply(Map.get(reflaxe_dispatch_receiver_node_5, :__reflaxe_class__) || Map.get(reflaxe_dispatch_receiver_node_5, :__struct__), :add, [reflaxe_dispatch_receiver_node_5, "}"])
   end
   defp write_value(struct, v) do
     if (Reflaxe.Elixir.HaxeFloat.eq(v, nil)) do

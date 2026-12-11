@@ -19,7 +19,7 @@ defmodule Main do
     _has_name = Map.has_key?(map, "name")
     _has_missing = Map.has_key?(map, "missing")
     map_remove_key_node_0 = "job"
-    {map, _reflaxe_receiver_value_0} = {Map.delete(map, map_remove_key_node_0), Map.has_key?(map, map_remove_key_node_0)}
+    {map, _} = {Map.delete(map, map_remove_key_node_0), Map.has_key?(map, map_remove_key_node_0)}
     _job_after_remove = Map.get(map, "job")
     map = %{}
     _value_after_clear = Map.get(map, "name")

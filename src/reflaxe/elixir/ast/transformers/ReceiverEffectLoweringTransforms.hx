@@ -792,34 +792,78 @@ class ReceiverEffectLoweringTransforms {
 				};
 				{prelude: prelude, value: finalValue};
 			case UpdatedReceiverAndValue:
-				if (effectiveUse == Discarded
-					&& shouldWriteBack
-					&& effect.receiver.varId == -1
-					&& effect.valueProjection == CompanionValue) {
-					switch (operationValue.def) {
-						case ETuple(items) if (items.length == 2):
-							// Local postfix mutations such as `score++` produce `{updated, old}` so
-							// expression contexts can use the old value. In statement position the old
-							// value is unused, and matching `{score, old}` inside an `if` branch makes
-							// Elixir warn about a shadowing pattern. Assign only the updated binding so
-							// later control-flow passes can hoist the state change correctly.
-							// Preserve the per-module temp slot sequence from the pre-consolidation
-							// lowerer so the single-owner migration stays byte-identical on existing
-							// modules while remaining request-local and collision-aware.
-							state.nextTempId++;
-							prelude.push(makeASTWithMeta(EMatch(PVar(effect.receiver.name), items[0]), preludeMeta, source.pos));
-							return {prelude: prelude, value: makeAST(ENil)};
-						default:
+				if (effectiveUse == Discarded) {
+					if (!shouldWriteBack) {
+						return {prelude: prelude, value: discardedNonWritebackValue(operationValue, preludeMeta, source.pos)};
 					}
+					if (effect.receiver.varId == -1 && effect.valueProjection == CompanionValue) {
+						switch (operationValue.def) {
+							case ETuple(items) if (items.length == 2):
+								// Local postfix mutations such as `score++` produce `{updated, old}` so
+								// expression contexts can use the old value. In statement position the old
+								// value is unused, and matching `{score, old}` inside an `if` branch makes
+								// Elixir warn about a shadowing pattern. Assign only the updated binding so
+								// later control-flow passes can hoist the state change correctly.
+								// When `items[1]` is a prelude-bound companion temp (such as a `this.field`
+								// UpdatedReceiverAndValue call in statement position), wildcard its prelude
+								// binder so `--warnings-as-errors` never sees an unused variable.
+								switch (items[1] != null ? items[1].def : null) {
+									case EVar(companionVarName) if (prelude.length > 0):
+										var wildcarded = false;
+										var boundInPrelude = false;
+										var idx = prelude.length - 1;
+										while (idx >= 0) {
+											var stmt = prelude[idx];
+											switch (stmt != null ? stmt.def : null) {
+												case EMatch(PTuple(pats), rhs) if (pats != null && pats.length == 2):
+													switch (pats[1]) {
+														case PVar(boundName) if (boundName == companionVarName):
+															prelude[idx] = makeASTWithMeta(EMatch(PTuple([pats[0], PWildcard]), rhs), stmt.metadata, stmt.pos);
+															wildcarded = true;
+															break;
+														default:
+													}
+												case EMatch(PVar(boundName), _) if (boundName == companionVarName):
+													boundInPrelude = true;
+													break;
+												default:
+											}
+											idx--;
+										}
+										if (!wildcarded && boundInPrelude) {
+											prelude.push(makeASTWithMeta(EMatch(PWildcard, items[1]), preludeMeta, source.pos));
+										}
+									default:
+								}
+								// Preserve the per-module temp slot sequence from the pre-consolidation
+								// lowerer so the single-owner migration stays byte-identical on existing
+								// modules while remaining request-local and collision-aware.
+								state.nextTempId++;
+								prelude.push(makeASTWithMeta(EMatch(PVar(effect.receiver.name), items[0]), preludeMeta, source.pos));
+								return {prelude: prelude, value: makeAST(ENil)};
+							default:
+						}
+					}
+					prelude.push(makeASTWithMeta(EMatch(PTuple([PVar(effect.receiver.name), PWildcard]), operationValue), preludeMeta, source.pos));
+					return {prelude: prelude, value: makeAST(ENil)};
 				}
-				var pairTemps = allocateReceiverPairTemps(state, shouldWriteBack, effect.receiver.name);
-				var updatedName = pairTemps.updatedName;
-				var companionName = pairTemps.companionName;
-				prelude.push(makeASTWithMeta(EMatch(PTuple([PVar(updatedName), PVar(companionName)]), operationValue), preludeMeta, source.pos));
-				var updatedValue = makeAST(EVar(updatedName));
+				var updatedPattern:EPattern;
+				var updatedName:String;
+				var companionName:String;
+				if (!shouldWriteBack && effect.valueProjection == CompanionValue) {
+					companionName = allocateSingleTemp(state, "reflaxe_receiver_value");
+					updatedName = "";
+					updatedPattern = PWildcard;
+				} else {
+					var pairTemps = allocateReceiverPairTemps(state, shouldWriteBack, effect.receiver.name);
+					updatedName = pairTemps.updatedName;
+					companionName = pairTemps.companionName;
+					updatedPattern = PVar(updatedName);
+				}
+				prelude.push(makeASTWithMeta(EMatch(PTuple([updatedPattern, PVar(companionName)]), operationValue), preludeMeta, source.pos));
+				var updatedValue = updatedName != "" ? makeAST(EVar(updatedName)) : makeAST(ENil);
 				var companionValue = makeAST(EVar(companionName));
-				var finalValue = effectiveUse == Discarded ? makeAST(ENil) : preserveReturnMeta(projectValue(effect.valueProjection, updatedValue,
-					updatedValue, companionValue), source);
+				var finalValue = preserveReturnMeta(projectValue(effect.valueProjection, updatedValue, updatedValue, companionValue), source);
 				{prelude: prelude, value: finalValue};
 		}
 	}
@@ -846,7 +890,7 @@ class ReceiverEffectLoweringTransforms {
 		// Suppress Elixir 1.18's "result of evaluating operator '++'/2 is ignored"
 		// warning when a non-local `push`/`unshift` runs in statement position.
 		return switch (value.def) {
-			case EBinary(Concat, _, _):
+			case EBinary(Concat, _, _) | EVar(_):
 				makeASTWithMeta(EMatch(PWildcard, value), meta, pos);
 			default:
 				value;

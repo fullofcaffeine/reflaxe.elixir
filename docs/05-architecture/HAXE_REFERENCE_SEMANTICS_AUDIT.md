@@ -164,7 +164,7 @@ direct-receiver happy path currently compiles:
 | `StringBuf`, `BytesBuffer` | `add*`/clear operations mutate receiver-owned accumulated state; aliases observe later content. | Managed mutable builder | **partial**: direct tests and receiver returns do not prove aliases | `.10.3.14.5` |
 | `Crc32`, `Adler32` | Incremental `update` mutates checksum state observed by `get`/equals. | Managed mutable state object | **partial**: value tests exist; alias contract is incomplete | `.10.3.14.5` |
 | Array/map/string/range/key-value iterators | `next` advances a receiver-owned cursor; two variables aliasing one iterator share the cursor, while two iterator allocations do not. | Managed cursor or rigorously equivalent shared state | **partial**: many current iterators use process-local `make_ref` state | `.10.3.14.6` |
-| `EReg` | `match`/`matchSub` update state later read by `matched*`; state belongs to one regex allocation. | Managed state object; regex engine payload may remain native internally | **partial**: process-local state and module tests do not prove full aliases/lifetime | `.10.3.14.6` |
+| `EReg` | `match`/`matchSub` update state later read by `matched*`; state belongs to one regex allocation. | Managed state object; regex engine payload may remain native internally | **partial**: persistent `%EReg{match_state}` receiver-return rebinding (zero process-dictionary leak), does not prove shared aliases | `.10.3.14.6` |
 | `Xml` nodes | Names, values, attributes, parent/child order, detach/reparent, and graph links mutate original node identities. | `MRef` node graph | **partial**: process-dictionary nodes are process-local and graph lifetime is incomplete | `.10.3.14.6` |
 | `Date` | Public API is immutable, but two separate equal-timestamp allocations compare unequal while an alias compares equal on both reference targets; a `Date` may be an object identity key. | `MRef` by safe default; a future built-in `NValue` requires proof that every identity operation is preserved | **partial**: value APIs pass, identity/equality/key behavior is not complete | `.10.3.5`, `.10.3.9` |
 | `Reflect`, `Type`, RTTI, patterns | Reflection can read/write/copy visible object state; `Reflect.copy` is shallow; class tags, empty allocation, patterns, and guards must retain the original identity. | Representation-dispatched operations | **partial**: current implementation assumes visible maps in important paths | `.10.3.9` |
@@ -207,7 +207,7 @@ ownership is distributed across
 Other types already use dedicated state, but the implementation boundary matters:
 
 - [`Bytes`](../../std/elixir/_std/haxe/io/Bytes.hx),
-  [`Vector`](../../std/elixir/_std/haxe/ds/Vector.hx), iterators, `EReg`, and
+  [`Vector`](../../std/elixir/_std/haxe/ds/Vector.hx), iterators, and
   [`Xml`](../../std/elixir/_std/Xml.hx) store state under process-dictionary keys;
 - sockets, HTTP, timers, thread utilities, and other handles also use `make_ref` or process-local
   state in several overrides; and

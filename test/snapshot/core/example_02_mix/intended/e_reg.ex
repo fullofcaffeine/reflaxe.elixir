@@ -1,6 +1,5 @@
 defmodule EReg do
-  @max_state_entries 32
-  defstruct regex: nil, global: false, cap_count: 0, ref: nil
+  defstruct regex: nil, global: false, cap_count: 0, match_state: nil
   def new(pattern, options) do
     opts = if Kernel.is_nil(options), do: "", else: options
     global = String.contains?(opts, "g")
@@ -8,7 +7,7 @@ defmodule EReg do
     compile_opts = if String.contains?(base_opts, "u"), do: base_opts, else: base_opts <> "u"
     regex = Regex.compile!(pattern, compile_opts)
     cap_count = elem(regex.re_pattern, 1)
-    %__MODULE__{regex: regex, global: global, cap_count: cap_count, ref: make_ref()}
+    %__MODULE__{regex: regex, global: global, cap_count: cap_count, match_state: nil}
   end
   def match(struct, s), do: match_sub(struct, s, 0, -1)
   def match_sub(struct, s, pos, len \\ -1) do
@@ -22,8 +21,7 @@ defmodule EReg do
     offset_b = byte_size(unit_slice(subject, 0, pos_g))
     indices = Regex.run(struct.regex, prefix, [return: :index, offset: offset_b])
     if indices == nil do
-      delete_state(struct.ref)
-      false
+      {%{struct | match_state: nil}, false}
     else
       expected = struct.cap_count + 1
       missing = expected - length(indices)
@@ -37,29 +35,29 @@ defmodule EReg do
           {p, l} when is_integer(p) and p >= 0 -> binary_part(subject, p, l)
           _ -> nil
         end)
-      put_state(struct.ref, %{subject: subject, matches: matches, pos: mpos_g, len: mlen_g, byte_pos: mpos_b, byte_len: mlen_b})
-      true
+      state = %{subject: subject, matches: matches, pos: mpos_g, len: mlen_g, byte_pos: mpos_b, byte_len: mlen_b}
+      {%{struct | match_state: state}, true}
     end
   end
   def matched(struct, n) do
-    state = get_state(struct.ref)
+    state = struct.match_state
     if state == nil, do: haxe_throw("EReg::matched")
     matches = state.matches
     if n >= 0 and n < length(matches), do: Enum.at(matches, n), else: haxe_throw("EReg::matched")
   end
   def matched_left(struct) do
-    state = get_state(struct.ref)
+    state = struct.match_state
     if state == nil, do: haxe_throw("No string matched")
     binary_part(state.subject, 0, state.byte_pos)
   end
   def matched_right(struct) do
-    state = get_state(struct.ref)
+    state = struct.match_state
     if state == nil, do: haxe_throw("No string matched")
     start = state.byte_pos + state.byte_len
     binary_part(state.subject, start, byte_size(state.subject) - start)
   end
   def matched_pos(struct) do
-    state = get_state(struct.ref)
+    state = struct.match_state
     if state == nil, do: haxe_throw("No string matched")
     %{pos: state.pos, len: state.len}
   end
@@ -77,30 +75,31 @@ defmodule EReg do
     IO.iodata_to_binary(buf)
   end
   defp replace_loop(struct, s, parts, pos, len, total, buf) do
-    if not match_sub(struct, s, pos, len) do
-      [buf, unit_slice(s, pos, len)]
-    else
-      %{pos: mpos, len: mlen} = matched_pos(struct)
-      buf = [buf, unit_slice(s, pos, mpos - pos), build_replacement(struct, parts)]
-      next_pos = mpos + mlen
-      next_len = total - next_pos
-      cond do
-        not struct.global ->
-          [buf, unit_slice(s, next_pos, next_len)]
-        mlen == 0 and mpos >= total ->
-          buf
-        mlen == 0 ->
-          replace_loop(struct, s, parts, mpos + 1, total - (mpos + 1), total, [buf, unit_slice(s, mpos, 1)])
-        true ->
-          replace_loop(struct, s, parts, next_pos, next_len, total, buf)
-      end
+    case match_sub(struct, s, pos, len) do
+      {_next_struct, false} ->
+        [buf, unit_slice(s, pos, len)]
+      {matched_struct, true} ->
+        %{pos: mpos, len: mlen} = matched_pos(matched_struct)
+        buf = [buf, unit_slice(s, pos, mpos - pos), build_replacement(matched_struct, parts)]
+        next_pos = mpos + mlen
+        next_len = total - next_pos
+        cond do
+          not matched_struct.global ->
+            [buf, unit_slice(s, next_pos, next_len)]
+          mlen == 0 and mpos >= total ->
+            buf
+          mlen == 0 ->
+            replace_loop(matched_struct, s, parts, mpos + 1, total - (mpos + 1), total, [buf, unit_slice(s, mpos, 1)])
+          true ->
+            replace_loop(matched_struct, s, parts, next_pos, next_len, total, buf)
+        end
     end
   end
   defp build_replacement(struct, parts) do
     case parts do
       [] -> ""
       [head | tail] ->
-        state = get_state(struct.ref)
+        state = struct.match_state
         matches = if state == nil, do: [], else: state.matches
         build_replace_tail(struct, matches, tail, [head])
     end
@@ -137,19 +136,23 @@ defmodule EReg do
     IO.iodata_to_binary(buf)
   end
   defp map_loop(struct, s, f, offset, total, buf) do
-    cond do
-      offset >= total -> {buf, offset}
-      not match_sub(struct, s, offset, -1) -> {[buf, unit_slice(s, offset, total - offset)], total}
-      true ->
-        %{pos: mpos, len: mlen} = matched_pos(struct)
-        buf = [buf, unit_slice(s, offset, mpos - offset), f.(struct)]
-        {buf, new_offset} =
-          if mlen == 0 do
-            {[buf, unit_slice(s, mpos, 1)], mpos + 1}
-          else
-            {buf, mpos + mlen}
-          end
-        if struct.global, do: map_loop(struct, s, f, new_offset, total, buf), else: {buf, new_offset}
+    if offset >= total do
+      {buf, offset}
+    else
+      case match_sub(struct, s, offset, -1) do
+        {_next_struct, false} ->
+          {[buf, unit_slice(s, offset, total - offset)], total}
+        {matched_struct, true} ->
+          %{pos: mpos, len: mlen} = matched_pos(matched_struct)
+          buf = [buf, unit_slice(s, offset, mpos - offset), f.(matched_struct)]
+          {buf, new_offset} =
+            if mlen == 0 do
+              {[buf, unit_slice(s, mpos, 1)], mpos + 1}
+            else
+              {buf, mpos + mlen}
+            end
+          if matched_struct.global, do: map_loop(matched_struct, s, f, new_offset, total, buf), else: {buf, new_offset}
+      end
     end
   end
   def escape(s), do: Regex.escape(s)
@@ -165,45 +168,5 @@ defmodule EReg do
   defp unit_drop(<<_::utf8, rest::binary>>, n), do: unit_drop(rest, n - 1)
   defp unit_drop(<<_, rest::binary>>, n), do: unit_drop(rest, n - 1)
   defp unit_drop(<<>>, _n), do: <<>>
-  defp put_state(ref, state) do
-    {order, states} =
-      case Process.get(:reflaxe_ereg_states) do
-        {existing_order, existing_states} -> {existing_order, existing_states}
-        _ -> {[], %{}}
-      end
-    order = [ref | List.delete(order, ref)]
-    states = Map.put(states, ref, state)
-    {order, states} =
-      if length(order) > @max_state_entries do
-        {keep, drop} = Enum.split(order, @max_state_entries)
-        {keep, Map.drop(states, drop)}
-      else
-        {order, states}
-      end
-    Process.put(:reflaxe_ereg_states, {order, states})
-  end
-  defp get_state(ref) do
-    case Process.get(:reflaxe_ereg_states) do
-      {_order, states} -> Map.get(states, ref)
-      _ -> nil
-    end
-  end
-  defp delete_state(ref) do
-    case Process.get(:reflaxe_ereg_states) do
-      {order, states} ->
-        if Map.has_key?(states, ref) do
-          next_order = List.delete(order, ref)
-          next_states = Map.delete(states, ref)
-          if map_size(next_states) == 0 do
-            Process.delete(:reflaxe_ereg_states)
-          else
-            Process.put(:reflaxe_ereg_states, {next_order, next_states})
-          end
-        else
-          :ok
-        end
-      _ -> :ok
-    end
-  end
   defp haxe_throw(value), do: raise(Reflaxe.Elixir.HaxeThrow, [value: value])
 end

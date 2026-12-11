@@ -175,7 +175,7 @@ defmodule Main do
         end)
     end)
     deletable_obj = %{a: 1, b: 2, c: 3}
-    {deletable_obj, _reflaxe_receiver_value_0} = (case {deletable_obj, "b"} do
+    {deletable_obj, _} = (case {deletable_obj, "b"} do
       {reflect_obj, reflect_field} ->
         (case Map.has_key?(reflect_obj, reflect_field) do
           true -> {Map.delete(reflect_obj, reflect_field), true}
